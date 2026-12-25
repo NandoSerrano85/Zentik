@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Desk approvals on a phone</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#e6eae8}
+a{color:#15191b}a:hover{color:#000}
+:focus-visible{outline:3px solid #1f5eff;outline-offset:2px}
+button,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; display: flex; flex-direction: column; background: {{ panel }}; color: #15191b; font-family: Geist, system-ui, sans-serif; font-size: 16px; line-height: 1.4">
+<header style="padding: 20px 20px 14px; display: flex; align-items: baseline; justify-content: space-between; gap: 12px">
+<h1 style="margin: 0; font-size: 24px; line-height: 1.15; font-weight: 600; letter-spacing: -0.01em">{{ heading }}</h1>
+<sc-if value="{{ showing }}" hint-placeholder-val="{{ true }}"><span style="flex: none; font-size: 15px">{{ cur.place }}</span></sc-if>
+</header>
+
+<sc-if value="{{ showing }}" hint-placeholder-val="{{ true }}">
+<main style="flex: 1; min-height: 0; margin: 0 8px; box-sizing: border-box; border-radius: 16px; background: #ffffff; padding: 18px 16px 16px; display: flex; flex-direction: column">
+<div style="display: flex; align-items: center; gap: 10px; color: #4e575b; font-size: 15px">
+<span aria-hidden="true" style="flex: none; width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; border-radius: 5px; background: #15191b; color: #ffffff; font-size: 12px; font-weight: 600">{{ cur.initials }}</span>
+<span><strong style="font-weight: 600; color: #15191b">{{ cur.agent }}</strong>, agent</span>
+<span style="margin-left: auto">{{ cur.expires }}</span>
+</div>
+<h2 style="margin: 14px 0 2px; font-size: 24px; line-height: 1.15; font-weight: 600; letter-spacing: -0.01em">{{ cur.title }}</h2>
+<p style="margin: 0; color: #4e575b">{{ cur.context }}</p>
+
+<div style="margin-top: 16px; border: 1px solid #a9b2ae; border-radius: 12px; overflow: hidden">
+<div style="padding: 10px 14px 12px"><span style="display: block; font-size: 14px; color: #4e575b">Now</span><span style="font-size: 20px; color: #4e575b">{{ cur.before }}</span></div>
+<div style="padding: 10px 14px 14px; border-top: 1px solid #a9b2ae"><span style="display: block; font-size: 14px; color: #4e575b">If you approve</span><span style="display: block; font-size: {{ cur.size }}; line-height: 1.2; font-weight: 600">{{ cur.after }}</span></div>
+</div>
+
+<div style="margin-top: 16px"><span style="display: block; font-size: 14px; color: #4e575b">Reason the agent gave, not checked</span><span style="display: block; margin-top: 2px; font-size: 17px">&ldquo;{{ cur.reason }}&rdquo;</span></div>
+
+<div style="margin-top: auto; padding-top: 14px; display: flex; flex-direction: column; gap: 8px">
+<sc-if value="{{ cur.pending }}" hint-placeholder-val="{{ true }}">
+<p style="margin: 0 0 4px; font-size: 14px; color: #4e575b">If you reject, nothing changes and {{ cur.agent }} gets your note.</p>
+<button type="button" onClick="{{ startReject }}" style="min-height: 52px; border: 1.5px solid #15191b; border-radius: 12px; background: #ffffff; font-size: 17px; font-weight: 500">Reject with a note</button>
+<button type="button" onClick="{{ approve }}" style="min-height: 56px; border: 0; border-radius: 12px; background: #15191b; color: #ffffff; font-size: 18px; font-weight: 600">{{ cur.action }}</button>
+</sc-if>
+<sc-if value="{{ cur.rejecting }}" hint-placeholder-val="{{ false }}">
+<label for="note" style="font-weight: 600">Note to {{ cur.agent }}</label>
+<textarea id="note" rows="2" value="{{ note }}" onInput="{{ typeNote }}" placeholder="What should it do instead?" style="box-sizing: border-box; width: 100%; border: 1px solid #7d878b; border-radius: 12px; padding: 10px 12px; font-size: 16px; resize: none"></textarea>
+<div style="display: flex; gap: 8px">
+<button type="button" onClick="{{ cancel }}" style="flex: 1; min-height: 52px; border: 0; border-radius: 12px; background: #e6eae8; font-size: 17px">Go back</button>
+<button type="button" onClick="{{ reject }}" style="flex: 1.6; min-height: 52px; border: 0; border-radius: 12px; background: #15191b; color: #ffffff; font-size: 17px; font-weight: 600">Reject and send</button>
+</div>
+</sc-if>
+<sc-if value="{{ cur.decided }}" hint-placeholder-val="{{ false }}">
+<div role="status" style="border-radius: 12px; background: #e6eae8; padding: 14px 16px"><strong style="display: block; font-size: 18px; font-weight: 600">{{ cur.result }}</strong><span>{{ cur.told }}</span></div>
+<button type="button" onClick="{{ next }}" style="min-height: 56px; border: 0; border-radius: 12px; background: #15191b; color: #ffffff; font-size: 18px; font-weight: 600">{{ nextLabel }}</button>
+</sc-if>
+</div>
+</main>
+</sc-if>
+
+<sc-if value="{{ clear }}" hint-placeholder-val="{{ false }}">
+<main style="flex: 1; padding: 0 20px 40px; display: flex; flex-direction: column; justify-content: flex-end; gap: 12px">
+<p role="status" style="margin: 0; font-size: 34px; line-height: 1.1; font-weight: 600; letter-spacing: -0.02em">You can close this. Agents are carrying on with their work.</p>
+<button type="button" onClick="{{ restart }}" style="align-self: flex-start; min-height: 44px; padding: 0; border: 0; background: transparent; text-decoration: underline; text-underline-offset: 4px">Start the sample again</button>
+</main>
+</sc-if>
+
+<nav aria-label="Views" style="padding: 8px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
+<a href="Desk-Inbox-Phone.dc.html" aria-current="page" style="min-height: 52px; display: flex; align-items: center; justify-content: center; border-radius: 12px; background: #ffffff; font-weight: 600; text-decoration: none">Approvals</a>
+<a href="Desk-Board-Phone.dc.html" style="min-height: 52px; display: flex; align-items: center; justify-content: center; border-radius: 12px; font-weight: 500; text-decoration: none">Board</a>
+</nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { at: 0, mode: 'pending', note: '' };
+  }
+  renderVals() {
+    const s = this.state;
+    const data = [
+      { agent: 'planner', initials: 'PL', title: 'Raise CHK-151 to Urgent', context: 'Retry failed webhooks with backoff. Ready, open to agents.', before: 'High', after: 'Urgent', size: '30px', reason: 'Three open issues are blocked by this one.', action: 'Raise to Urgent', expires: 'Expires in 2 days', yes: 'CHK-151 is now Urgent.', no: 'CHK-151 is still High.' },
+      { agent: 'builder-1', initials: 'B1', title: 'Create an issue in Backlog', context: 'Found while working on CHK-142.', before: 'No such issue', after: 'Delete the unused discount table', size: '22px', reason: 'Nothing has read this table since the new codes shipped.', action: 'Create the issue', expires: 'Expires in 3 days', yes: 'The issue is in Backlog.', no: 'No issue was created.' }
+    ];
+    const showing = s.at < data.length;
+    const d = data[Math.min(s.at, data.length - 1)];
+    const decided = s.mode === 'approved' || s.mode === 'rejected';
+    const left = data.length - s.at - (decided ? 1 : 0);
+    return {
+      showing, clear: !showing,
+      panel: showing ? '#ffd986' : '#e6eae8',
+      heading: left <= 0 ? 'Nothing needs you' : left === 1 ? '1 change needs you' : left + ' changes need you',
+      cur: { ...d, place: (s.at + 1) + ' of ' + data.length, pending: s.mode === 'pending', rejecting: s.mode === 'rejecting', decided, expires: decided ? 'Decided' : d.expires, result: s.mode === 'approved' ? d.yes : d.no, told: d.agent + (s.mode === 'rejected' && s.note.trim() ? ' has your note.' : ' has been told.') },
+      note: s.note,
+      typeNote: (e) => this.setState({ note: e.target.value }),
+      approve: () => this.setState({ mode: 'approved' }),
+      startReject: () => this.setState({ mode: 'rejecting' }),
+      cancel: () => this.setState({ mode: 'pending' }),
+      reject: () => this.setState({ mode: 'rejected' }),
+      next: () => this.setState({ at: s.at + 1, mode: 'pending', note: '' }),
+      nextLabel: s.at + 1 < data.length ? 'Next change' : 'Finish',
+      restart: () => this.setState({ at: 0, mode: 'pending', note: '' })
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Desk board</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#e6eae8}
+a{color:#15191b}a:hover{color:#000}
+:focus-visible{outline:3px solid #1f5eff;outline-offset:2px}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+</style>
+</helmet>
+<div style="min-height: 100vh; box-sizing: border-box; padding: 24px 32px 32px; display: flex; flex-direction: column; gap: 24px; background: #e6eae8; color: #15191b; font-family: Geist, system-ui, sans-serif; font-size: 15px; line-height: 1.45">
+<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px">
+<h1 style="margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -0.01em">Checkout</h1>
+<nav aria-label="Views" style="display: flex; gap: 4px">
+<a href="Main.dc.html" aria-current="page" style="min-height: 44px; display: inline-flex; align-items: center; padding: 0 14px; border-radius: 8px; background: #ffffff; font-weight: 600; text-decoration: none">Board</a>
+<a href="Desk-Inbox.dc.html" style="min-height: 44px; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; border-radius: 8px; text-decoration: none">Approvals <span style="background: #ffb92e; border-radius: 6px; padding: 1px 7px; font-weight: 600">2</span></a>
+</nav>
+<div role="group" aria-label="Show work held by" style="display: flex; gap: 4px; margin-left: auto">
+<sc-for list="{{ filters }}" as="f" hint-placeholder-count="3">
+<button type="button" aria-pressed="{{ f.on }}" onClick="{{ f.pick }}" style="min-height: 44px; padding: 0 14px; border: 0; border-radius: 8px; background: {{ f.bg }}; font-weight: {{ f.weight }}">{{ f.label }}</button>
+</sc-for>
+</div>
+<label style="display: flex; align-items: center; gap: 10px">
+<span style="color: #4e575b">Find</span>
+<input type="search" value="{{ q }}" onInput="{{ search }}" placeholder="Words or issue key" style="width: 200px; box-sizing: border-box; min-height: 44px; border: 1px solid #7d878b; border-radius: 8px; background: #ffffff; padding: 0 12px">
+</label>
+</header>
+
+<main style="flex: 1; display: flex; flex-wrap: wrap; align-items: stretch; gap: 16px">
+<section aria-labelledby="needs" style="flex: 1 1 320px; min-width: 0; box-sizing: border-box; padding: 18px 16px 16px; border-radius: 14px; background: #ffd986; display: flex; flex-direction: column; gap: 12px">
+<h2 id="needs" style="margin: 0 4px; display: flex; justify-content: space-between; align-items: baseline; font-size: 20px; font-weight: 600"><span>Needs you</span><span style="font-size: 32px; line-height: 1">{{ count }}</span></h2>
+<article style="background: #ffffff; border-radius: 10px; padding: 14px 16px 16px">
+<p style="margin: 0; font-weight: 600">planner wants to raise a priority</p>
+<p style="margin: 2px 0 10px; color: #4e575b"><span style="font-family: 'Geist Mono', monospace; font-size: 13px">CHK-151</span> Retry failed webhooks with backoff</p>
+<p style="margin: 0 0 12px; font-size: 18px"><s style="color: #4e575b">High</s> <span aria-hidden="true">&rarr;</span> <strong style="font-weight: 600">Urgent</strong></p>
+<a href="Desk-Inbox.dc.html" style="display: inline-flex; align-items: center; min-height: 44px; box-sizing: border-box; padding: 0 16px; border-radius: 8px; background: #15191b; color: #ffffff; font-weight: 600; text-decoration: none">Review the change</a>
+</article>
+<article style="background: #ffffff; border-radius: 10px; padding: 14px 16px 16px">
+<p style="margin: 0; font-weight: 600">builder-1 wants to create an issue</p>
+<p style="margin: 2px 0 12px; font-size: 18px; line-height: 1.35">Delete the unused discount table</p>
+<a href="Desk-Inbox.dc.html" style="display: inline-flex; align-items: center; min-height: 44px; box-sizing: border-box; padding: 0 16px; border-radius: 8px; background: #15191b; color: #ffffff; font-weight: 600; text-decoration: none">Review the change</a>
+</article>
+<article style="background: #ffffff; border-radius: 10px; padding: 14px 16px 16px">
+<sc-if value="{{ asking }}" hint-placeholder-val="{{ true }}">
+<p style="margin: 0; font-weight: 600">builder-3 asks about <span style="font-family: 'Geist Mono', monospace; font-size: 14px">CHK-140</span></p>
+<p style="margin: 2px 0 12px; font-size: 18px; line-height: 1.35">Can customers see this reason?</p>
+<label for="answer" style="display: block; margin-bottom: 6px; color: #4e575b">Your answer</label>
+<div style="display: flex; gap: 8px">
+<input id="answer" type="text" value="{{ answer }}" onInput="{{ typeAnswer }}" style="flex: 1; min-width: 0; box-sizing: border-box; min-height: 44px; border: 1px solid #7d878b; border-radius: 8px; background: #ffffff; padding: 0 12px">
+<button type="button" onClick="{{ sendAnswer }}" style="min-height: 44px; padding: 0 16px; border: 0; border-radius: 8px; background: #15191b; color: #ffffff; font-weight: 600">Send</button>
+</div>
+</sc-if>
+<sc-if value="{{ answered }}" hint-placeholder-val="{{ false }}">
+<p role="status" style="margin: 0"><strong style="font-weight: 600">Answer sent.</strong> builder-3 is working on CHK-140 again.</p>
+</sc-if>
+</article>
+</section>
+
+<div style="flex: 0 0 52px; box-sizing: border-box; border-radius: 12px; background: #d6dcd9; display: flex; justify-content: center; padding-top: 18px"><span style="writing-mode: vertical-rl; font-weight: 600">Backlog <span style="font-weight: 400; color: #434b4f">14</span></span></div>
+
+<sc-for list="{{ columns }}" as="col" hint-placeholder-count="3">
+<section style="flex: 1 1 236px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
+<h2 style="margin: 0; padding: 18px 4px 4px; display: flex; justify-content: space-between; font-size: 16px; font-weight: 600"><span>{{ col.name }}</span><span style="font-weight: 400; color: #4e575b">{{ col.count }}</span></h2>
+<sc-for list="{{ col.cards }}" as="c" hint-placeholder-count="2">
+<article style="background: #ffffff; border-radius: 10px; padding: 14px 16px 16px">
+<div style="display: flex; justify-content: space-between; color: #4e575b; font-size: 13px"><span style="font-family: 'Geist Mono', monospace">{{ c.id }}</span><span>{{ c.priority }}</span></div>
+<h3 style="margin: 6px 0 14px; font-size: 17px; line-height: 1.3; font-weight: 500">{{ c.title }}</h3>
+<div style="display: flex; align-items: center; gap: 10px">
+<span aria-hidden="true" style="flex: none; width: 30px; height: 30px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; border: 1.5px {{ c.line }} #15191b; border-radius: {{ c.radius }}; background: {{ c.fill }}; color: {{ c.ink }}; font-size: 12px; font-weight: 600">{{ c.initials }}</span>
+<span style="min-width: 0; line-height: 1.3"><span style="display: block; font-weight: 500">{{ c.who }}</span><span style="display: block; font-size: 13px; color: #4e575b">{{ c.kind }}</span></span>
+</div>
+<sc-if value="{{ c.claim }}" hint-placeholder-val="{{ false }}">
+<div style="margin-top: 14px; font-size: 14px">18 of 30 min left</div>
+<div aria-hidden="true" style="margin-top: 6px; height: 4px; border-radius: 2px; background: #d6dcd9"><div style="width: 60%; height: 4px; border-radius: 2px; background: #15191b"></div></div>
+</sc-if>
+<sc-if value="{{ c.blocked }}" hint-placeholder-val="{{ false }}">
+<div style="margin-top: 14px; display: flex; align-items: center; gap: 8px; color: #b3261e; font-weight: 500"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="8" r="6.5"></circle><path d="M4 8h8"></path></svg>Blocked by CHK-139</div>
+</sc-if>
+<sc-if value="{{ c.checks }}" hint-placeholder-val="{{ false }}">
+<div style="margin-top: 14px; display: flex; align-items: center; gap: 8px; color: #14693a; font-weight: 500"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2.5 8.5l3.5 3.5 7.500-8"></path></svg>Pull request 88, checks pass</div>
+</sc-if>
+<sc-if value="{{ c.asks }}" hint-placeholder-val="{{ false }}">
+<div style="margin-top: 14px"><span style="display: inline-block; background: #ffb92e; border-radius: 6px; padding: 3px 9px; font-weight: 500">Waiting for your answer</span></div>
+</sc-if>
+</article>
+</sc-for>
+<sc-if value="{{ col.empty }}" hint-placeholder-val="{{ false }}"><p style="margin: 0; padding: 8px 4px; color: #4e575b">Nothing here matches.</p></sc-if>
+</section>
+</sc-for>
+
+<div style="flex: 0 0 52px; box-sizing: border-box; border-radius: 12px; background: #d6dcd9; display: flex; justify-content: center; padding-top: 18px"><span style="writing-mode: vertical-rl; font-weight: 600">Done <span style="font-weight: 400; color: #434b4f">37</span></span></div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":860}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { filter: 'Everyone', q: '', answer: '', answered: false };
+  }
+  renderVals() {
+    const s = this.state;
+    const person = { kind: 'Person', radius: '50%', fill: '#ffffff', ink: '#15191b', line: 'solid', group: 'People' };
+    const agent = { kind: 'Agent', radius: '5px', fill: '#15191b', ink: '#ffffff', line: 'solid', group: 'Agents' };
+    const open = { kind: 'Open to agents', radius: '5px', fill: '#ffffff', ink: '#15191b', line: 'dashed', group: 'Agents' };
+    const data = [
+      ['Ready', [
+        { id: 'CHK-151', title: 'Retry failed webhooks with backoff', priority: 'High', who: 'Nobody yet', initials: '', ...open },
+        { id: 'CHK-149', title: 'Show tax before the final step', priority: 'Medium', who: 'Ana R.', initials: 'AR', ...person }
+      ]],
+      ['In progress', [
+        { id: 'CHK-146', title: 'Split the payment form into steps', priority: 'High', who: 'builder-2', initials: 'B2', claim: true, ...agent },
+        { id: 'CHK-144', title: 'Upgrade the payments SDK', priority: '', who: 'Marcus T.', initials: 'MT', blocked: true, ...person }
+      ]],
+      ['In review', [
+        { id: 'CHK-140', title: 'Log the reason for each refund', priority: '', who: 'builder-3', initials: 'B3', asks: !s.answered, ...agent },
+        { id: 'CHK-142', title: 'Reject expired discount codes', priority: '', who: 'builder-1', initials: 'B1', checks: true, ...agent }
+      ]]
+    ];
+    const q = s.q.trim().toLowerCase();
+    const keep = (c) => (s.filter === 'Everyone' || c.group === s.filter) && (!q || (c.id + ' ' + c.title + ' ' + c.who).toLowerCase().includes(q));
+    return {
+      q: s.q,
+      search: (e) => this.setState({ q: e.target.value }),
+      answer: s.answer,
+      typeAnswer: (e) => this.setState({ answer: e.target.value }),
+      sendAnswer: () => { if (this.state.answer.trim()) this.setState({ answered: true }); },
+      asking: !s.answered,
+      answered: s.answered,
+      count: s.answered ? 2 : 3,
+      filters: ['Everyone', 'People', 'Agents'].map((label) => ({
+        label, on: s.filter === label ? 'true' : 'false',
+        bg: s.filter === label ? '#ffffff' : 'transparent',
+        weight: s.filter === label ? 600 : 400,
+        pick: () => this.setState({ filter: label })
+      })),
+      columns: data.map(([name, all]) => {
+        const cards = all.filter(keep);
+        return { name, cards, count: cards.length, empty: cards.length === 0 };
+      })
+    };
+  }
+}
+</script>
+</body>
+</html>

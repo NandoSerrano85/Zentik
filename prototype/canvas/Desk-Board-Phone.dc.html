@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Desk board on a phone</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#e6eae8}
+a{color:#15191b}a:hover{color:#000}
+:focus-visible{outline:3px solid #1f5eff;outline-offset:2px}
+button{font:inherit;color:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; display: flex; flex-direction: column; background: #e6eae8; color: #15191b; font-family: Geist, system-ui, sans-serif; font-size: 16px; line-height: 1.4">
+<header style="padding: 20px 20px 12px"><h1 style="margin: 0; font-size: 24px; line-height: 1.15; font-weight: 600; letter-spacing: -0.01em">Checkout</h1></header>
+<a href="Desk-Inbox-Phone.dc.html" style="margin: 0 8px; min-height: 56px; box-sizing: border-box; padding: 0 16px; display: flex; align-items: center; justify-content: space-between; border-radius: 12px; background: #ffd986; font-weight: 600; text-decoration: none"><span>2 changes and 1 question need you</span><span aria-hidden="true">&rarr;</span></a>
+<div role="group" aria-label="Status" style="margin: 12px 8px 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; border-radius: 12px; background: #d6dcd9; padding: 4px">
+<sc-for list="{{ tabs }}" as="t" hint-placeholder-count="3">
+<button type="button" aria-pressed="{{ t.on }}" onClick="{{ t.pick }}" style="min-height: 44px; border: 0; border-radius: 9px; background: {{ t.bg }}; font-size: 15px; font-weight: {{ t.weight }}">{{ t.name }} {{ t.count }}</button>
+</sc-for>
+</div>
+<main style="flex: 1; min-height: 0; overflow-y: auto; padding: 12px 8px; display: flex; flex-direction: column; gap: 10px">
+<sc-for list="{{ cards }}" as="c" hint-placeholder-count="2">
+<article style="flex: none; background: #ffffff; border-radius: 12px; padding: 14px 16px 16px">
+<div style="display: flex; justify-content: space-between; color: #4e575b; font-size: 14px"><span style="font-family: 'Geist Mono', monospace">{{ c.id }}</span><span>{{ c.priority }}</span></div>
+<h2 style="margin: 6px 0 14px; font-size: 19px; line-height: 1.25; font-weight: 500">{{ c.title }}</h2>
+<div style="display: flex; align-items: center; gap: 10px">
+<span aria-hidden="true" style="flex: none; width: 32px; height: 32px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; border: 1.5px {{ c.line }} #15191b; border-radius: {{ c.radius }}; background: {{ c.fill }}; color: {{ c.ink }}; font-size: 12px; font-weight: 600">{{ c.initials }}</span>
+<span style="line-height: 1.3"><span style="display: block; font-weight: 500">{{ c.who }}</span><span style="display: block; font-size: 14px; color: #4e575b">{{ c.kind }}</span></span>
+</div>
+<sc-if value="{{ c.claim }}" hint-placeholder-val="{{ false }}"><div style="margin-top: 14px; font-size: 15px">18 of 30 min left</div><div aria-hidden="true" style="margin-top: 6px; height: 4px; border-radius: 2px; background: #d6dcd9"><div style="width: 60%; height: 4px; border-radius: 2px; background: #15191b"></div></div></sc-if>
+<sc-if value="{{ c.blocked }}" hint-placeholder-val="{{ false }}"><div style="margin-top: 14px; display: flex; align-items: center; gap: 8px; color: #b3261e; font-weight: 500"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="8" r="6.5"></circle><path d="M4 8h8"></path></svg>Blocked by CHK-139</div></sc-if>
+<sc-if value="{{ c.checks }}" hint-placeholder-val="{{ false }}"><div style="margin-top: 14px; display: flex; align-items: center; gap: 8px; color: #14693a; font-weight: 500"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2.5 8.5l3.5 3.5 7.500-8"></path></svg>Pull request 88, checks pass</div></sc-if>
+<sc-if value="{{ c.asks }}" hint-placeholder-val="{{ false }}"><div style="margin-top: 14px; border-radius: 10px; background: #ffd986; padding: 10px 12px"><span style="display: block; font-size: 14px">Asks you</span><span style="font-weight: 600">Can customers see this reason?</span></div></sc-if>
+</article>
+</sc-for>
+<p style="margin: auto 12px 0; padding-top: 8px; color: #434b4f">Backlog 14 and Done 37 are folded away.</p>
+</main>
+<nav aria-label="Views" style="padding: 8px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
+<a href="Desk-Inbox-Phone.dc.html" style="min-height: 52px; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: 12px; font-weight: 500; text-decoration: none">Approvals <span style="background: #ffb92e; border-radius: 6px; padding: 1px 7px; font-weight: 600">2</span></a>
+<a href="Desk-Board-Phone.dc.html" aria-current="page" style="min-height: 52px; display: flex; align-items: center; justify-content: center; border-radius: 12px; background: #ffffff; font-weight: 600; text-decoration: none">Board</a>
+</nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { tab: 'In review' };
+  }
+  renderVals() {
+    const person = { kind: 'Person', radius: '50%', fill: '#ffffff', ink: '#15191b', line: 'solid' };
+    const agent = { kind: 'Agent', radius: '5px', fill: '#15191b', ink: '#ffffff', line: 'solid' };
+    const open = { kind: 'Open to agents', radius: '5px', fill: '#ffffff', ink: '#15191b', line: 'dashed' };
+    const data = {
+      'Ready': [
+        { id: 'CHK-151', title: 'Retry failed webhooks with backoff', priority: 'High', who: 'Nobody yet', initials: '', ...open },
+        { id: 'CHK-149', title: 'Show tax before the final step', priority: 'Medium', who: 'Ana R.', initials: 'AR', ...person }
+      ],
+      'In progress': [
+        { id: 'CHK-146', title: 'Split the payment form into steps', priority: 'High', who: 'builder-2', initials: 'B2', claim: true, ...agent },
+        { id: 'CHK-144', title: 'Upgrade the payments SDK', priority: '', who: 'Marcus T.', initials: 'MT', blocked: true, ...person }
+      ],
+      'In review': [
+        { id: 'CHK-140', title: 'Log the reason for each refund', priority: '', who: 'builder-3', initials: 'B3', asks: true, ...agent },
+        { id: 'CHK-142', title: 'Reject expired discount codes', priority: '', who: 'builder-1', initials: 'B1', checks: true, ...agent }
+      ]
+    };
+    return {
+      cards: data[this.state.tab],
+      tabs: Object.keys(data).map((name) => ({
+        name, count: data[name].length, on: name === this.state.tab ? 'true' : 'false',
+        bg: name === this.state.tab ? '#ffffff' : 'transparent', weight: name === this.state.tab ? 600 : 400,
+        pick: () => this.setState({ tab: name })
+      }))
+    };
+  }
+}
+</script>
+</body>
+</html>

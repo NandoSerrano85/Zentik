@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Checkout change on a phone</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500&amp;family=Fira+Sans:wght@400;500;600&amp;display=swap">
+<style>
+:root{--ground:#e8ebe2;--paper:#fcfdfb;--band:#f2f4ed;--rule:#d2d7ca;--rule2:#98a08f;--ink:#172015;--ink2:#4a5546;--amber:#ffb000;--amber2:#ffe6a1;--red:#a3211a;--green:#0c5f33;--fs:14px;--fs1:15px;--fs2:13px;--h:24px;--rowh:40px;--ctl:36px;--pad:28px 40px 56px;--grow:0 0 auto}
+@media(max-width:760px){:root{--fs:16px;--fs1:17px;--fs2:14px;--h:22px;--ctl:44px;--pad:20px 16px 40px;--grow:1 1 100%}}
+body{margin:0;background:var(--ground)}
+::selection{background:var(--ink);color:var(--paper)}
+:focus-visible{outline:3px solid #0b57d0;outline-offset:2px}
+button,input,textarea{font:inherit;color:inherit;caret-color:var(--ink)}
+button{cursor:pointer;touch-action:manipulation}
+.row{display:grid;width:100%;box-sizing:border-box;border:0;background:none;text-align:left}
+.row:hover{background:var(--band)}.row.on,.row.on:hover{background:var(--paper)}.row:focus-visible{outline-offset:-3px}
+.sec{grid-template-columns:16px auto 1fr;column-gap:8px;align-items:center;min-height:40px;padding:0 16px;font-weight:600}
+.qr{grid-template-columns:22px minmax(0,1fr) auto;column-gap:10px;row-gap:3px;align-items:center;padding:9px 16px 10px}
+.ir{grid-template-columns:66px minmax(0,1fr) 58px 112px 150px;column-gap:12px;align-items:center;min-height:var(--rowh);padding:6px 16px}
+.k{grid-column:1;font:12.5px 'Fira Code',monospace}.t{grid-column:2}.p{grid-column:3;font-size:var(--fs2)}.h{grid-column:4;align-items:center;gap:7px;min-width:0}.s{grid-column:5;font-size:var(--fs2)}
+.mk{flex:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;box-sizing:border-box;font-size:10.5px;font-weight:600}
+.mt{display:block;width:96px;height:2px;margin-top:3px;background:var(--rule)}
+.ln{display:grid;grid-template-columns:30px 96px minmax(0,1fr);column-gap:12px}
+.g{padding:7px 0;border-right:1px solid var(--rule2);text-align:center;font-family:'Fira Code',monospace}.lb{padding:7px 0;color:var(--ink2)}
+.go{flex:var(--grow);min-height:44px;padding:0 20px;border:0;border-radius:3px;background:var(--ink);color:var(--paper);font-weight:600}.go:hover{background:#2e3c2a}.go:active{transform:translateY(1px)}
+.alt{min-height:44px;padding:0 18px;border:1px solid var(--ink);border-radius:3px;background:none;font-weight:500}.alt:hover{background:var(--band)}
+.lnk{min-height:44px;padding:0;border:0;background:none;text-decoration:underline;text-underline-offset:3px}.lnk:hover{text-decoration-thickness:2px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@keyframes land{from{background:var(--amber2)}}
+@container (max-width:620px){.ir{grid-template-columns:auto auto minmax(0,1fr);grid-template-areas:"k p s" "t t t" "h h h";row-gap:3px;padding:11px 16px 12px}.k{grid-area:k}.p{grid-area:p}.t{grid-area:t}.h{grid-area:h}.s{grid-area:s;text-align:right}.mt{margin-left:auto}}
+@media(prefers-reduced-motion:reduce){.ln{animation:none!important}}
+</style>
+</helmet>
+<div style="height: 100vh; display: flex; flex-direction: column; background: var(--ground); color: var(--ink); font-family: 'Fira Sans', 'Segoe UI', Helvetica, Arial, sans-serif; font-size: var(--fs); line-height: 1.45; font-variant-numeric: tabular-nums lining-nums">
+<header style="display: flex; align-items: center; gap: 8px; padding: 4px 16px; border-bottom: 1px solid var(--rule2)">
+<sc-if value="{{ back }}" hint-placeholder-val="{{ false }}"><button type="button" aria-label="Back to the list" onClick="{{ goList }}" style="width: 44px; height: 44px; margin-left: -12px; border: 0; background: none; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5 5.5 8l4.5 4.5"></path></svg></button></sc-if>
+<h1 style="margin: 0; min-height: 44px; display: flex; align-items: center; font-size: 17px; font-weight: 600">Checkout</h1>
+<sc-if value="{{ home }}" hint-placeholder-val="{{ true }}"><label style="margin-left: auto; display: flex; align-items: center; gap: 10px; color: var(--ink2)">Find <input type="search" name="find" autocomplete="off" spellcheck="false" value="{{ q }}" onInput="{{ search }}" placeholder="refund, 146, Ana…" style="width: min(240px, 50vw); height: var(--ctl); box-sizing: border-box; border: 1px solid var(--rule2); border-radius: 3px; background: var(--paper); color: var(--ink); padding: 0 10px"></label></sc-if>
+</header>
+
+<main style="flex: 1; min-height: 0; display: flex; align-items: stretch">
+<sc-if value="{{ showList }}" hint-placeholder-val="{{ true }}">
+<nav aria-label="Issues" style="flex: 1.27 1 0; max-width: 760px; min-width: 0; container-type: inline-size; box-sizing: border-box; overflow-y: auto; box-shadow: inset -1px 0 var(--rule2); padding-bottom: 28px">
+<h2 style="margin: 0; padding: 14px 16px 6px; display: flex; align-items: center; gap: 8px; font-size: var(--fs1); font-weight: 600">{{ needsTitle }}<sc-if value="{{ needs }}" hint-placeholder-val="{{ true }}"><span style="background: var(--amber); padding: 0 7px; border-radius: 2px">{{ needsCount }}</span></sc-if></h2>
+<sc-if value="{{ clear }}" hint-placeholder-val="{{ false }}"><p style="margin: 0; padding: 0 16px 8px; color: var(--ink2)">Agents are carrying on with their work.</p></sc-if>
+<sc-for list="{{ queue }}" as="a" hint-placeholder-count="3">
+<button type="button" class="row qr {{ a.cls }}" aria-current="{{ a.cur }}" onClick="{{ a.pick }}">
+<span class="mk" aria-hidden="true" style="border-radius: 2px; background: var(--ink); color: var(--paper)">{{ a.initials }}</span>
+<span style="font-weight: 500">{{ a.head }}</span>
+<span style="color: var(--ink2); font-size: var(--fs2)">{{ a.when }}</span>
+<span style="grid-column: 2 / 4; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px">
+<sc-if value="{{ a.field }}" hint-placeholder-val="{{ true }}"><span style="color: var(--ink2)">{{ a.field }}</span></sc-if>
+<sc-if value="{{ a.old }}" hint-placeholder-val="{{ true }}"><s style="color: var(--ink2)"><span aria-hidden="true" style="font-family: 'Fira Code', monospace">− </span>{{ a.old }}</s></sc-if>
+<span style="background: var(--amber2); padding: 0 6px"><sc-if value="{{ a.plus }}" hint-placeholder-val="{{ true }}"><span aria-hidden="true" style="font-family: 'Fira Code', monospace">+ </span></sc-if>{{ a.next }}</span>
+</span>
+</button>
+</sc-for>
+
+<sc-for list="{{ sections }}" as="sec" hint-placeholder-count="5">
+<h2 style="margin: 10px 0 0; border-top: 1px solid var(--rule); font-size: var(--fs)"><button type="button" class="row sec" aria-expanded="{{ sec.open }}" onClick="{{ sec.toggle }}"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="transform: rotate({{ sec.turn }})"><path d="M6 3.5 10.5 8 6 12.5"></path></svg><span>{{ sec.name }}</span><span style="font-weight: 400; color: var(--ink2)">{{ sec.count }}</span></button></h2>
+<sc-for list="{{ sec.rows }}" as="r" hint-placeholder-count="4">
+<button type="button" class="row ir {{ r.cls }}" aria-current="{{ r.cur }}" onClick="{{ r.pick }}">
+<span class="k">{{ r.id }}</span>
+<span class="t" style="text-wrap: pretty">{{ r.title }}</span>
+<span class="p" style="font-weight: {{ r.prioW }}; color: {{ r.prioInk }}">{{ r.prio }}</span>
+<span class="h" style="display: {{ r.hDisp }}"><span class="mk" aria-hidden="true" style="border: {{ r.ring }}; border-radius: {{ r.round }}; background: {{ r.fill }}; color: {{ r.mink }}">{{ r.initials }}</span><span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ r.name }}</span></span>
+<span class="s" style="color: {{ r.stInk }}">
+<sc-if value="{{ r.check }}" hint-placeholder-val="{{ false }}"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: -2px; margin-right: 5px"><path d="M3 8.5 6.5 12 13 4.5"></path></svg></sc-if>
+<sc-if value="{{ r.stop }}" hint-placeholder-val="{{ false }}"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" style="vertical-align: -2px; margin-right: 5px"><circle cx="8" cy="8" r="6"></circle><path d="M5 8h6"></path></svg></sc-if>
+<sc-if value="{{ r.plain }}" hint-placeholder-val="{{ true }}">{{ r.stText }}</sc-if>
+<sc-if value="{{ r.ask }}" hint-placeholder-val="{{ false }}"><span style="background: var(--amber2); color: var(--ink); padding: 1px 6px">{{ r.stText }}</span></sc-if>
+<sc-if value="{{ r.left }}" hint-placeholder-val="{{ false }}"><span class="mt" aria-hidden="true"><span style="display: block; width: {{ r.left }}; height: 2px; background: var(--ink)"></span></span></sc-if>
+</span>
+</button>
+</sc-for>
+<sc-if value="{{ sec.more }}" hint-placeholder-val="{{ false }}"><p style="margin: 6px 16px 0; color: var(--ink2); font-size: var(--fs2)">{{ sec.more }}</p></sc-if>
+</sc-for>
+<sc-if value="{{ noMatch }}" hint-placeholder-val="{{ false }}"><p role="status" style="margin: 16px 16px 0">{{ noMatchText }}</p></sc-if>
+<p style="margin: 22px 16px 0; color: var(--ink2); font-size: var(--fs2)">Sample data.</p>
+</nav>
+</sc-if>
+
+<sc-if value="{{ showDetail }}" hint-placeholder-val="{{ true }}">
+<section aria-labelledby="dh" style="flex: 1 1 0; min-width: 0; box-sizing: border-box; overflow-y: auto; background: var(--paper); padding: var(--pad)">
+<h2 id="dh" style="margin: 0; max-width: 28ch; font-size: var(--h); line-height: 1.2; font-weight: 600; letter-spacing: -0.01em; text-wrap: balance">{{ d.heading }}</h2>
+<p style="margin: 6px 0 0; max-width: 64ch; color: var(--ink2)">{{ d.sub }}</p>
+
+<div style="margin-top: 18px; max-width: 640px; border: 1px solid var(--rule2); border-radius: 3px; overflow: hidden; font-size: var(--fs1)">
+<sc-for list="{{ d.lines }}" as="l" hint-placeholder-count="4">
+<sc-if value="{{ l.isLine }}" hint-placeholder-val="{{ true }}"><div class="ln" style="background: {{ l.bg }}; animation: {{ l.anim }}"><span class="g" aria-hidden="true" style="background: {{ l.gbg }}">{{ l.sign }}</span><span class="lb">{{ l.label }}</span><span style="padding: 7px 12px 7px 0; font-weight: {{ l.w }}; text-decoration: {{ l.deco }}; color: {{ l.ink }}"><span class="sr">{{ l.say }}</span>{{ l.value }}</span></div></sc-if>
+<sc-if value="{{ l.isNote }}" hint-placeholder-val="{{ false }}"><div class="ln" style="background: {{ l.bg }}"><span class="g" aria-hidden="true" style="background: {{ l.gbg }}"></span><div style="grid-column: 2 / 4; padding: 8px 12px 10px 0"><span style="display: block; font-size: var(--fs2); color: var(--ink2)">{{ l.who }}</span><span style="display: block; overflow-wrap: anywhere">{{ l.text }}</span></div></div></sc-if>
+</sc-for>
+</div>
+
+<sc-if value="{{ d.open }}" hint-placeholder-val="{{ true }}">
+<div style="margin-top: 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px"><button type="button" class="go" onClick="{{ d.approve }}">{{ d.action }}</button><button type="button" class="lnk" onClick="{{ d.startReject }}">Reject with a note</button></div>
+<p style="margin: 8px 0 0; color: var(--ink2); font-size: var(--fs2)">{{ d.consequence }}</p>
+</sc-if>
+<sc-if value="{{ d.rejecting }}" hint-placeholder-val="{{ false }}">
+<label for="note" style="display: block; margin-top: 18px; font-weight: 500">{{ d.noteLabel }}</label>
+<textarea id="note" name="note" rows="3" aria-describedby="err" value="{{ d.note }}" onInput="{{ d.typeNote }}" style="display: block; width: 100%; max-width: 640px; box-sizing: border-box; margin-top: 6px; border: 1px solid var(--rule2); border-radius: 3px; background: var(--paper); padding: 9px 11px; resize: vertical"></textarea>
+<sc-if value="{{ d.hasErr }}" hint-placeholder-val="{{ false }}"><p id="err" role="alert" style="margin: 6px 0 0; color: var(--red); font-weight: 500">{{ d.err }}</p></sc-if>
+<div style="margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px"><button type="button" class="go" onClick="{{ d.reject }}">Reject and send</button><button type="button" class="lnk" onClick="{{ d.cancel }}">Go back</button></div>
+</sc-if>
+<sc-if value="{{ d.asking }}" hint-placeholder-val="{{ false }}">
+<label for="ans" style="display: block; margin-top: 18px; font-weight: 500">Your answer</label>
+<div style="margin-top: 6px; max-width: 640px; display: flex; flex-wrap: wrap; gap: 8px"><input id="ans" name="answer" type="text" autocomplete="off" aria-describedby="err" value="{{ d.answer }}" onInput="{{ d.typeAnswer }}" style="flex: 1 1 220px; min-width: 0; height: 44px; box-sizing: border-box; border: 1px solid var(--rule2); border-radius: 3px; background: var(--paper); padding: 0 11px"><button type="button" class="go" onClick="{{ d.sendAnswer }}">Answer</button></div>
+<sc-if value="{{ d.hasErr }}" hint-placeholder-val="{{ false }}"><p id="err" role="alert" style="margin: 6px 0 0; color: var(--red); font-weight: 500">{{ d.err }}</p></sc-if>
+</sc-if>
+<sc-if value="{{ d.decided }}" hint-placeholder-val="{{ false }}">
+<p role="status" style="margin: 16px 0 0; max-width: 60ch; font-size: var(--fs1)"><strong style="font-weight: 600">{{ d.result }}</strong> {{ d.told }}</p>
+<sc-if value="{{ d.hasNext }}" hint-placeholder-val="{{ false }}"><div style="margin-top: 12px; display: flex"><button type="button" class="go" onClick="{{ d.goNext }}">{{ d.nextLabel }}</button></div></sc-if>
+</sc-if>
+
+<sc-if value="{{ d.hasCtx }}" hint-placeholder-val="{{ false }}">
+<h3 style="margin: 30px 0 6px; max-width: 640px; padding-top: 18px; border-top: 1px solid var(--rule); font-size: var(--fs); font-weight: 600">{{ d.ctxHead }}</h3>
+<p style="margin: 0; max-width: 64ch; font-size: var(--fs1); text-wrap: pretty">{{ d.ctxText }}</p>
+<button type="button" class="lnk" onClick="{{ d.goCtx }}">{{ d.ctxLabel }}</button>
+</sc-if>
+
+<sc-if value="{{ d.isIssue }}" hint-placeholder-val="{{ false }}">
+<sc-if value="{{ d.hasPending }}" hint-placeholder-val="{{ false }}"><button type="button" class="lnk" onClick="{{ d.goReview }}" style="margin-top: 4px; font-weight: 500">{{ d.reviewLabel }}</button></sc-if>
+<sc-if value="{{ d.canTake }}" hint-placeholder-val="{{ false }}"><div style="margin-top: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px"><button type="button" class="alt" onClick="{{ d.take }}">Take it back</button><span style="flex: 1 1 240px; color: var(--ink2); font-size: var(--fs2)">{{ d.takeNote }}</span></div></sc-if>
+<h3 style="margin: 28px 0 6px; font-size: var(--fs); font-weight: 600">Description</h3>
+<sc-if value="{{ d.hasDesc }}" hint-placeholder-val="{{ true }}"><p style="margin: 0; max-width: 64ch; font-size: var(--fs1); text-wrap: pretty">{{ d.desc }}</p></sc-if>
+<sc-if value="{{ d.noDesc }}" hint-placeholder-val="{{ false }}"><p style="margin: 0; color: var(--ink2)">Nobody has written one yet.</p></sc-if>
+<h3 style="margin: 28px 0 4px; font-size: var(--fs); font-weight: 600">Acceptance criteria</h3>
+<sc-for list="{{ d.crit }}" as="c" hint-placeholder-count="3"><label style="display: flex; align-items: flex-start; gap: 10px; max-width: 64ch; padding: 5px 0; font-size: var(--fs1)"><input type="checkbox" checked="{{ c.on }}" onChange="{{ c.toggle }}" style="flex: none; width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--ink)"><span>{{ c.text }}</span></label></sc-for>
+<sc-if value="{{ d.noCrit }}" hint-placeholder-val="{{ false }}"><p style="margin: 0; color: var(--ink2)">None written yet.</p></sc-if>
+<h3 style="margin: 28px 0 0; font-size: var(--fs); font-weight: 600">History</h3>
+<sc-for list="{{ d.hist }}" as="e" hint-placeholder-count="3">
+<div style="margin-top: 12px; max-width: 640px">
+<div style="display: flex; align-items: center; gap: 8px"><span class="mk" aria-hidden="true" style="border: {{ e.ring }}; border-radius: {{ e.round }}; background: {{ e.fill }}; color: {{ e.mink }}">{{ e.initials }}</span><span><span style="font-weight: 500">{{ e.who }}</span><span style="color: var(--ink2)">{{ e.when }}</span></span></div>
+<sc-if value="{{ e.hasLines }}" hint-placeholder-val="{{ true }}"><div style="margin: 6px 0 0 30px; border: 1px solid var(--rule); border-radius: 3px; overflow: hidden"><sc-for list="{{ e.lines }}" as="hl" hint-placeholder-count="2"><div class="ln"><span class="g" aria-hidden="true" style="background: var(--ground); border-color: var(--rule)">{{ hl.sign }}</span><span class="lb">{{ hl.label }}</span><span style="padding: 7px 12px 7px 0; text-decoration: {{ hl.deco }}; color: {{ hl.ink }}"><span class="sr">{{ hl.say }}</span>{{ hl.value }}</span></div></sc-for></div></sc-if>
+<sc-if value="{{ e.hasText }}" hint-placeholder-val="{{ false }}"><p style="margin: 4px 0 0 30px; max-width: 60ch; overflow-wrap: anywhere">{{ e.text }}</p></sc-if>
+</div>
+</sc-for>
+</sc-if>
+</section>
+</sc-if>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+const START = 'p1';
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.mq = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(max-width: 760px)') : null;
+    this.onMq = (e) => this.setState({ narrow: e.matches });
+    this.state = { narrow: !!(this.mq && this.mq.matches), sel: START, mode: { p1: 'open', p2: 'open' }, note: { p1: '', p2: '' }, err: '', answer: '', answered: false, taken: {}, q: '', unfold: {}, crit: [true, true, false] };
+  }
+  componentDidMount() {
+    if (!this.mq) return;
+    this.mq.addEventListener('change', this.onMq);
+    if (this.mq.matches !== this.state.narrow) this.setState({ narrow: this.mq.matches });
+  }
+  componentWillUnmount() {
+    if (this.mq) this.mq.removeEventListener('change', this.onMq);
+  }
+  renderVals() {
+    const s = this.state, narrow = s.narrow;
+    const sel = s.sel === undefined || (s.sel === null && !narrow) ? (narrow ? null : 'p1') : s.sel;
+    const go = (id) => () => this.setState({ sel: id, err: '' });
+    const pend = (id) => s.mode[id] === 'open' || s.mode[id] === 'rejecting';
+    const mark = {
+      person: { ring: '1.5px solid var(--ink)', round: '50%', fill: 'transparent', mink: 'var(--ink)' },
+      agent: { ring: '0', round: '2px', fill: 'var(--ink)', mink: 'var(--paper)' },
+      open: { ring: '1.5px dashed var(--rule2)', round: '2px', fill: 'transparent', mink: 'var(--ink)' }
+    };
+    const who = (kind, initials, name) => ({ kind, initials, name, ...mark[kind] });
+    const ana = who('person', 'AR', 'Ana R.'), marcus = who('person', 'MT', 'Marcus T.'), priya = who('person', 'PN', 'Priya N.'), you = who('person', 'Me', 'You');
+    const b = (n) => who('agent', 'B' + n, 'builder-' + n), planner = who('agent', 'PL', 'planner');
+    const nobody = who('open', '', 'Nobody'), none = { ...who('open', '', ''), hide: true };
+
+    const kinds = {
+      ctx: { sign: '', say: '', bg: 'transparent', gbg: 'var(--ground)', w: 400, deco: 'none', ink: 'var(--ink)', anim: 'none' },
+      del: { sign: '\u2212', say: 'Old value: ', bg: 'transparent', gbg: 'var(--ground)', w: 400, deco: 'line-through', ink: 'var(--ink2)', anim: 'none' },
+      add: { sign: '+', say: 'New value: ', bg: 'transparent', gbg: 'var(--ground)', w: 500, deco: 'none', ink: 'var(--ink)', anim: 'none' },
+      land: { sign: '+', say: 'New value: ', bg: 'transparent', gbg: 'var(--ground)', w: 500, deco: 'none', ink: 'var(--ink)', anim: 'land 900ms ease-out' },
+      pend: { sign: '+', say: 'Proposed value: ', bg: 'var(--amber2)', gbg: 'var(--amber)', w: 600, deco: 'none', ink: 'var(--ink)', anim: 'none' }
+    };
+    const L = (kind, label, value) => ({ isLine: true, isNote: false, label, value, ...kinds[kind] });
+    const N = (whoText, text, waiting) => ({ isLine: false, isNote: true, who: whoText, text, bg: waiting ? 'var(--amber2)' : 'var(--band)', gbg: waiting ? 'var(--amber)' : 'var(--ground)' });
+
+    const up = s.mode.p1 === 'approved';
+    const txt = (text, ink) => ({ text, ink: ink || 'var(--ink2)' });
+    const pass = (n) => ({ text: 'PR ' + n + ', checks pass', ink: 'var(--green)', check: true });
+    const I = (id, status, prio, h, title, st, desc, x) => ({ id, status, prio, h, title, st, desc: desc || '', ...x });
+    let live = [
+      I('CHK-151', 'Ready', up ? 'Urgent' : 'High', nobody, 'Retry failed webhooks with backoff', pend('p1') ? { text: '+ Urgent proposed', ask: true } : txt('Open to agents'), 'A failed webhook is retried once and then dropped. Retry five times, waiting longer each time, and record the final failure.'),
+      I('CHK-155', 'Ready', 'High', nobody, 'Stop a second tap on Pay from charging twice', txt('Open to agents'), 'A fast double tap sends two payment requests. The second one should do nothing.'),
+      I('CHK-149', 'Ready', 'Medium', ana, 'Show tax before the final step', txt('Next for Ana'), 'Customers see tax only on the last screen. Show it as soon as the address is known.'),
+      I('CHK-147', 'Ready', 'Medium', priya, 'Move receipts to the new email template', txt('Next for Priya'), 'Receipts still use the old layout. Move them to the shared template and keep the line items.'),
+      I('CHK-150', 'Ready', 'Low', nobody, 'Let customers change the delivery note after ordering', txt('Open to agents'), 'The note locks when the order is placed. Keep it editable until the parcel ships.'),
+      I('CHK-137', 'Ready', 'Low', nobody, 'Remove the old country list', txt('Open to agents'), 'Two country lists exist. Delete the old one and point the address form at the new one.'),
+      I('CHK-139', 'In progress', 'High', priya, 'Rotate the payment provider keys', txt('Started Monday'), 'The live keys are a year old. Issue new ones, switch over, and revoke the old pair.'),
+      I('CHK-146', 'In progress', 'High', b(2), 'Split the payment form into steps', txt('18\u00a0min left', 'var(--ink)'), 'Customers abandon the form on phones. Show address, delivery and payment one at a time, and keep what they typed when they go back.', { min: 18 }),
+      I('CHK-144', 'In progress', 'Medium', marcus, 'Upgrade the payments SDK', { text: 'Blocked by CHK-139', ink: 'var(--red)', stop: true }, 'Version 4 is required by March. It needs the new keys from CHK-139 first.', { blocked: 'CHK-139, Rotate the payment provider keys' }),
+      I('CHK-153', 'In progress', 'Medium', b(1), 'Cache shipping rates for ten minutes', txt('26\u00a0min left', 'var(--ink)'), 'Every cart view asks the carrier for rates. Cache each answer for ten minutes per address.', { min: 26 }),
+      I('CHK-148', 'In progress', 'Low', ana, 'Rewrite the declined card messages', txt('Started today'), '\u201cPayment failed\u201d tells customers nothing. Say what happened and what to try next.'),
+      I('CHK-140', 'In review', 'Medium', b(3), 'Log the reason for each refund', s.answered ? pass(87) : { text: 'Asks you a question', ask: true }, 'Support cannot see why a refund was made. Store a reason with each one and show it on the order.', { pr: '87, checks pass', paused: !s.answered }),
+      I('CHK-142', 'In review', 'Medium', b(1), 'Reject expired discount codes', pass(88), 'Expired codes still apply at checkout. Refuse them and say when the code ended.', { pr: '88, checks pass' }),
+      I('CHK-145', 'In review', 'Medium', marcus, 'Keep the cart when a session expires', txt('PR 91, checks running'), 'Signing in again empties the cart. Keep its contents across the new session.', { pr: '91, checks running' }),
+      I('CHK-138', 'In review', 'Low', b(2), 'Round totals the same way on every page', pass(86), 'The cart rounds half up and the receipt rounds half even. Use one rule everywhere.', { pr: '86, checks pass' })
+    ].map((i) => s.taken[i.id] ? { ...i, status: 'Ready', h0: i.h, h: nobody, st: txt('Open to agents'), min: 0, justTaken: true } : i);
+    const backlog = [['152', 'Low', 'Offer a gift receipt'], ['154', 'Medium', 'Warn before a saved card expires'], ['136', 'Low', 'Sort saved addresses by last used'], ['135', 'Low', 'Show the delivery estimate in the cart'], ['134', 'Medium', 'Support Apple Pay on the web'], ['133', 'Low', 'Let staff resend a receipt'], ['132', 'Low', 'Remember the last delivery choice'], ['131', 'Medium', 'Handle a carrier outage without an error page'], ['130', 'Low', 'Trim spaces from discount codes'], ['129', 'Low', 'Add postcode lookup for Ireland'], ['128', 'Medium', 'Split a payment across two cards'], ['127', 'Low', 'Explain customs fees before paying'], ['126', 'Low', 'Print a packing slip from the order page'], ['125', 'Low', 'Stop sending two confirmation emails']]
+      .map(([n, prio, title]) => I('CHK-' + n, 'Backlog', prio, none, title, txt('')));
+    if (s.mode.p2 === 'approved') backlog.unshift(I('CHK-156', 'Backlog', '', none, 'Delete the unused discount table', txt('Added just now'), '', { fresh: true }));
+    const done = [['143', b(1), 'Fix the total when a discount beats the subtotal', 'today'], ['141', marcus, 'Show progress while the card is checked', 'Tuesday'], ['124', b(2), 'Validate phone numbers by country', 'Tuesday'], ['123', ana, 'Keep the order summary visible on small screens', 'Monday'], ['122', b(3), 'Log failed payments with the provider\u2019s code', 'Monday'], ['121', priya, 'Remove the unused coupon field', 'last week']]
+      .map(([n, h, title, when]) => I('CHK-' + n, 'Done', '', h, title, txt('Merged ' + when), '', { when }));
+    const all = live.concat(backlog, done);
+
+    const row = (i) => {
+      const hot = i.prio === 'Urgent' || i.prio === 'High';
+      return { id: i.id, title: i.title, prio: i.prio, prioW: hot ? 500 : 400, prioInk: hot ? 'var(--ink)' : 'var(--ink2)', initials: i.h.initials, name: i.h.name, ring: i.h.ring, round: i.h.round, fill: i.h.fill, mink: i.h.mink, hDisp: i.h.hide ? 'none' : 'flex',
+        stText: i.st.text, stInk: i.st.ink || 'var(--ink)', check: !!i.st.check, stop: !!i.st.stop, ask: !!i.st.ask, plain: !i.st.ask, left: i.min ? Math.round(i.min / 30 * 100) + '%' : '',
+        cls: sel === i.id ? 'on' : '', cur: sel === i.id ? 'true' : 'false', pick: go(i.id) };
+    };
+    const q = s.q.trim().toLowerCase();
+    const hit = (i) => !q || (i.id + ' ' + i.title + ' ' + i.h.name + ' ' + i.h.kind + ' ' + i.prio).toLowerCase().includes(q);
+    const rank = { Urgent: 0, High: 1, Medium: 2, Low: 3 };
+    const sec = (name, list, total, defOpen, more) => {
+      const rows = list.filter(hit);
+      const open = s.unfold[name] !== undefined ? s.unfold[name] : (q ? rows.length > 0 : defOpen);
+      return { name, n: rows.length, count: q ? rows.length : total, open, turn: open ? '90deg' : '0deg', rows: open ? rows.map(row) : [], more: open && !q ? more : '', toggle: () => this.setState({ unfold: { ...s.unfold, [name]: !open } }) };
+    };
+    const by = (st) => live.filter((i) => i.status === st).sort((x, y) => rank[x.prio] - rank[y.prio]);
+    const sections = [sec('In review', by('In review'), by('In review').length, true, ''), sec('In progress', by('In progress'), by('In progress').length, true, ''), sec('Ready', by('Ready'), by('Ready').length, true, ''), sec('Backlog', backlog, backlog.length, false, ''), sec('Done', done, 37, false, '31 older issues, by date.')];
+
+    const waiting = [
+      { id: 'p1', on: pend('p1'), initials: 'PL', head: 'planner wants to change CHK-151', when: '2 days left', field: 'Priority', old: 'High', next: 'Urgent', plus: true },
+      { id: 'p2', on: pend('p2'), initials: 'B1', head: 'builder-1 wants to add an issue', when: '3 days left', field: 'Backlog', old: '', next: 'Delete the unused discount table', plus: true },
+      { id: 'q1', on: !s.answered, initials: 'B3', head: 'builder-3 has a question on CHK-140', when: 'Paused', field: '', old: '', next: 'Can customers see this reason?', plus: false }
+    ].filter((x) => x.on);
+    const nextLabel = { p1: 'Next: planner\u2019s change', p2: 'Next: builder-1\u2019s new issue', q1: 'Next: builder-3\u2019s question' };
+    const after = (id) => {
+      const nx = waiting.find((x) => x.id !== id);
+      return { hasNext: !!nx || narrow, nextLabel: nx ? nextLabel[nx.id] : 'Back to the list', goNext: go(nx ? nx.id : null) };
+    };
+
+    const P = {
+      p1: { name: 'planner', heading: 'planner wants to raise the priority of CHK-151', title: 'Retry failed webhooks with backoff.', days: 2, action: 'Raise to Urgent',
+        open: [L('ctx', 'Status', 'Ready'), L('del', 'Priority', 'High'), L('pend', 'Priority', 'Urgent'), N('planner\u2019s reason, not checked', '\u201cThree open issues are blocked by this one.\u201d'), L('ctx', 'Held by', 'Nobody, open to agents')],
+        approved: [L('ctx', 'Status', 'Ready'), L('del', 'Priority', 'High'), L('land', 'Priority', 'Urgent'), L('ctx', 'Held by', 'Nobody, open to agents')],
+        rejected: [L('ctx', 'Status', 'Ready'), L('ctx', 'Priority', 'High'), L('ctx', 'Held by', 'Nobody, open to agents')],
+        yes: 'CHK-151 is now Urgent, and planner has been told.', no: 'CHK-151 stays at High, and planner has your note.' },
+      p2: { name: 'builder-1', heading: 'builder-1 wants to add an issue to Backlog', title: 'Found while working on CHK-142, Reject expired discount codes.', days: 3, action: 'Create the issue',
+        open: [L('pend', 'Title', 'Delete the unused discount table'), L('pend', 'Status', 'Backlog'), N('builder-1\u2019s reason, not checked', '\u201cNothing has read this table since the new codes shipped.\u201d')],
+        approved: [L('land', 'Key', 'CHK-156'), L('land', 'Title', 'Delete the unused discount table'), L('land', 'Status', 'Backlog')],
+        rejected: [L('ctx', 'Result', 'No issue was created')],
+        yes: 'CHK-156 is in Backlog, and builder-1 has been told.', no: 'Nothing was created, and builder-1 has your note.' }
+    };
+    const blank = { isIssue: false, heading: '', sub: '', lines: [], hist: [], crit: [], open: false, rejecting: false, decided: false, asking: false, hasNext: false, hasPending: false, canTake: false, hasDesc: false, noDesc: false, noCrit: false, hasCtx: false, err: s.err, hasErr: !!s.err };
+    const about = (id, head, lead) => { const i = all.find((x) => x.id === id); return { hasCtx: true, ctxHead: head, ctxText: (lead ? i.title + '. ' : '') + i.desc, ctxLabel: 'Open ' + id, goCtx: go(id) }; };
+    let d = blank;
+    if (P[sel]) {
+      const p = P[sel], m = s.mode[sel], dec = m === 'approved' || m === 'rejected';
+      const setMode = (v) => () => this.setState({ mode: { ...s.mode, [sel]: v }, err: '' });
+      d = { ...blank, heading: p.heading, sub: p.title + (dec ? ' Decided just now.' : ' Expires in ' + p.days + ' days if nobody decides.'),
+        lines: p[m === 'rejecting' ? 'open' : m].concat(m === 'rejected' ? [N('Your note to ' + p.name, s.note[sel])] : []),
+        open: m === 'open', rejecting: m === 'rejecting', decided: dec, action: p.action,
+        consequence: 'If you reject, nothing changes and ' + p.name + ' gets your note.', noteLabel: 'What should ' + p.name + ' do instead?',
+        note: s.note[sel], typeNote: (e) => this.setState({ note: { ...s.note, [sel]: e.target.value }, err: '' }),
+        approve: setMode('approved'), startReject: setMode('rejecting'), cancel: setMode('open'),
+        reject: () => this.state.note[sel].trim() ? this.setState({ mode: { ...this.state.mode, [sel]: 'rejected' }, err: '' }) : this.setState({ err: 'Write a note first, so ' + p.name + ' knows what to do instead.' }),
+        result: m === 'approved' ? 'Applied.' : 'Rejected.', told: m === 'approved' ? p.yes : p.no, ...(dec ? after(sel) : {}), ...(sel === 'p1' ? about('CHK-151', 'About CHK-151') : about('CHK-142', 'About CHK-142, where builder-1 found this', true)) };
+    } else if (sel === 'q1') {
+      d = { ...blank, heading: 'builder-3 has a question about CHK-140', sub: 'Log the reason for each refund.' + (s.answered ? ' Answered just now.' : ' Its work is paused until someone answers.'),
+        lines: [L('ctx', 'Status', s.answered ? 'In review' : 'In review, paused'), L('ctx', 'Pull request', '87, checks pass')].concat(s.answered ? [N('builder-3 asked', 'Can customers see this reason?'), N('You answered', s.answer)] : [N('builder-3 asks', 'Can customers see this reason?', true)]),
+        asking: !s.answered, decided: s.answered, answer: s.answer, typeAnswer: (e) => this.setState({ answer: e.target.value, err: '' }),
+        sendAnswer: () => this.state.answer.trim() ? this.setState({ answered: true, err: '' }) : this.setState({ err: 'Write an answer first.' }),
+        result: 'Answered.', told: 'builder-3 is working on CHK-140 again.', ...(s.answered ? after('q1') : {}), ...about('CHK-140', 'About CHK-140') };
+    } else if (sel) {
+      const i = all.find((x) => x.id === sel);
+      if (i) {
+        const n = Number(i.id.slice(4)), day = ['Monday', 'Tuesday', 'last Friday', 'last Thursday'][n % 4], mm = String(10 + n % 45);
+        const E = (m, whoText, when, lines, text) => ({ initials: m.initials, ring: m.ring, round: m.round, fill: m.fill, mink: m.mink, who: whoText, when: ', ' + when, lines: lines || [], hasLines: !!lines, text: text || '', hasText: !!text });
+        const h0 = i.h0 || i.h, hist = [];
+        if (i.fresh) hist.push(E(you, 'You approved builder-1\u2019s new issue', 'just now', [L('add', 'Title', i.title), L('add', 'Status', 'Backlog')]));
+        if (i.justTaken) hist.push(E(you, 'You took it back', 'just now', [L('del', 'Held by', h0.name + ', agent'), L('add', 'Held by', 'Nobody, open to agents'), L('del', 'Status', 'In progress'), L('add', 'Status', 'Ready')]));
+        if (i.id === 'CHK-151' && up) hist.push(E(you, 'You approved planner\u2019s change', 'just now', [L('del', 'Priority', 'High'), L('add', 'Priority', 'Urgent')]));
+        if (i.id === 'CHK-140' && s.answered) hist.push(E(you, 'You answered builder-3', 'just now', null, s.answer));
+        if (i.id === 'CHK-146') hist.push(E(b(2), 'builder-2 commented', 'today at 15:02', null, 'Steps one and two work. Running the payment tests next.'));
+        if (i.status === 'Done') hist.push(E(i.h, i.h.name + ' merged the pull request', i.when, [L('del', 'Status', 'In review'), L('add', 'Status', 'Done')]));
+        if (i.pr) hist.push(E(i.h, i.h.name + ' opened pull request ' + i.pr.slice(0, 2), 'today at 11:' + mm, [L('del', 'Status', 'In progress'), L('add', 'Status', 'In review')]));
+        if (h0.kind === 'agent' && (i.status === 'In progress' || i.justTaken)) hist.push(E(h0, h0.name + ' claimed it', 'today at 14:' + mm, [L('del', 'Held by', 'Nobody'), L('add', 'Held by', h0.name + ', for 30 min'), L('del', 'Status', 'Ready'), L('add', 'Status', 'In progress')]));
+        if (h0.kind === 'person' && i.status === 'In progress') hist.push(E(h0, h0.name + ' started it', i.st.text.replace('Started ', '').toLowerCase() === 'today' ? 'today at 09:' + mm : 'Monday at 10:' + mm, [L('del', 'Status', 'Ready'), L('add', 'Status', 'In progress')]));
+        if (!i.fresh && i.status !== 'Backlog') hist.push(E(ana, 'Ana R. marked it Ready', day + ' at 16:' + mm, [L('del', 'Status', 'Backlog'), L('add', 'Status', 'Ready')]));
+        if (!i.fresh) hist.push(E(ana, 'Ana R. wrote this issue', day + ' at 09:' + mm));
+        const held = i.h.kind === 'open' ? (i.status === 'Ready' ? 'Nobody, open to agents' : 'Nobody') : i.h.name + (i.h.kind === 'agent' ? ', agent' + (i.min ? ', for ' + i.min + ' more min' : '') : '');
+        const prio = i.id === 'CHK-151' && pend('p1') ? [L('del', 'Priority', 'High'), L('pend', 'Priority', 'Urgent, proposed by planner')] : [L('ctx', 'Priority', i.prio || 'Not set')];
+        const ask = i.id === 'CHK-151' && pend('p1') ? ['Review planner\u2019s change', 'p1'] : i.id === 'CHK-140' && !s.answered ? ['Answer builder-3\u2019s question', 'q1'] : null;
+        const took = i.status === 'In progress' && i.h.kind === 'agent';
+        d = { ...blank, isIssue: true, heading: i.title, sub: i.id + ', ' + i.status.toLowerCase() + '.',
+          lines: [L('ctx', 'Status', i.status + (i.paused ? ', paused' : '')), L('ctx', 'Held by', held)].concat(prio, [L('ctx', 'Pull request', i.pr || 'None yet'), L('ctx', 'Blocked by', i.blocked || 'Nothing')]),
+          hasPending: !!ask, reviewLabel: ask ? ask[0] : '', goReview: go(ask ? ask[1] : null),
+          canTake: took, take: () => this.setState({ taken: { ...s.taken, [i.id]: true } }), takeNote: took ? i.h.name + '\u2019s claim ends at once. Its work so far stays in the history.' : '',
+          hasDesc: !!i.desc, desc: i.desc, noDesc: !i.desc,
+          crit: i.id === 'CHK-146' ? ['Each step works with a keyboard and a screen reader', 'Going back keeps every field', 'The existing payment tests still pass'].map((text, k) => ({ text, on: s.crit[k], toggle: () => this.setState({ crit: s.crit.map((v, j) => j === k ? !v : v) }) })) : [],
+          noCrit: i.id !== 'CHK-146', hist };
+      }
+    }
+    return {
+      back: narrow && sel != null, home: !narrow || sel == null, goList: go(null),
+      q: s.q, search: (e) => this.setState({ q: e.target.value }),
+      showList: !narrow || sel == null, showDetail: !narrow || sel != null,
+      needs: waiting.length > 0, needsTitle: waiting.length ? 'Needs you' : 'Nothing needs you', needsCount: String(waiting.length), clear: waiting.length === 0,
+      queue: waiting.map((x) => ({ ...x, cls: sel === x.id ? 'on' : '', cur: sel === x.id ? 'true' : 'false', pick: go(x.id) })),
+      sections, noMatch: !!q && sections.every((x) => x.n === 0), noMatchText: 'No issue matches \u201c' + s.q.trim() + '\u201d.',
+      d
+    };
+  }
+}
+</script>
+</body>
+</html>
