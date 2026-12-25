@@ -1,0 +1,210 @@
+---
+name: Zentik
+description: A list of work and the open item beside it, where every change, proposed or applied, reads as a removed line and an added line.
+colors:
+  ground: "#e8ebe2"
+  paper: "#fcfdfb"
+  band: "#f2f4ed"
+  rule: "#d2d7ca"
+  rule-strong: "#98a08f"
+  ink: "#172015"
+  ink-2: "#4a5546"
+  action-hover: "#2e3c2a"
+  amber: "#ffb000"
+  amber-wash: "#ffe6a1"
+  blocked: "#a3211a"
+  pass: "#0c5f33"
+  focus: "#0b57d0"
+typography:
+  headline: { fontFamily: "Fira Sans, Segoe UI, Helvetica, Arial, sans-serif", fontSize: "24px", fontWeight: 600, lineHeight: 1.2, letterSpacing: "-0.01em" }
+  title: { fontFamily: "Fira Sans, Segoe UI, Helvetica, Arial, sans-serif", fontSize: "17px", fontWeight: 600, lineHeight: 1.45 }
+  body-lg: { fontFamily: "Fira Sans, Segoe UI, Helvetica, Arial, sans-serif", fontSize: "15px", fontWeight: 400, lineHeight: 1.45 }
+  body: { fontFamily: "Fira Sans, Segoe UI, Helvetica, Arial, sans-serif", fontSize: "14px", fontWeight: 400, lineHeight: 1.45, fontFeature: "tnum, lnum" }
+  label: { fontFamily: "Fira Sans, Segoe UI, Helvetica, Arial, sans-serif", fontSize: "13px", fontWeight: 400, lineHeight: 1.45 }
+  key: { fontFamily: "Fira Code, monospace", fontSize: "12.5px", fontWeight: 400 }
+  mark: { fontFamily: "Fira Sans, Segoe UI, Helvetica, Arial, sans-serif", fontSize: "10.5px", fontWeight: 600 }
+rounded:
+  xs: "2px"
+  sm: "3px"
+  full: "50%"
+spacing:
+  2xs: "4px"
+  xs: "6px"
+  sm: "8px"
+  md: "12px"
+  lg: "16px"
+  xl: "20px"
+  2xl: "28px"
+  3xl: "40px"
+components:
+  button-primary: { backgroundColor: "{colors.ink}", textColor: "{colors.paper}", rounded: "{rounded.sm}", padding: "0 20px", height: "44px" }
+  button-primary-hover: { backgroundColor: "{colors.action-hover}" }
+  button-secondary: { backgroundColor: "{colors.paper}", textColor: "{colors.ink}", rounded: "{rounded.sm}", padding: "0 18px", height: "44px" }
+  button-link: { textColor: "{colors.ink}", height: "44px" }
+  input-field: { backgroundColor: "{colors.paper}", textColor: "{colors.ink}", rounded: "{rounded.sm}", padding: "0 11px", height: "44px" }
+  row: { textColor: "{colors.ink}", padding: "6px 16px", height: "40px" }
+  row-hover: { backgroundColor: "{colors.band}" }
+  row-selected: { backgroundColor: "{colors.paper}" }
+  line-proposed: { backgroundColor: "{colors.amber-wash}", textColor: "{colors.ink}" }
+  gutter: { backgroundColor: "{colors.ground}", width: "30px" }
+  gutter-proposed: { backgroundColor: "{colors.amber}" }
+  mark-agent: { backgroundColor: "{colors.ink}", textColor: "{colors.paper}", rounded: "{rounded.xs}", size: "22px" }
+  mark-person: { textColor: "{colors.ink}", rounded: "{rounded.full}", size: "22px" }
+  count-chip: { backgroundColor: "{colors.amber}", textColor: "{colors.ink}", rounded: "{rounded.xs}", padding: "0 7px" }
+---
+
+# Design System: Zentik
+
+## Overview
+
+**Creative North Star: "Review"**
+
+Everything that changes is shown the way software teams already read change: a removed
+line and an added line. A proposal from an agent, an approval by a person and the history
+of an issue are the same notation at three moments. A proposed line is washed amber until
+someone decides; then the amber drains and the line is simply part of the record.
+
+The screen is two sheets. A grey-green ground holds the list of work. Paper holds the one
+item that is open. The selected row turns to paper and joins the open item, so the eye
+reads them as one object. There are no cards and no shadows.
+
+Light is the designed default. The scene is an approver on a phone in daylight between
+other things, and an engineer at a desk beside an editor all day.
+
+**Key Characteristics:**
+- A gutter column carries minus and plus signs wherever a change is shown.
+- Amber marks only what waits on a person: the count, the proposed lines, the question.
+- One family, Fira Sans, with Fira Code for issue keys and gutter signs only.
+- Dense rows on a desk, stacked rows wherever the list is narrow.
+- People are round outlines; agents are filled squares.
+
+## Colors
+
+Two neutrals, one ink, and three colours that each mean one thing.
+
+### Primary
+- **Ink** (`ink`): text, the primary button, agent marks, the claim meter, checkboxes.
+
+### Status
+- **Amber** (`amber`) and **Amber Wash** (`amber-wash`): the "Needs you" count, the
+  gutter and band of a proposed line, a waiting question, and the chip on a row with a
+  proposal or question pending. Nothing else.
+- **Blocked Red** (`blocked`): blocked work and field errors, with an icon or a sentence.
+- **Pass Green** (`pass`): passing checks, with a check icon and words.
+
+### Neutral
+- **Ground** (`ground`): the list sheet, the header and gutters.
+- **Paper** (`paper`): the open item, the selected row, fields.
+- **Band** (`band`): row hover and an agent's attached reason.
+- **Rule** (`rule`) and **Strong Rule** (`rule-strong`): section rules; block and field
+  borders and the divider between the sheets.
+- **Secondary Ink** (`ink-2`): labels, old values, times. 6.4:1 on ground, 7.5:1 on paper.
+
+### Named Rules
+**The Amber Rule.** If nothing needs a person, nothing on the screen is amber. Amber is
+never a brand colour, a hover or a decoration.
+
+**The Status Speaks Rule.** Red and green always come with words or an icon.
+
+## Typography
+
+**Body Font:** Fira Sans (400, 500, 600). **Key Font:** Fira Code.
+
+**Character:** a workhorse humanist sans from the engineers' own shelf, set small and
+plain. The monospace is for identifiers and notation, never for flavour.
+
+### Hierarchy
+- **Headline** (600, 24px, 1.2; 22px under 760px): the open item's heading, balanced,
+  at most 28ch.
+- **Title** (600, 17px): the project name.
+- **Body large** (400, 15px; 17px under 760px): change lines, descriptions, results.
+- **Body** (400, 14px; 16px under 760px): rows, section heads at 600.
+- **Label** (400, 13px; 14px under 760px, Secondary Ink): states, times, hints.
+- **Key** (Fira Code, 12.5px): issue keys. Gutter signs use the same face.
+
+### Named Rules
+**The Tabular Rule.** Tabular lining figures everywhere.
+
+**The Sentence Rule.** Sentence case, no uppercase labels, no label above a heading.
+Meta is written as a sentence, not joined with dots.
+
+## Layout
+
+Two panes under a one-line header. The list takes about 53% of the width, up to 760px;
+the open item takes the rest. Each pane scrolls on its own. Under 760px wide there is one
+pane at a time: the list, then the open item with a back button.
+
+List rows are a five-column grid (key 66px, title, priority 58px, holder 112px, state
+150px). When the list pane is under 620px wide the row stacks to three lines: key,
+priority and state; title; holder. This is a container rule, so it holds on a phone and
+in a split tablet view alike.
+
+The list reads top to bottom: Needs you, In review, In progress, Ready, then Backlog and
+Done folded. Any section folds. The open item's text is capped at 64ch and its blocks at
+640px.
+
+## Elevation & Depth
+
+Flat. No shadows. Depth is the two sheets and the join between them.
+
+### Named Rules
+**The Join Rule.** The selected row takes the paper colour and covers the divider, so it
+is continuous with the open item. Never mark selection with a side stripe.
+
+## Shapes
+
+Near-square. Buttons, fields and blocks take 3px corners; chips and agent marks 2px;
+person marks are circles. Rules are 1px. Icons are 16px line drawings, 1.75px stroke,
+round caps.
+
+## Components
+
+### Buttons
+- **Primary:** ink fill, paper text, 600, 44px tall, 3px corners. Names the result
+  ("Raise to Urgent"). One per decision. Full width under 760px.
+- **Hover / Active:** fill lightens to `action-hover`; pressed moves down 1px.
+- **Secondary:** 1px ink border on paper ("Take it back").
+- **Link button:** underlined ink text with a 44px target ("Reject with a note").
+- **Focus:** 3px `focus` outline, 2px offset; inset on rows.
+
+### Inputs / Fields
+Paper fill, strong-rule border, 3px corners, 44px tall. An error is a red sentence
+beneath that says what to do ("Write a note first, so planner knows what to do instead.").
+
+### Navigation
+A header with the project name and a Find field. Section heads are buttons with a
+chevron that fold and unfold their rows.
+
+### Change block (signature)
+A bordered block of lines, each a gutter cell, a field label and a value.
+- **Context line:** empty gutter, plain value.
+- **Removed line:** minus sign, value struck, Secondary Ink.
+- **Proposed line:** plus sign, amber gutter, amber-wash band, 600.
+- **Applied line:** plus sign, 500. When an approval lands, the band fades from
+  amber-wash over 900ms.
+- **Attached note:** an agent's reason sits directly under the line it explains, on a
+  band, labelled "reason, not checked".
+The same block shows an issue's fields, a waiting proposal and each history entry.
+
+### Marks
+22px. A person is a 1.5px ink circle with initials. An agent is a filled ink square.
+Unclaimed work is a dashed empty square.
+
+### Claim meter
+"18 min left" over a 2px bar, 96px wide, filled in ink by the share of 30 minutes left.
+
+## Do's and Don'ts
+
+### Do:
+- **Do** show a pending change in the queue, on its row and in the issue's own fields.
+- **Do** put the primary action directly under the change block.
+- **Do** offer the next waiting item after a decision.
+- **Do** require a note to reject, and say why when it is missing.
+- **Do** keep amber for what waits on a person.
+
+### Don't:
+- **Don't** group with cards, shadows or pills.
+- **Don't** use the monospace for anything but keys and gutter signs.
+- **Don't** add fake diff furniture: no hunk headers, line numbers or terminal styling.
+- **Don't** use green or red for added and removed lines; they mean pass and blocked.
+- **Don't** add an "approve all".

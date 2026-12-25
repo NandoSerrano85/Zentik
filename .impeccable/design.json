@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-25T04:25:00Z",
+  "title": "Design System: Zentik",
+  "extensions": {
+    "colorMeta": {
+      "ground": { "role": "neutral", "displayName": "Ground", "canonical": "#e8ebe2" },
+      "paper": { "role": "neutral", "displayName": "Paper", "canonical": "#fcfdfb" },
+      "ink": { "role": "primary", "displayName": "Ink", "canonical": "#172015" },
+      "amber": { "role": "status", "displayName": "Amber", "canonical": "#ffb000" },
+      "amber-wash": { "role": "status", "displayName": "Amber Wash", "canonical": "#ffe6a1" },
+      "blocked": { "role": "status", "displayName": "Blocked Red", "canonical": "#a3211a" },
+      "pass": { "role": "status", "displayName": "Pass Green", "canonical": "#0c5f33" }
+    },
+    "typographyMeta": {
+      "headline": { "displayName": "Headline", "purpose": "The open item's heading only." },
+      "body": { "displayName": "Body", "purpose": "Rows and section heads." },
+      "key": { "displayName": "Key", "purpose": "Issue keys and gutter signs. Nothing else." }
+    },
+    "shadows": [],
+    "motion": [
+      { "name": "land", "value": "900ms ease-out, background from amber-wash", "purpose": "An approved line settles into the record. The one authored moment." },
+      { "name": "state", "value": "150-250ms", "purpose": "Hover, press and fold. Off under reduced motion." }
+    ],
+    "breakpoints": [
+      { "name": "one-pane", "value": "760px" },
+      { "name": "stacked-rows (list pane container)", "value": "620px" }
+    ]
+  },
+  "components": [
+    { "name": "Primary Button", "kind": "button", "refersTo": "button-primary", "description": "Names the result of a decision. One per decision.",
+      "html": "<button class=\"ds-go\">Raise to Urgent</button>",
+      "css": ".ds-go{min-height:44px;padding:0 20px;border:0;border-radius:3px;background:#172015;color:#fcfdfb;font:600 14px 'Fira Sans',sans-serif;cursor:pointer}.ds-go:hover{background:#2e3c2a}.ds-go:active{transform:translateY(1px)}.ds-go:focus-visible{outline:3px solid #0b57d0;outline-offset:2px}" },
+    { "name": "Link Button", "kind": "button", "refersTo": "button-link", "description": "The quieter second choice beside a primary button.",
+      "html": "<button class=\"ds-lnk\">Reject with a note</button>",
+      "css": ".ds-lnk{min-height:44px;padding:0;border:0;background:none;color:#172015;font:400 14px 'Fira Sans',sans-serif;text-decoration:underline;text-underline-offset:3px;cursor:pointer}.ds-lnk:hover{text-decoration-thickness:2px}.ds-lnk:focus-visible{outline:3px solid #0b57d0;outline-offset:2px}" },
+    { "name": "Change Block", "kind": "custom", "refersTo": "line-proposed", "description": "A removed line, a proposed line and the agent's reason attached beneath it.",
+      "html": "<div class=\"ds-blk\"><div class=\"ds-ln\"><span class=\"ds-g\">\u2212</span><span class=\"ds-lb\">Priority</span><span class=\"ds-old\">High</span></div><div class=\"ds-ln ds-pend\"><span class=\"ds-g\">+</span><span class=\"ds-lb\">Priority</span><span class=\"ds-new\">Urgent</span></div><div class=\"ds-ln ds-note\"><span class=\"ds-g\"></span><span class=\"ds-why\"><small>planner\u2019s reason, not checked</small>\u201cThree open issues are blocked by this one.\u201d</span></div></div>",
+      "css": ".ds-blk{max-width:640px;border:1px solid #98a08f;border-radius:3px;overflow:hidden;font:400 15px/1.45 'Fira Sans',sans-serif;color:#172015}.ds-ln{display:grid;grid-template-columns:30px 96px minmax(0,1fr);column-gap:12px}.ds-g{padding:7px 0;border-right:1px solid #98a08f;background:#e8ebe2;text-align:center;font-family:'Fira Code',monospace}.ds-lb{padding:7px 0;color:#4a5546}.ds-old{padding:7px 0;color:#4a5546;text-decoration:line-through}.ds-new{padding:7px 0;font-weight:600}.ds-pend{background:#ffe6a1}.ds-pend .ds-g{background:#ffb000}.ds-note{background:#f2f4ed}.ds-why{grid-column:2 / 4;padding:8px 12px 10px 0}.ds-why small{display:block;font-size:13px;color:#4a5546}" },
+    { "name": "Issue Row", "kind": "custom", "refersTo": "row", "description": "One issue in the list. Stacks to three lines when the list pane is narrow.",
+      "html": "<button class=\"ds-row\"><span class=\"ds-k\">CHK-146</span><span>Split the payment form into steps</span><span class=\"ds-p\">High</span><span class=\"ds-h\"><i class=\"ds-agent\">B2</i>builder-2</span><span class=\"ds-s\">18\u00a0min left</span></button>",
+      "css": ".ds-row{display:grid;grid-template-columns:66px minmax(0,1fr) 58px 112px 150px;column-gap:12px;align-items:center;width:100%;min-height:40px;padding:6px 16px;border:0;background:#e8ebe2;color:#172015;text-align:left;font:400 14px/1.45 'Fira Sans',sans-serif;cursor:pointer}.ds-row:hover{background:#f2f4ed}.ds-row:focus-visible{outline:3px solid #0b57d0;outline-offset:-3px}.ds-k{font:12.5px 'Fira Code',monospace}.ds-p{font-size:13px;font-weight:500}.ds-h{display:flex;align-items:center;gap:7px}.ds-s{font-size:13px}.ds-agent{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:2px;background:#172015;color:#fcfdfb;font:600 10.5px 'Fira Sans',sans-serif;font-style:normal}" },
+    { "name": "Marks", "kind": "chip", "refersTo": "mark-agent", "description": "Who holds the work: a person is round, an agent is square, unclaimed is dashed.",
+      "html": "<span class=\"ds-mk ds-person\">AR</span> <span class=\"ds-mk ds-ag\">B2</span> <span class=\"ds-mk ds-open\"></span>",
+      "css": ".ds-mk{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;box-sizing:border-box;font:600 10.5px 'Fira Sans',sans-serif;color:#172015}.ds-person{border:1.5px solid #172015;border-radius:50%}.ds-ag{border-radius:2px;background:#172015;color:#fcfdfb}.ds-open{border:1.5px dashed #98a08f;border-radius:2px}" },
+    { "name": "Text Field", "kind": "input", "refersTo": "input-field", "description": "Answers and notes.",
+      "html": "<input class=\"ds-in\" placeholder=\"Your answer\">",
+      "css": ".ds-in{height:44px;box-sizing:border-box;padding:0 11px;border:1px solid #98a08f;border-radius:3px;background:#fcfdfb;color:#172015;font:400 14px 'Fira Sans',sans-serif;caret-color:#172015}.ds-in:focus-visible{outline:3px solid #0b57d0;outline-offset:2px}" }
+  ],
+  "narrative": {
+    "northStar": "Review",
+    "overview": "Everything that changes is shown as a removed line and an added line. A proposal, an approval and an issue's history are one notation at three moments. The screen is two sheets, a grey-green list and a paper open item, joined at the selected row.",
+    "keyCharacteristics": ["A gutter of minus and plus signs wherever a change is shown", "Amber only on what waits for a person", "Fira Sans, with Fira Code for keys and gutter signs", "No cards, no shadows", "People round, agents square"],
+    "rules": [
+      { "name": "The Amber Rule", "body": "If nothing needs a person, nothing on the screen is amber.", "section": "colors" },
+      { "name": "The Status Speaks Rule", "body": "Red and green always come with words or an icon.", "section": "colors" },
+      { "name": "The Sentence Rule", "body": "Sentence case, no uppercase labels, no label above a heading.", "section": "typography" },
+      { "name": "The Join Rule", "body": "The selected row takes the paper colour and covers the divider. Never mark selection with a side stripe.", "section": "elevation" }
+    ],
+    "dos": ["Do show a pending change in the queue, on its row and in the issue's own fields.", "Do put the primary action directly under the change block.", "Do require a note to reject, and say why when it is missing."],
+    "donts": ["Don't group with cards, shadows or pills.", "Don't use the monospace for anything but keys and gutter signs.", "Don't add hunk headers, line numbers or terminal styling.", "Don't use green or red for added and removed lines."]
+  }
+}
