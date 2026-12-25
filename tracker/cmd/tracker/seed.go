@@ -24,7 +24,9 @@ func seedSample(ctx context.Context) error {
 	m, err := svc.CreateWorkspace(ctx, ana, app.NewWorkspace{Name: "Sample team", Slug: "sample-team"})
 	var de *domain.Error
 	if errors.As(err, &de) && de.Kind == domain.Conflict {
-		return errors.New("the sample workspace already exists")
+		// Running it again is not a mistake: there is nothing left to add.
+		fmt.Println("the sample workspace already exists; nothing was added")
+		return nil
 	}
 	if err != nil {
 		return err

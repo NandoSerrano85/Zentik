@@ -2,3 +2,8 @@
 node_modules/
 .env
 .env.*
+.next/
+next-env.d.ts
+*.tsbuildinfo
+# Written by `next dev` on each run. Not committed: whether to keep agent rules here is the owner's call.
+web/AGENTS.md

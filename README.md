@@ -9,9 +9,11 @@ before it happens.
 
 ![A waiting change: an agent wants to raise an issue's priority, shown as a removed line and an added line](docs/images/review-desktop-change.png)
 
-> **Status: design phase.** This repository holds the product plan, the design
-> system and a working prototype. There is no application code yet. Phase 1 has
-> not started.
+> **Status: phase 1, partly built.** The tracker API and the web app for
+> people work: issues, the list, the issue page and Jira import. Nothing for
+> agents is built yet. Phase 1's gate is not passed, because the Go port of
+> the MCP server (in another repository) is not done, so phase 2 has not
+> started. See [What exists today](#what-exists-today).
 
 ## Contents
 
@@ -21,6 +23,7 @@ before it happens.
 - [The design](#the-design)
 - [Architecture](#architecture)
 - [What exists today](#what-exists-today)
+- [Run it](#run-it)
 - [Build plan](#build-plan)
 - [Repository layout](#repository-layout)
 - [Working in this repository](#working-in-this-repository)
@@ -199,10 +202,60 @@ in [the design doc](docs/design-doc.md#data-the-tracker-stores).
 - [x] Design system for the Review direction: [DESIGN.md](DESIGN.md)
 - [x] Working prototype of the round 1 screens, light theme, desktop, tablet and phone
 - [x] Plan to port the MCP server to Go: [docs/mcp-server-go-port.md](docs/mcp-server-go-port.md)
+- [x] Tracker API, in [tracker/](tracker/): workspaces, projects, issues with
+  criteria and blockers, comments, a history that cannot be edited, and Jira
+  CSV import. PostgreSQL with row-level security on every table
+- [x] Web app, in [web/](web/): the list beside the open issue, find, write an
+  issue, import from Jira, first run. Light theme, desktop, tablet and phone
+- [x] Error states: a refused change says why and what to do, and the screen
+  goes back to what is stored
+- [ ] Sign-in for the web app through an OpenID Connect provider. The API
+  already checks such tokens; the web app has only a development sign-in,
+  because no provider is chosen
 - [ ] Dark theme
-- [ ] Loading, offline and error states
-- [ ] Round 2 screens: list and search, write an issue, command menu, first run, sign in
-- [ ] Any application code
+- [ ] Loading and offline states beyond a plain message
+- [ ] Command menu
+- [ ] Anything for agents: the MCP server port, claims, proposals, the
+  approval inbox (phase 2), and GitHub (phase 3)
+
+What people can do today: write an issue, move it between the five statuses,
+set its priority and who holds it, mark it blocked by another issue, tick its
+criteria, comment, and read every change as a removed and an added line.
+
+## Run it
+
+You need Go 1.26 or newer, Node 22.18 or newer, and PostgreSQL 16.
+
+```bash
+export ZENTIK_DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/zentik_dev?sslmode=disable'
+```
+
+```bash
+ZENTIK_SEED=1 make dev
+```
+
+Open http://127.0.0.1:3000 and sign in as `Ana` to see the invented sample
+team, or under any other name to set up a workspace of your own. This is the
+development sign-in: it asks for a name and no proof, so it must never be
+reachable by anyone else. How to run the two services properly is in
+[tracker/README.md](tracker/README.md) and [web/README.md](web/README.md).
+
+Run the checks:
+
+```bash
+export ZENTIK_TEST_DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/zentik_test?sslmode=disable'
+```
+
+```bash
+make test
+```
+
+```bash
+make e2e
+```
+
+`make test` runs the tracker's tests against the database and the web app's
+unit tests. `make e2e` starts both services and drives them in a real browser.
 
 ## Build plan
 
@@ -215,11 +268,21 @@ lanes can run in parallel.
 port of the MCP server.
 
 **Gate**
-- [ ] Tests that try to read or change another workspace's data fail to, on every endpoint and table.
-- [ ] A person can create, move, block and finish an issue using only the keyboard.
-- [ ] A 1,000-row Jira CSV imports, and the summary lists every row it skipped and why.
+- [x] Tests that try to read or change another workspace's data fail to, on every endpoint and table.
+- [x] A person can create, move, block and finish an issue using only the keyboard.
+- [x] A 1,000-row Jira CSV imports, and the summary lists every row it skipped and why.
 - [ ] An automated accessibility check finds no violations on the three screens.
 - [ ] The Go MCP server passes all 65 of the Python server's eval cases, and each verifies the other's audit log.
+
+A box is ticked only where a test in this repository proves it:
+
+| Gate | Proof |
+| --- | --- |
+| Another workspace's data | `tracker/internal/adapters/httpapi/tenancy_test.go` walks the route table and fails if a route has no cross-workspace case. `tracker/internal/adapters/postgres/rls_test.go` does the same for tables, straight against the database |
+| Keyboard only | `web/e2e/keyboard.spec.mjs` signs in, creates, moves, blocks and finishes an issue with key presses alone |
+| 1,000-row import | `tracker/internal/adapters/httpapi/import_test.go` |
+| Accessibility | `web/e2e/a11y.spec.mjs` finds no violations on the list, the issue page and every other screen built, at three widths. The box stays open because the third screen, the approval inbox, is built in phase 2 |
+| MCP server port | Not started. It lives in another repository |
 
 ### Phase 2: agents and approvals
 
@@ -260,6 +323,19 @@ README.md                         this file
 PRODUCT.md                        who it is for, what it must do, what it must not look like
 DESIGN.md                         the Review design system: colours, type, layout, components
 .impeccable/design.json           the same system as data, with component snippets
+Makefile                          test, e2e and dev
+scripts/                          run both services for development or for the browser checks
+tracker/                          the tracker API, in Go
+  cmd/tracker/                    the program: migrate, serve, add-member, seed-sample
+  internal/domain/                issues, statuses, changes and their rules; no I/O
+  internal/app/                   what a person can do, each inside one transaction
+  internal/ports/                 what the application needs from outside
+  internal/adapters/              HTTP, PostgreSQL (with the migrations), Jira CSV, sign-in tokens
+web/                              the web app, in Next.js
+  app/                            pages, sign-in, the proxy that carries the session to the API
+  components/                     the list, the issue page, write an issue, import
+  lib/                            wording, history and list logic, with unit tests in test/
+  e2e/                            keyboard and accessibility checks in a real browser
 docs/
   design-doc.md                   MVP scope, permissions, architecture, data, phases and gates
   proposal-and-design-brief.md    the brief the design work started from
@@ -296,6 +372,30 @@ For a person or an agent starting work here.
 - Do not loosen a permission rule without its own entry in the threat model
   and its own injection tests.
 - All content in the prototype is invented. Do not cite it as usage data.
+
+**Decisions taken while building phase 1**
+
+The docs left these open. Each is the smallest choice that fits them, and can
+be changed.
+
+- The code lives in this repository, under `tracker/` and `web/`.
+- A person may move an issue to any of the five statuses. The arrows in the
+  diagram above describe what agents and GitHub will do.
+- Only a person can be assigned by hand. An agent holds an issue through a
+  claim, which arrives in phase 2.
+- Issues have no labels and nothing can be deleted, because neither the
+  design nor the data model names them.
+- Nothing is amber yet. Amber means a person is needed, and until agents can
+  propose or ask, the list truthfully says "Nothing needs you".
+- No single-key shortcuts. Every action is reached with Tab, Enter, Space,
+  the arrow keys and Escape.
+
+**Known gap in the design system**
+
+The border of a text field (`rule-strong` on `paper`) has a contrast of
+2.65 to 1. WCAG 2.2 asks 3 to 1 for the edge of a control. The automated
+check does not test this. The app follows `DESIGN.md` as written; darkening
+that one colour is a design decision.
 
 **Check the prototype's logic**
 
