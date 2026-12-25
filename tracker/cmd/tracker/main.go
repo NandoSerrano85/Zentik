@@ -1,0 +1,240 @@
+// Command tracker is the Zentik tracker API: issues, history and imports
+// for the web app, stored in PostgreSQL.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/httpapi"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/identity"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/jiracsv"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/postgres"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/app"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/domain"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/ports"
+)
+
+const usage = `Usage: tracker <command>
+
+  migrate      Apply database migrations. Connects as the role that owns the schema.
+  serve        Serve the API.
+  add-member   Add a person or an agent to a workspace.
+  seed-sample  Create the invented "Checkout" sample workspace, for development.
+
+Settings come from the environment:
+
+  ZENTIK_DATABASE_URL          PostgreSQL address (all commands)
+  ZENTIK_MIGRATE_DATABASE_URL  Address for migrate, if it differs from the one above
+  ZENTIK_LISTEN_ADDR           Where serve listens (default 127.0.0.1:8080)
+  ZENTIK_AUTH                  "oidc" or "dev" (serve)
+  ZENTIK_OIDC_ISSUER           The provider's issuer address (oidc)
+  ZENTIK_OIDC_AUDIENCE         The audience tokens must carry (oidc)
+  ZENTIK_DEV_AUTH_SECRET       Secret shared with the web app, 32 characters or more (dev)
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	var err error
+	switch os.Args[1] {
+	case "migrate":
+		err = migrate(ctx)
+	case "serve":
+		err = serve(ctx)
+	case "add-member":
+		err = addMember(ctx, os.Args[2:])
+	case "seed-sample":
+		err = seedSample(ctx)
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+	default:
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tracker:", err)
+		os.Exit(1)
+	}
+}
+
+func databaseURL() (string, error) {
+	u := os.Getenv("ZENTIK_DATABASE_URL")
+	if u == "" {
+		return "", errors.New("set ZENTIK_DATABASE_URL to the PostgreSQL address")
+	}
+	return u, nil
+}
+
+func migrate(ctx context.Context) error {
+	u := os.Getenv("ZENTIK_MIGRATE_DATABASE_URL")
+	if u == "" {
+		var err error
+		if u, err = databaseURL(); err != nil {
+			return err
+		}
+	}
+	applied, err := postgres.Migrate(ctx, u)
+	for _, name := range applied {
+		fmt.Println("applied", name)
+	}
+	if err == nil && len(applied) == 0 {
+		fmt.Println("nothing to apply")
+	}
+	return err
+}
+
+func openStore(ctx context.Context) (*postgres.Store, error) {
+	u, err := databaseURL()
+	if err != nil {
+		return nil, err
+	}
+	return postgres.Open(ctx, u)
+}
+
+func verifier(ctx context.Context) (ports.IdentityVerifier, error) {
+	switch mode := os.Getenv("ZENTIK_AUTH"); mode {
+	case "oidc":
+		return identity.NewOIDC(ctx, os.Getenv("ZENTIK_OIDC_ISSUER"), os.Getenv("ZENTIK_OIDC_AUDIENCE"))
+	case "dev":
+		return identity.NewDev(os.Getenv("ZENTIK_DEV_AUTH_SECRET"))
+	default:
+		return nil, errors.New(`set ZENTIK_AUTH to "oidc", or to "dev" on a development machine`)
+	}
+}
+
+// checkLogin decides whether the server may run on this database login. A
+// login that is a superuser, can bypass row-level security or owns the
+// tables is refused, except with dev sign-in, where it is only reported.
+func checkLogin(auth string, login postgres.LoginRole) (warning string, err error) {
+	why := login.Privileged()
+	if why == "" {
+		return "", nil
+	}
+	if auth != "dev" {
+		return "", fmt.Errorf(`%s. Serve with a login that has no rights of its own: see tracker/README.md, "The database login"`, why)
+	}
+	return why, nil
+}
+
+// loopback reports whether a listen address can be reached from this
+// machine only. An address with no host listens on every interface.
+func loopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func serve(ctx context.Context) error {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	v, err := verifier(ctx)
+	if err != nil {
+		return err
+	}
+	store, err := openStore(ctx)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	// Every connection already runs as the unprivileged role. Outside
+	// development, the login behind it must be unprivileged too.
+	login, err := store.LoginRole(ctx)
+	if err != nil {
+		return err
+	}
+	warning, err := checkLogin(os.Getenv("ZENTIK_AUTH"), login)
+	if err != nil {
+		return err
+	}
+	if warning != "" {
+		log.Warn("the database login is privileged; this is accepted with dev sign-in only", "why", warning)
+	}
+
+	addr := os.Getenv("ZENTIK_LISTEN_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:8080"
+	}
+	if os.Getenv("ZENTIK_AUTH") == "dev" {
+		// Dev sign-in proves nothing about who is calling, so it is served
+		// to this machine only. There is no setting that lifts this.
+		if !loopback(addr) {
+			return fmt.Errorf(`ZENTIK_AUTH=dev serves this machine only, and ZENTIK_LISTEN_ADDR is %q. Listen on 127.0.0.1, or use ZENTIK_AUTH=oidc`, addr)
+		}
+		log.Warn("dev sign-in is on: anyone holding the shared secret can act as anyone. Never use it outside development.")
+	}
+	api := &httpapi.Server{Service: app.New(store, nil), Verifier: v, Log: log, ParseJiraCSV: jiracsv.Parse, Ready: store.Ping}
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           api.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
+	failed := make(chan error, 1)
+	go func() { failed <- srv.ListenAndServe() }()
+	log.Info("listening", "addr", addr)
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return srv.Shutdown(shutdown)
+}
+
+// addMember is how people and agents join a workspace until there is a
+// screen for it. It acts as an existing member, named by --as.
+func addMember(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("add-member", flag.ContinueOnError)
+	workspace := fs.String("workspace", "", "the workspace's address, such as checkout-team")
+	as := fs.String("as", "", "the sign-in subject of a person already in the workspace")
+	name := fs.String("name", "", "the new member's name")
+	kind := fs.String("kind", "person", "person or agent")
+	subject := fs.String("subject", "", "the new member's sign-in subject (optional)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *workspace == "" || *as == "" || *name == "" {
+		return errors.New("give --workspace, --as and --name")
+	}
+	store, err := openStore(ctx)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	svc := app.New(store, nil)
+	actor, err := svc.ActorIn(ctx, domain.Identity{Subject: *as}, *workspace)
+	if err != nil {
+		return err
+	}
+	m, err := svc.AddMember(ctx, actor, domain.MemberKind(*kind), *name, *subject)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("added %s %s to %s\n", m.Kind, m.Name, actor.Workspace.Slug)
+	return nil
+}

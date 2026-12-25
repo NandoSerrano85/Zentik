@@ -1,0 +1,60 @@
+name: checks
+
+# Once per change: on a pull request, and on main after a merge. A plain
+# "push" would run a second time for every push to a pull request's branch.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: zentik_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ZENTIK_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/zentik_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tracker/go.mod
+          cache-dependency-path: tracker/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Prototype logic
+        run: node prototype/test/review.test.js
+      - name: Tracker
+        run: make test-tracker
+      - name: Web
+        run: |
+          cd web
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
+      - name: Browser
+        run: cd web && npx playwright install --with-deps chromium
+      - name: Keyboard and accessibility
+        run: make e2e

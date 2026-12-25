@@ -1,0 +1,204 @@
+package httpapi_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/httpapi"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/identity"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/jiracsv"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/postgres"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/app"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/domain"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/testdb"
+)
+
+const secret = "a-test-secret-that-is-long-enough-123"
+
+type harness struct {
+	t       *testing.T
+	handler http.Handler
+	svc     *app.Service
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	url := testdb.URL(t)
+	ctx := context.Background()
+	if _, err := postgres.Migrate(ctx, url); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	store, err := postgres.Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	v, err := identity.NewDev(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := app.New(store, nil)
+	srv := &httpapi.Server{Service: svc, Verifier: v, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), ParseJiraCSV: jiracsv.Parse, Ready: store.Ping}
+	return &harness{t: t, handler: srv.Handler(), svc: svc}
+}
+
+func unique(prefix string) string {
+	var b [6]byte
+	rand.Read(b[:])
+	return prefix + "-" + hex.EncodeToString(b[:])
+}
+
+// client is one signed-in person.
+type client struct {
+	h       *harness
+	subject string
+	token   string
+}
+
+func (h *harness) as(subject string) *client {
+	h.t.Helper()
+	token, err := identity.SignDev(secret, subject, "Test "+subject, time.Hour)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return &client{h: h, subject: subject, token: token}
+}
+
+type reply struct {
+	status int
+	body   []byte
+}
+
+func (r reply) json(t *testing.T) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(r.body, &m); err != nil {
+		t.Fatalf("reply is not a JSON object: %s", r.body)
+	}
+	return m
+}
+
+func (r reply) errorCode() string {
+	var e struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	json.Unmarshal(r.body, &e)
+	return e.Error.Code
+}
+
+func (c *client) send(method, path, contentType string, body io.Reader) reply {
+	req := httptest.NewRequest(method, path, body)
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	rec := httptest.NewRecorder()
+	c.h.handler.ServeHTTP(rec, req)
+	return reply{status: rec.Code, body: rec.Body.Bytes()}
+}
+
+// do sends JSON; body may be nil, a string of raw JSON, or a value to encode.
+func (c *client) do(method, path string, body any) reply {
+	var r io.Reader
+	switch b := body.(type) {
+	case nil:
+	case string:
+		r = strings.NewReader(b)
+	default:
+		raw, err := json.Marshal(b)
+		if err != nil {
+			c.h.t.Fatal(err)
+		}
+		r = bytes.NewReader(raw)
+	}
+	return c.send(method, path, "application/json", r)
+}
+
+// must sends and fails the test unless the status is the one wanted.
+func (c *client) must(want int, method, path string, body any) map[string]any {
+	c.h.t.Helper()
+	r := c.do(method, path, body)
+	if r.status != want {
+		c.h.t.Fatalf("%s %s: status %d, want %d: %s", method, path, r.status, want, r.body)
+	}
+	return r.json(c.h.t)
+}
+
+// team is a workspace with one project, CHK, and the person who made it.
+type team struct {
+	*client
+	slug   string
+	me     string // member id
+	base   string // /v1/workspaces/<slug>
+	issues string // /v1/workspaces/<slug>/projects/CHK/issues
+}
+
+func (h *harness) team(name string) *team {
+	h.t.Helper()
+	c := h.as(unique("sub"))
+	slug := unique(strings.ToLower(name))
+	got := c.must(http.StatusCreated, "POST", "/v1/workspaces", map[string]any{"name": name, "slug": slug, "member_name": name + " owner"})
+	tm := &team{client: c, slug: slug, base: "/v1/workspaces/" + slug}
+	tm.me = got["member"].(map[string]any)["id"].(string)
+	tm.issues = tm.base + "/projects/CHK/issues"
+	c.must(http.StatusCreated, "POST", tm.base+"/projects", map[string]any{"key": "CHK", "name": "Checkout"})
+	return tm
+}
+
+func (tm *team) newIssue(title string, fields map[string]any) map[string]any {
+	tm.h.t.Helper()
+	body := map[string]any{"title": title}
+	for k, v := range fields {
+		body[k] = v
+	}
+	return tm.must(http.StatusCreated, "POST", tm.issues, body)
+}
+
+func (tm *team) issue(key string) map[string]any {
+	tm.h.t.Helper()
+	return tm.must(http.StatusOK, "GET", tm.base+"/issues/"+key, nil)
+}
+
+func (tm *team) patch(key string, fields map[string]any) reply {
+	return tm.do("PATCH", tm.base+"/issues/"+key, fields)
+}
+
+// addMember adds someone through the service, as the command line does.
+func (tm *team) addMember(kind domain.MemberKind, name, subject string) domain.Member {
+	tm.h.t.Helper()
+	ctx := context.Background()
+	actor, err := tm.h.svc.ActorIn(ctx, domain.Identity{Subject: tm.subject}, tm.slug)
+	if err != nil {
+		tm.h.t.Fatal(err)
+	}
+	m, err := tm.h.svc.AddMember(ctx, actor, kind, name, subject)
+	if err != nil {
+		tm.h.t.Fatal(err)
+	}
+	return m
+}
+
+func history(issue map[string]any) []map[string]any {
+	var out []map[string]any
+	for _, h := range issue["history"].([]any) {
+		out = append(out, h.(map[string]any))
+	}
+	return out
+}
+
+func str(v any) string { return fmt.Sprint(v) }
