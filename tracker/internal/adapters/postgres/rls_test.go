@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -593,7 +595,13 @@ func TestALoginWithNoRightsOfItsOwnIsEnough(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer admin.Close(ctx)
-	name, password := "zentik_login_test", "a-password-for-this-test-only"
+	// A password made for this run and never written down: the role lasts as
+	// long as the test.
+	random := make([]byte, 24)
+	if _, err := rand.Read(random); err != nil {
+		t.Fatal(err)
+	}
+	name, password := "zentik_login_test", hex.EncodeToString(random)
 	if _, err := admin.Exec(ctx, `DROP ROLE IF EXISTS `+name); err != nil {
 		t.Fatal(err)
 	}
