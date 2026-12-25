@@ -66,6 +66,15 @@ checks what a person then sees: a decision that could not be sent is not
 shown as made, the list says it could not check, and the proposal is still
 there to decide when the service is back.
 
+A proposed new issue names the project it would go to, in the heading, in
+the lines and on the button. A decision the server refuses is shown in the
+server's own words, and what waits is read again, so no button offers what
+would be refused. An answer, and taking an issue back, show at once and are
+called done ("Answered.", "Taken back.") only when the tracker has recorded
+them; an answer that was not recorded comes back in its field. Where a team
+has agents and this site has no approval service configured, the list says
+that proposed changes cannot be shown here, not "Nothing needs you".
+
 ## Run
 
 Easiest from the repository root, which starts the tracker as well:
@@ -87,7 +96,7 @@ ZENTIK_TRACKER_URL=http://127.0.0.1:8080 npm run dev
 | Setting | Meaning |
 | --- | --- |
 | `ZENTIK_TRACKER_URL` | Where the tracker API is. Default `http://127.0.0.1:8080` |
-| `ZENTIK_APPROVALS_URL` | Where the MCP server's approval service is (`ticket-mcp approvals`). It is sent people's sign-in tokens, so it must be `https`, or `http` on this machine; any other address is refused and nothing is sent. Unset: no inbox, and nothing can be proposed |
+| `ZENTIK_APPROVALS_URL` | Where the MCP server's approval service is (`ticket-mcp approvals`). It is sent people's sign-in tokens, so it must be `https`, or `http` on this machine; any other address is refused and nothing is sent. Unset: this site cannot show or decide what agents propose. Agents can still propose through the MCP server, so where a team has agents the list says that proposed changes cannot be shown, never "Nothing needs you" |
 | `ZENTIK_DEV_SIGNIN=1` | Turns on the development sign-in: a name, no proof. Needs `ZENTIK_DEV_AUTH_SECRET`, the same value the tracker has |
 | `ZENTIK_INSECURE_COOKIE=1` | Lets the session cookie travel over plain HTTP, for a production build on localhost |
 

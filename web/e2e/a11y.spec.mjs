@@ -181,7 +181,7 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["ta
 
       // The next one is offered: the new issue. Reject it.
       await page.getByRole("button", { name: /^Next: planner/ }).click();
-      await page.getByRole("heading", { level: 2, name: "planner wants to add an issue to Backlog" }).waitFor();
+      await page.getByRole("heading", { level: 2, name: /^planner wants to add an issue to the Backlog of [A-Z]+$/ }).waitFor();
       await clean(page, "a waiting new issue");
       await page.getByRole("button", { name: "Reject with a note" }).click();
       await page.getByLabel("What should planner do instead?").fill("Ask the data team first.");

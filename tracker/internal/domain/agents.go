@@ -123,3 +123,28 @@ type Expected struct {
 func VoidError(field string) *Error {
 	return &Error{Kind: Void, Field: field, Message: "The " + field + " changed after this was proposed, so the proposal no longer describes the change it would make. Nothing was written."}
 }
+
+// OnlyWhatItsKindTakes refuses a proposal that carries something its kind
+// does not use. Nothing is dropped in silence: what was approved is what is
+// written, whole, or nothing is.
+func (p Proposed) OnlyWhatItsKindTakes() error {
+	fields := p.Description != nil || p.Criteria != nil || p.Priority != nil || p.AssigneeID != nil
+	switch p.Kind {
+	case ProposeCreate:
+		if p.Issue != "" || p.Blocker != "" {
+			return Invalidf("kind", "A new issue names a project, and no issue or blocker.")
+		}
+	case ProposeUpdate, ProposeClose:
+		if p.Title != "" {
+			return Invalidf("title", "A proposal cannot change a title. Only a new issue takes one.")
+		}
+		if p.Project != "" || p.Blocker != "" {
+			return Invalidf("kind", "A change to an issue names that issue, and no project or blocker.")
+		}
+	case ProposeAddBlocker, ProposeRemoveBlocker:
+		if p.Title != "" || fields || p.Project != "" {
+			return Invalidf("kind", "A change to what blocks an issue names the two issues and sets nothing else.")
+		}
+	}
+	return nil
+}

@@ -132,8 +132,8 @@ export interface Proposal {
 }
 
 export interface Inbox {
-  // False when this server has no approval service to ask, so no agent can
-  // propose anything here.
+  // False when this site has no approval service to ask. Agents can still
+  // propose through the MCP server; this site cannot show what they did.
   on: boolean;
   may_decide: boolean;
   proposals: Proposal[];

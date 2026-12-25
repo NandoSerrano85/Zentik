@@ -86,3 +86,95 @@ test("a void proposal and an approval service that is down are said plainly, and
     await context.close();
   }
 });
+
+// Someone else decides first, or the tracker does not record an answer. The
+// screen says what the server said, and never that this person's decision or
+// answer went through.
+test("a decision or an answer the server refused is not shown as made", async () => {
+  const { page, context } = await newPage(browser);
+  const team = await freshTeamAs(page, unique("Lead"));
+  const first = await writeIssue(page, "Retry failed webhooks with backoff", { priority: "High", ready: true });
+  const second = await writeIssue(page, "Log the reason for each refund", { priority: "Medium", ready: true });
+  const project = first.split("-")[0];
+  const planner = await startAgent(team, "planner");
+  const builder = await startAgent(team, "builder-1");
+  try {
+    // A new issue names the project it would go to.
+    const made = await planner.ok("propose_change", { kind: "create", project, title: "Delete the unused table", reason: "Nothing reads it." });
+    await page.goto(`${BASE}${team.base}/change/${made.change_id}`);
+    await page.getByRole("button", { name: `Create the issue in ${project}` }).waitFor();
+    assert.equal((await text(page, "#pane-head")).replace(/\s+/g, " "), `planner wants to add an issue to the Backlog of ${project}`);
+    assert.match((await page.locator(".detail .block .ln").first().innerText()).replace(/\s+/g, " "), new RegExp(`Project.*${project}`));
+    assert.deepEqual(await violations(page), [], "a proposed new issue has accessibility violations");
+
+    // This change is open here when it is approved somewhere else.
+    const raced = await planner.ok("propose_change", { kind: "update", issue: first, priority: "urgent", reason: "It blocks three others." });
+    await page.goto(`${BASE}${team.base}/change/${raced.change_id}`);
+    await page.getByRole("button", { name: "Raise to Urgent" }).waitFor();
+    const elsewhere = await page.evaluate(async ([slug, id]) => (await fetch(`/api/a/${slug}/proposals/${id}/approve`, { method: "POST" })).status, [team.slug, raced.change_id]);
+    assert.equal(elsewhere, 200, "the approval made elsewhere");
+    await page.getByRole("button", { name: "Raise to Urgent" }).click();
+    const refused = page.locator(".detail p.err[role=alert]");
+    await refused.waitFor();
+    assert.match(await refused.innerText(), /This was already approved by Lead/, "the server's own words are shown");
+    assert.equal(await page.getByText("Nothing was changed by you").count(), 0);
+    // What waits is read again: nothing is left to decide on this change.
+    await page.getByRole("heading", { name: "This change is no longer waiting" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Raise to Urgent" }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: /Reject/ }).count(), 0);
+    assert.deepEqual(await violations(page), [], "a refused decision has accessibility violations");
+
+    // An answer the tracker does not record: the typed words come back with
+    // the form, and nothing says "Answered".
+    await builder.ok("claim_issue", { issue: second });
+    await builder.ok("ask_person", { issue: second, question: "Should the reason be visible to the customer?" });
+    await page.goto(`${BASE}${team.base}/${second}`);
+    await page.getByLabel("Your answer").fill("No. Only support staff see it.");
+    await page.route("**/issues/*/answer", (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { code: "busy", message: "The tracker is busy. Nothing was written. Try again." } }) }));
+    await page.getByRole("button", { name: "Answer", exact: true }).click();
+    await page.locator(".detail p.err[role=alert]").waitFor();
+    assert.match(await text(page, ".detail p.err[role=alert]"), /Nothing was written/);
+    await page.getByLabel("Your answer").waitFor();
+    assert.equal(await page.getByLabel("Your answer").inputValue(), "No. Only support staff see it.", "what was typed is not lost");
+    assert.equal(await page.getByText("Answered.").count(), 0, "an answer that was not recorded is not called answered");
+    await page.unroute("**/issues/*/answer");
+
+    // Someone else answers first. This person's answer is refused, and the
+    // screen does not say it was theirs that the agent will read.
+    const first409 = await page.evaluate(
+      async ([slug, issue]) => (await fetch(`/api/t/workspaces/${slug}/issues/${issue}/answer`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Yes, show it." }) })).status,
+      [team.slug, second],
+    );
+    assert.equal(first409, 200, "the answer given elsewhere");
+    await page.getByRole("button", { name: "Answer", exact: true }).click();
+    await page.locator(".detail p.err[role=alert]").waitFor();
+    await page.getByText("Yes, show it.").first().waitFor();
+    assert.equal(await page.getByText("Answered.").count(), 0, "someone else's answer is not shown as this person's");
+    assert.equal(await page.getByText("Only support staff see it.").count(), 0, "the refused answer is not in the history");
+    assert.deepEqual(await violations(page), [], "a refused answer has accessibility violations");
+
+    // Taking it back says the claim has ended only when the tracker ended it.
+    // The tracker's answer is held back, so the screen is read while the
+    // request is still on its way.
+    let answerNow;
+    const held = new Promise((resolve) => (answerNow = resolve));
+    await page.route("**/issues/*/claim", async (route) => {
+      await held;
+      await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { code: "busy", message: "The tracker is busy. Nothing was written. Try again." } }) });
+    });
+    await page.getByRole("button", { name: "Take it back" }).click();
+    await page.getByRole("button", { name: "Take it back" }).waitFor({ state: "detached" });
+    assert.equal(await page.getByText(/Taken back/).count(), 0, "a claim is not called ended before the tracker has ended it");
+    answerNow();
+    await page.locator(".detail p.err[role=alert]").waitFor();
+    await page.getByRole("button", { name: "Take it back" }).waitFor();
+    assert.equal(await page.getByText(/Taken back/).count(), 0, "a claim that did not end is not called ended");
+    await page.unroute("**/issues/*/claim");
+    await page.getByRole("button", { name: "Take it back" }).click();
+    await page.getByText("Taken back. The agent\u2019s claim has ended.").or(page.getByText("Taken back. The agent's claim has ended.")).first().waitFor({ state: "attached" });
+  } finally {
+    planner.stop();
+    builder.stop();
+    await context.close();
+  }
+});

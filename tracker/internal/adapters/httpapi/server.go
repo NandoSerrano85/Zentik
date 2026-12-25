@@ -168,6 +168,10 @@ type errorBody struct {
 	Code    string `json:"code"`
 	Field   string `json:"field,omitempty"`
 	Message string `json:"message"`
+	// On the refusal of a proposal already applied: what it wrote, and who
+	// approved it.
+	Issue      string `json:"issue,omitempty"`
+	ApprovedBy string `json:"approved_by,omitempty"`
 }
 
 func writeError(w http.ResponseWriter, err error) {
@@ -177,6 +181,9 @@ func writeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.As(err, &de):
 		body = errorBody{Field: de.Field, Message: de.Message}
+		if de.Applied != nil {
+			body.Issue, body.ApprovedBy = de.Applied.Issue, de.Applied.By
+		}
 		switch de.Kind {
 		case domain.Invalid:
 			status, body.Code = http.StatusUnprocessableEntity, "invalid"

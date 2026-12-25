@@ -562,3 +562,68 @@ func TestThroughTheMCPServerAPausedServerWritesNoApproval(t *testing.T) {
 		t.Fatalf("after approval the issue reads %v", got)
 	}
 }
+
+// Two approvers press Approve on the same proposal at the same moment, through
+// the real MCP server. It is written once, and both are told the same thing:
+// applied, by the approver the issue's history names. Neither is told "void"
+// for a change that was written.
+func TestThroughTheMCPServerTwoApproversAtOnceAreToldTheSameOutcome(t *testing.T) {
+	r := newMCPRig(t, "planner")
+	r.tm.newIssue("Rounding in refunds", map[string]any{"status": "ready", "priority": "high"})
+	second := r.tm.person("Second approver", true)
+	agent := r.start("planner")
+	tokens := []string{r.tm.token, second.token}
+	priorities := []string{"urgent", "high"}
+	names := map[string]string{}
+	for _, m := range r.tm.must(http.StatusOK, "GET", r.tm.base, nil)["members"].([]any) {
+		names[m.(map[string]any)["id"].(string)] = m.(map[string]any)["name"].(string)
+	}
+	for round := range 24 {
+		id := agent.ok("propose_change", map[string]any{"kind": "update", "issue": "CHK-1", "priority": priorities[round%2],
+			"reason": "Back and forth."})["change_id"].(string)
+		statuses := make([]int, len(tokens))
+		told := make([]map[string]any, len(tokens))
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for k, token := range tokens {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				// The second sets off a little behind the first, by a different
+				// amount each round, so that some rounds find the first's
+				// approval claimed and still at the tracker.
+				time.Sleep(time.Duration(k*round) * 300 * time.Microsecond)
+				statuses[k], told[k] = r.decide(token, "POST", "/"+id+"/approve", nil)
+			}()
+		}
+		close(start)
+		wg.Wait()
+		last := lastEvent(t, r.tm, "CHK-1")
+		if last["proposal_id"] != id || r.tm.issue("CHK-1")["priority"] != priorities[round%2] {
+			t.Fatalf("round %d: the proposal was not written: %v", round, last)
+		}
+		by := names[last["approver_id"].(string)]
+		applied := 0
+		for k := range tokens {
+			switch {
+			case statuses[k] == http.StatusOK && told[k]["status"] == "applied" && told[k]["by"] == by:
+				applied++
+			case statuses[k] == http.StatusConflict:
+				// Lost the claim to the other, or arrived after it was settled.
+				// Either is true, and neither says that nothing was written.
+				if message := told[k]["error"].(map[string]any)["message"].(string); !strings.Contains(message, "already approved") && !strings.Contains(message, "deciding this right now") {
+					t.Fatalf("round %d: one approver was refused with %q", round, message)
+				}
+			default:
+				t.Fatalf("round %d: one approver was told %d %v, and history names %s for a change that was written", round, statuses[k], told[k], by)
+			}
+		}
+		if applied == 0 {
+			t.Fatalf("round %d: nobody was told it was applied: %v %v", round, statuses, told)
+		}
+		if got := agent.ok("check_change", map[string]any{"change_id": id}); got["status"] != "applied" || got["decided_by"] != by {
+			t.Fatalf("round %d: the agent reads %v, and history names %s", round, got, by)
+		}
+	}
+}

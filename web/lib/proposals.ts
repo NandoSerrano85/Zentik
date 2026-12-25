@@ -5,7 +5,7 @@
 
 import { PRIORITY_LABEL, STATUS_LABEL, priorityAction } from "./format.ts";
 import { type Line, type Tellers, linesFor, nameOf } from "./history.ts";
-import type { Change, IssueRow, Priority, Proposal, Status, Verdict } from "./types.ts";
+import type { Change, Inbox, IssueRow, Priority, Proposal, Status, Verdict } from "./types.ts";
 
 // The MCP server names two fields its own way.
 function asHistory(c: Change): Change {
@@ -25,7 +25,7 @@ export function proposalHead(p: Proposal, t: Tellers): string {
   const on = p.issue ?? "an issue";
   switch (p.kind) {
     case "create":
-      return `${p.agent} wants to add an issue to Backlog`;
+      return `${p.agent} wants to add an issue to ${inProject(p)}`;
     case "close":
       return `${p.agent} wants to mark ${on} Done`;
     case "add_blocker":
@@ -44,9 +44,24 @@ export function proposalHead(p: Proposal, t: Tellers): string {
   return `${p.agent} wants to change ${on}`;
 }
 
+// "the Backlog of CHK", from the project the proposal itself names.
+function inProject(p: Proposal): string {
+  return p.project ? `the Backlog of ${p.project}` : "Backlog";
+}
+
+// Why the list cannot say "nothing needs you": the inbox could not be read,
+// or this site has no approval service to ask while agents work in the
+// team. Agents propose through the MCP server whether or not this site can
+// show it, so silence here would hide changes that wait on a person.
+export const NOT_CONNECTED = "This site is not connected to the approval service, so changes that agents propose cannot be shown or decided here. Ask whoever runs Zentik to set it up.";
+export function inboxFault(inbox: Pick<Inbox, "on" | "fault">, hasAgents: boolean): string {
+  if (inbox.fault) return inbox.fault;
+  return !inbox.on && hasAgents ? NOT_CONNECTED : "";
+}
+
 // The short head of a row in the queue: "planner wants to change CHK-151".
 export function queueHead(p: Proposal): string {
-  if (p.kind === "create") return `${p.agent} wants to add an issue`;
+  if (p.kind === "create") return `${p.agent} wants to add an issue${p.project ? ` to ${p.project}` : ""}`;
   return `${p.agent} wants to change ${p.issue ?? "an issue"}`;
 }
 
@@ -54,7 +69,7 @@ export function queueHead(p: Proposal): string {
 export function proposalAction(p: Proposal, t: Tellers): string {
   switch (p.kind) {
     case "create":
-      return "Create the issue";
+      return p.project ? `Create the issue in ${p.project}` : "Create the issue";
     case "close":
       return `Mark ${p.issue ?? "it"} Done`;
     case "add_blocker":
@@ -78,13 +93,17 @@ export function proposalLines(p: Proposal, t: Tellers): Line[] {
     // A new issue has no old values to strike out.
     return p.kind === "create" ? told.filter((l) => l.kind !== "del") : told;
   });
+  // Where a new issue would go is part of the change: it may not be the
+  // project this screen is showing.
+  if (p.kind === "create" && p.project) lines.unshift({ kind: "pend", label: "Project", value: p.project });
   if (p.reason.trim()) lines.push({ kind: "note", label: `${p.agent}\u2019s reason, not checked`, value: `\u201c${p.reason.trim()}\u201d` });
   return lines;
 }
 
 // One line for the queue: the field, what it reads now and what it would read.
 export function quickLine(p: Proposal, t: Tellers): { field: string; old: string; next: string } {
-  const lines = proposalLines(p, t);
+  // The row's head already names the project of a new issue.
+  const lines = proposalLines(p, t).filter((l) => !(p.kind === "create" && l.label === "Project"));
   const next = lines.find((l) => l.kind === "pend");
   const old = lines.find((l) => l.kind === "del" && l.label === next?.label) ?? (next ? undefined : lines.find((l) => l.kind === "del"));
   const more = p.changes.length - 1;
@@ -120,7 +139,7 @@ export function verdictWords(p: Proposal, v: Verdict, t: Tellers): { result: str
   }
   const c = only(p);
   let now = `${on} was changed`;
-  if (p.kind === "create") now = `${v.issue ?? "The new issue"} is in Backlog`;
+  if (p.kind === "create") now = `${v.issue ?? "The new issue"} is in ${inProject(p)}`;
   else if (p.kind === "close") now = `${on} is now Done`;
   else if (p.kind === "add_blocker") now = `${on} now waits on ${p.blocker}`;
   else if (p.kind === "remove_blocker") now = `${on} no longer waits on ${p.blocker}`;

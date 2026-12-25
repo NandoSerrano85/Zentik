@@ -25,6 +25,14 @@ type Error struct {
 	Kind    Kind
 	Field   string
 	Message string
+	// Applied is set on the refusal of a proposal that was already written.
+	Applied *Applied
+}
+
+// Applied says what a proposal wrote when it was applied, and who approved.
+type Applied struct {
+	Issue string // the issue's key
+	By    string // the approver's name in the workspace
 }
 
 func (e *Error) Error() string { return e.Message }

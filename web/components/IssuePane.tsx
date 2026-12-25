@@ -29,7 +29,7 @@ interface Props {
   pending: Proposal[]; // changes agents proposed to this issue, not yet decided
   onReview: (id: string) => void;
   onTakeBack: () => void;
-  onAnswer: (text: string) => void;
+  onAnswer: (text: string) => Promise<string | null>; // null once the tracker has recorded it
   next: { label: string; go: () => void } | null; // the next thing that waits on a person
 }
 
@@ -55,7 +55,10 @@ function nextStep(issue: IssueRow, me: Member, hasAgents: boolean): { label: str
 export function IssuePane(p: Props) {
   const [editing, setEditing] = useState<Editing>(null);
   const [landed, setLanded] = useState("");
-  const [answered, setAnswered] = useState(false);
+  // "sending" from the moment of pressing Answer; "done" only once the
+  // tracker has recorded the answer. The typed text is kept until then.
+  const [answered, setAnswered] = useState<"" | "sending" | "done">("");
+  const [draft, setDraft] = useState("");
   const refocus = useRef("");
   const result = useRef<HTMLParagraphElement>(null);
 
@@ -63,12 +66,13 @@ export function IssuePane(p: Props) {
   useEffect(() => {
     setEditing(null);
     setLanded("");
-    setAnswered(false);
+    setAnswered("");
+    setDraft("");
   }, [p.issueKey]);
 
   // After an answer, the keyboard is on the result, with the next item one Tab away.
   useEffect(() => {
-    if (answered) result.current?.focus();
+    if (answered === "sending" || answered === "done") result.current?.focus();
   }, [answered]);
 
   // After an edit closes, the keyboard goes back to where it came from.
@@ -275,13 +279,22 @@ export function IssuePane(p: Props) {
         <AnswerForm
           agent={agent.name}
           question={question}
-          onAnswer={(text) => {
-            p.onAnswer(text);
-            setAnswered(true);
+          draft={draft}
+          onAnswer={async (text) => {
+            setDraft(text);
+            setAnswered("sending");
+            const failed = await p.onAnswer(text);
+            setAnswered(failed === null ? "done" : "");
+            if (failed === null) setDraft("");
           }}
         />
       )}
-      {answered && !question && (
+      {answered === "sending" && !question && (
+        <p ref={result} className="status-line" role="status" tabIndex={-1}>
+          Sending your answer.
+        </p>
+      )}
+      {answered === "done" && !question && (
         <>
           <p ref={result} className="status-line" role="status" tabIndex={-1}>
             <strong style={{ fontWeight: 600 }}>Answered.</strong> {agent ? `${agent.name} will see your answer when it next reads the issue, and its claim runs again.` : "Your answer is in the history."}
@@ -410,8 +423,10 @@ function PendLine({ line, agent, onReview }: { line: Line; agent: string; onRevi
 }
 
 // An agent's question, and the answer that lets its claim run again.
-function AnswerForm({ agent, question, onAnswer }: { agent: string; question: string; onAnswer: (text: string) => void }) {
-  const [text, setText] = useState("");
+// draft is an answer that was typed and not recorded: it comes back with the
+// form, so nothing a person wrote is lost to a failed save.
+function AnswerForm({ agent, question, draft, onAnswer }: { agent: string; question: string; draft: string; onAnswer: (text: string) => void }) {
+  const [text, setText] = useState(draft);
   const [err, setErr] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
   return (

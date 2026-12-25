@@ -19,7 +19,9 @@ interface Props {
   now: Date | null;
   api: string; // this workspace's proposals, through the app's own door
   next: { label: string; go: () => void } | null;
+  changeId: string; // the change this pane was opened for, waiting or not
   onDecided: (proposal: Proposal, verdict: Verdict) => void;
+  onRefused: () => void; // a decision was refused: read again what waits
   onOpen: (key: string) => void;
   onBack: () => void;
 }
@@ -34,15 +36,15 @@ export function ChangePane(p: Props) {
   const [fault, setFault] = useState("");
   const result = useRef<HTMLParagraphElement>(null);
   const noteField = useRef<HTMLTextAreaElement>(null);
-  const id = p.proposal?.id ?? "";
 
-  // A different change starts with nothing typed.
+  // A different change starts with nothing typed. A change that has just
+  // left the inbox is not a different one: why it was refused stays said.
   useEffect(() => {
     setMode("open");
     setNote("");
     setErr("");
     setFault("");
-  }, [id]);
+  }, [p.changeId]);
 
   // Once decided, the keyboard is on the result, with the next item one Tab away.
   const wasDecided = useRef(false);
@@ -68,6 +70,12 @@ export function ChangePane(p: Props) {
         ) : (
           <>
             <p className="sub">It was decided, it expired, or the issue changed after it was proposed. Nothing is left to decide here.</p>
+            {fault && (
+              <p className="err" role="alert">
+                <StopIcon />
+                {fault}
+              </p>
+            )}
             <div className="actions">
               <button type="button" className="alt" onClick={p.onBack}>
                 Back to the list
@@ -89,7 +97,11 @@ export function ChangePane(p: Props) {
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) return window.location.assign("/sign-in");
       setMode(verb === "reject" ? "rejecting" : "open");
-      setFault(e instanceof ApiError && e.status === 409 ? "Someone has already decided this, or it is no longer waiting. Nothing was changed by you." : messageOf(e));
+      // The server's own words: it knows whether this was decided by
+      // someone else, or approved and perhaps written. What can be done
+      // next is read again, so no button offers what would be refused.
+      setFault(messageOf(e));
+      p.onRefused();
     }
   };
   const reject = (e: FormEvent) => {

@@ -125,8 +125,24 @@ func (t *txStore) SearchIssues(query string, limit, offset int) ([]ports.IssueRo
 		ORDER BY p.key, i.number LIMIT $3 OFFSET $4`, t.ws, likeEscape(query), limit, offset)
 }
 
-func (t *txStore) ProposalApplied(proposalID string) (bool, error) {
-	var applied bool
-	err := t.tx.QueryRow(t.ctx, `SELECT EXISTS (SELECT 1 FROM events WHERE workspace_id = $1 AND proposal_id = $2)`, t.ws, proposalID).Scan(&applied)
-	return applied, translate(err)
+func (t *txStore) LockProposal(proposalID string) error {
+	_, err := t.tx.Exec(t.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('zentik.proposal:' || $1 || ':' || $2, 0))`, t.ws, proposalID)
+	return translate(err)
+}
+
+func (t *txStore) ProposalApplied(proposalID string) (*domain.Applied, error) {
+	var a domain.Applied
+	err := t.tx.QueryRow(t.ctx, `
+		SELECT p.key || '-' || i.number, m.name
+		FROM events e JOIN issues i ON i.id = e.issue_id AND i.workspace_id = e.workspace_id
+		     JOIN projects p ON p.id = i.project_id
+		     JOIN members m ON m.id = e.approver_id AND m.workspace_id = e.workspace_id
+		WHERE e.workspace_id = $1 AND e.proposal_id = $2`, t.ws, proposalID).Scan(&a.Issue, &a.By)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, translate(err)
+	}
+	return &a, nil
 }

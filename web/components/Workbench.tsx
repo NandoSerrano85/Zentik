@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { signOut } from "@/app/actions";
 import { ApiError, api, call, messageOf } from "@/lib/client";
 import { placeRow, rowOf } from "@/lib/list";
-import { type Waiting, nextLabel, waitingItems } from "@/lib/proposals";
+import { type Waiting, inboxFault, nextLabel, waitingItems } from "@/lib/proposals";
 import type { Boot, Inbox, Issue, IssueRow, Project, Proposal, Section, Status, Verdict } from "@/lib/types";
 
 import { BackIcon, useNow } from "./bits";
@@ -119,7 +119,10 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
   // "nothing needs you".
   const loadInbox = useCallback(async () => {
     try {
-      setInbox(await call<Inbox>("GET", apiInbox));
+      const got = await call<Inbox>("GET", apiInbox);
+      // An inbox that could not be read says nothing about what waits: what
+      // was last read stays on the screen, under the reason it is not fresh.
+      setInbox((was) => (got.fault ? { ...was, fault: got.fault } : got));
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) return window.location.assign("/sign-in");
       setInbox((was) => ({ ...was, fault: messageOf(e) }));
@@ -229,20 +232,27 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
   // change shows the result at once, then saves it. Changes to one issue are
   // sent one after another, each built on the version the last one returned.
   const change = useCallback(
-    (key: string, ahead: (i: Issue) => Issue, send: (latest: Issue) => Promise<Issue>, words: string) => {
+    (key: string, ahead: (i: Issue) => Issue, send: (latest: Issue) => Promise<Issue>, words: string, whenSaved?: (failed: string | null) => void) => {
       const current = shown.current[key];
-      if (!current) return;
+      if (!current) return whenSaved?.("This issue is not loaded yet. Try again in a moment.");
       show(ahead(current));
       setFault(null);
-      setSaid(words);
+      // What only the server can make true is said once it has: whenSaved
+      // marks those. Everything else is said at once, and unsaid on failure.
+      setSaid(whenSaved ? "" : words);
       waiting.current[key] = (waiting.current[key] ?? 0) + 1;
       queues.current[key] = (queues.current[key] ?? Promise.resolve()).then(async () => {
         try {
           saved.current[key] = await send(saved.current[key] ?? current);
+          if (whenSaved) {
+            setSaid(words);
+            whenSaved(null);
+          }
         } catch (e) {
           if (e instanceof ApiError && e.status === 401) return window.location.assign("/sign-in");
           setFault({ key, message: messageOf(e) });
           setSaid("");
+          whenSaved?.(messageOf(e));
           // Put back what is really stored.
           try {
             saved.current[key] = await api<Issue>("GET", `${apiWs}/issues/${key}`);
@@ -299,26 +309,33 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
     return sent;
   };
 
-  // Take it back: the agent's claim ends at once.
+  // Take it back: the screen shows it at once, and says the claim has ended
+  // only when the tracker has ended it.
   const takeBack = (key: string) => () =>
     change(
       key,
       (i) => ({ ...i, claimed_by: null, waiting: false, claim: null, status: i.status === "in_progress" ? "ready" : i.status }),
       () => api<Issue>("DELETE", `${apiWs}/issues/${key}/claim`),
       "Taken back. The agent's claim has ended.",
+      () => undefined,
     );
 
+  // An answer is shown at once. Whether it was recorded is the tracker's to
+  // say: the promise gives null when it was, and the reason when it was not.
   const answer = (key: string) => (text: string) =>
-    change(
-      key,
+    new Promise<string | null>((resolve) =>
+      change(
+        key,
       (i) => ({
         ...i,
         waiting: false,
         claim: i.claim ? { ...i.claim, question: null, asked_at: null } : i.claim,
         history: [...i.history, { type: "event", id: `pending-${i.history.length}`, actor_id: boot.me.id, kind: "answered", changes: [{ field: "answer", old: null, new: text.trim() }], at: new Date().toISOString() }],
       }),
-      () => api<Issue>("POST", `${apiWs}/issues/${key}/answer`, { text }),
-      "", // the result is on the screen, as a status of its own
+        () => api<Issue>("POST", `${apiWs}/issues/${key}/answer`, { text }),
+        "", // the result is on the screen, as a status of its own
+        resolve,
+      ),
     );
 
   // A decision came back from the server. The change leaves the queue at
@@ -401,7 +418,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
           hasAgents={hasAgents}
           now={now}
           waiting={waitingNow}
-          inboxFault={inbox.fault}
+          inboxFault={inboxFault(inbox, hasAgents)}
           pending={pending}
           tellers={tellers}
           selectedChange={pane.kind === "change" ? pane.id : null}
@@ -460,6 +477,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
           )}
           {pane.kind === "change" && (
             <ChangePane
+              changeId={pane.id}
               proposal={inbox.proposals.find((x) => x.id === pane.id) ?? decided[pane.id]?.proposal ?? null}
               loading={!inboxLoaded}
               mayDecide={inbox.may_decide}
@@ -470,6 +488,10 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
               api={apiInbox}
               next={nextAfter(pane.id)}
               onDecided={onDecided}
+              onRefused={() => {
+                void loadInbox();
+                void loadList(queryRef.current);
+              }}
               onOpen={openIssue}
               onBack={backToList}
             />

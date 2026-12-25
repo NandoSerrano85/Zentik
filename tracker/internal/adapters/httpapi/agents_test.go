@@ -555,14 +555,119 @@ func TestARiskyChangeNeedsAnApproverOnRecord(t *testing.T) {
 		"change nothing":      {"kind": "update", "issue": "CHK-1", "set": map[string]any{"priority": "urgent"}, "expect": map[string]any{"priority": "urgent"}},
 		"no proposal named":   {"kind": "close", "issue": "CHK-2", "expect": map[string]any{"status": "ready"}, "proposal_id": ""},
 		"an odd proposal id":  {"kind": "close", "issue": "CHK-2", "expect": map[string]any{"status": "ready"}, "proposal_id": "chg 1; DROP"},
+		// Something the kind does not take is refused whole, never dropped
+		// while the rest is written.
+		"set a title beside a field": {"kind": "update", "issue": "CHK-1", "set": map[string]any{"title": "Renamed", "priority": "low"}, "expect": map[string]any{"priority": "high"}},
+		"close and set a title":      {"kind": "close", "issue": "CHK-2", "set": map[string]any{"title": "Renamed"}, "expect": map[string]any{"status": "ready"}},
+		"block and set a field":      {"kind": "add_blocker", "issue": "CHK-1", "blocker": "CHK-2", "set": map[string]any{"priority": "low"}},
+		"block and name a project":   {"kind": "add_blocker", "issue": "CHK-1", "blocker": "CHK-2", "project": "CHK"},
+		"update and name a project":  {"kind": "update", "issue": "CHK-1", "project": "CHK", "set": map[string]any{"priority": "low"}, "expect": map[string]any{"priority": "high"}},
+		"create and name an issue":   {"kind": "create", "project": "CHK", "issue": "CHK-1", "set": map[string]any{"title": "New"}},
 	} {
 		if _, ok := body["proposal_id"]; !ok {
 			body["proposal_id"] = "chg_never_" + strings.ReplaceAll(what, " ", "_")
 		}
+		before := snapshot(tm)
 		if r := agent.approvedBy(tm.client).do("POST", "/v1/agent/changes", body); r.status != http.StatusUnprocessableEntity {
 			t.Errorf("a proposal to %s: status %d, want 422: %s", what, r.status, r.body)
 		}
+		if after := snapshot(tm); after != before {
+			t.Errorf("a refused proposal to %s wrote something", what)
+		}
 	}
+}
+
+// The same approved proposal arrives twice at the same moment: two approvers
+// press together, or a retry overtakes the first try. One writes it. The
+// other is told it was already applied, by whom and to which issue. It is
+// never told "void", which would say that nothing was written.
+func TestAProposalSentTwiceAtOnceIsWrittenOnceAndTheOtherHearsApplied(t *testing.T) {
+	h := newHarness(t)
+	tm := h.team("Checkout")
+	tm.newIssue("One", map[string]any{"status": "ready", "priority": "high"})
+	tm.newIssue("Two", map[string]any{"status": "ready"})
+	second := tm.person("Second approver", true)
+	agent := tm.agent("planner")
+	approvers := []*client{agent.approvedBy(tm.client), agent.approvedBy(second)}
+	priorities := []string{"urgent", "high"}
+	updates := 0
+	for round := range 40 {
+		var body map[string]any
+		switch round % 4 {
+		case 0, 1: // the field goes back and forth, so each round is a real change
+			body = map[string]any{"kind": "update", "issue": "CHK-1",
+				"set": map[string]any{"priority": priorities[updates%2]}, "expect": map[string]any{"priority": priorities[(updates+1)%2]}}
+			updates++
+		case 2:
+			body = map[string]any{"kind": "create", "project": "CHK", "set": map[string]any{"title": fmt.Sprintf("Made in round %d", round)}}
+		case 3:
+			kind := []string{"add_blocker", "remove_blocker"}[round/4%2]
+			body = map[string]any{"kind": kind, "issue": "CHK-1", "blocker": "CHK-2"}
+		}
+		body["proposal_id"] = fmt.Sprintf("chg_twice_%d", round)
+		replies := make([]reply, len(approvers))
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for k, as := range approvers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				replies[k] = as.do("POST", "/v1/agent/changes", body)
+			}()
+		}
+		close(start)
+		wg.Wait()
+		wrote, heard := 0, 0
+		var written string
+		for _, r := range replies {
+			switch {
+			case r.status == http.StatusOK:
+				wrote++
+				written = r.json(t)["key"].(string)
+			case r.status == http.StatusConflict && r.errorCode() == "conflict":
+				heard++
+			default:
+				t.Fatalf("round %d (%v): answered %d %s", round, body["kind"], r.status, r.body)
+			}
+		}
+		if wrote != 1 || heard != 1 {
+			t.Fatalf("round %d (%v): %d wrote it and %d heard it was applied", round, body["kind"], wrote, heard)
+		}
+		for _, r := range replies {
+			if r.status != http.StatusConflict {
+				continue
+			}
+			told := r.json(t)["error"].(map[string]any)
+			if told["field"] != "proposal_id" || told["issue"] != written || told["approved_by"] == nil {
+				t.Fatalf("round %d: the one who heard was told %v, and %s was written", round, told, written)
+			}
+			// Who approved is whoever history says, not whoever asked second.
+			last := lastEvent(t, tm, written)
+			names := map[string]string{}
+			for _, m := range tm.must(http.StatusOK, "GET", tm.base, nil)["members"].([]any) {
+				names[m.(map[string]any)["id"].(string)] = m.(map[string]any)["name"].(string)
+			}
+			if told["approved_by"] != names[last["approver_id"].(string)] {
+				t.Fatalf("round %d: told it was approved by %v, and history names %v", round, told["approved_by"], names[last["approver_id"].(string)])
+			}
+		}
+	}
+}
+
+// lastEvent is the newest change in an issue's history.
+func lastEvent(t *testing.T, tm *team, key string) map[string]any {
+	t.Helper()
+	var last map[string]any
+	for _, entry := range tm.issue(key)["history"].([]any) {
+		if e := entry.(map[string]any); e["type"] == "event" {
+			last = e
+		}
+	}
+	if last == nil {
+		t.Fatalf("%s has no event in its history", key)
+	}
+	return last
 }
 
 // Gate, phase 2, on the tracker's side: editing a proposed field voids the

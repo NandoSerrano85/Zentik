@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { tell } from "../lib/history.ts";
-import { expiryPhrase, nextLabel, proposalAction, proposalHead, proposalLines, proposalsOn, queueHead, quickLine, timeLeft, unfinishedHint, verdictWords, waitingItems } from "../lib/proposals.ts";
+import { NOT_CONNECTED, expiryPhrase, inboxFault, nextLabel, proposalAction, proposalHead, proposalLines, proposalsOn, queueHead, quickLine, timeLeft, unfinishedHint, verdictWords, waitingItems } from "../lib/proposals.ts";
 import type { IssueRow, Member, Proposal } from "../lib/types.ts";
 
 const members = new Map<string, Member>([
@@ -27,7 +27,7 @@ test("the button names the result and is never a bare Approve", () => {
     [proposal({ changes: [{ field: "priority", old: "", new: "medium" }] }), "Set to Medium"],
     [proposal({ changes: [{ field: "priority", old: "high", new: "" }] }), "Clear the priority"],
     [proposal({ kind: "close", changes: [{ field: "status", old: "in_review", new: "done" }] }), "Mark CHK-151 Done"],
-    [proposal({ kind: "create", issue: undefined, project: "CHK", changes: [{ field: "title", old: null, new: "Delete the unused table" }] }), "Create the issue"],
+    [proposal({ kind: "create", issue: undefined, project: "CHK", changes: [{ field: "title", old: null, new: "Delete the unused table" }] }), "Create the issue in CHK"],
     [proposal({ kind: "add_blocker", blocker: "CHK-9", changes: [{ field: "blocked_by", old: null, new: "CHK-9" }] }), "Mark it blocked by CHK-9"],
     [proposal({ kind: "remove_blocker", blocker: "CHK-9", changes: [{ field: "blocked_by", old: "CHK-9", new: null }] }), "Stop waiting on CHK-9"],
     [proposal({ changes: [{ field: "assignee_id", old: "", new: "m-bo" }] }), "Give to Bo K."],
@@ -120,4 +120,28 @@ test("a question on an issue the list has not loaded still waits, and a loaded r
   // Answered on this screen: the loaded row no longer waits, whatever the older copy says.
   assert.deepEqual(waitingItems([], [near], [{ ...near, waiting: true }]), []);
   assert.deepEqual(waitingItems([], [far], [far]).map((w) => w.id), ["CHK-900"]);
+});
+
+// A new issue names its project in the heading, in the lines and on the
+// button: it may not be the project the screen is showing.
+test("a proposed new issue says which project it would go to", () => {
+  const made = proposal({ kind: "create", issue: undefined, project: "PAY", changes: [{ field: "title", old: null, new: "Delete the unused table" }] });
+  assert.equal(proposalHead(made, t), "planner wants to add an issue to the Backlog of PAY");
+  assert.equal(queueHead(made), "planner wants to add an issue to PAY");
+  assert.equal(proposalAction(made, t), "Create the issue in PAY");
+  assert.deepEqual(proposalLines(made, t)[0], { kind: "pend", label: "Project", value: "PAY" });
+  assert.match(verdictWords(made, { status: "applied", issue: "PAY-9" }, t).told, /^PAY-9 is in the Backlog of PAY/);
+  // The row in the queue still leads with the title.
+  assert.deepEqual(quickLine(made, t), { field: "Title", old: "", next: "Delete the unused table" });
+  // No other kind gains a project line.
+  assert.equal(proposalLines(proposal({ project: "PAY" }), t).some((l) => l.label === "Project"), false);
+});
+
+// With no approval service to ask, the list may say "nothing needs you"
+// only where no agent could have proposed anything.
+test("a site with no approval service says so where agents work", () => {
+  assert.equal(inboxFault({ on: false, fault: "" }, true), NOT_CONNECTED);
+  assert.equal(inboxFault({ on: false, fault: "" }, false), "");
+  assert.equal(inboxFault({ on: true, fault: "" }, true), "");
+  assert.equal(inboxFault({ on: true, fault: "The approval service is not answering." }, true), "The approval service is not answering.");
 });

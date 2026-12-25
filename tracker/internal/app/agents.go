@@ -370,11 +370,21 @@ func (s *Service) ApplyApproved(ctx context.Context, a AgentActor, approver doma
 	var view IssueView
 	err = s.store.InWorkspaceApproved(ctx, a.Workspace.ID, a.Member.Subject, by.ID, func(tx ports.Tx) error {
 		// Asked first: a proposal sent twice must hear "already applied", not
-		// "void" because the fields now read as it left them.
+		// "void" because the fields now read as it left them. The lock makes
+		// that true when the two arrive together: the second waits here for
+		// the first to finish, and then finds its event.
+		if err := tx.LockProposal(p.ProposalID); err != nil {
+			return err
+		}
 		if applied, err := tx.ProposalApplied(p.ProposalID); err != nil {
 			return err
-		} else if applied {
-			return domain.Conflictf("proposal_id", "That proposal has already been applied. Nothing was written this time.")
+		} else if applied != nil {
+			refused := domain.Conflictf("proposal_id", "That proposal has already been applied. Nothing was written this time.")
+			refused.Applied = applied
+			return refused
+		}
+		if err := p.OnlyWhatItsKindTakes(); err != nil {
+			return err
 		}
 		event := domain.Event{ActorID: a.Member.ID, ApproverID: by.ID, ProposalID: p.ProposalID, At: s.now()}
 		var issue domain.Issue

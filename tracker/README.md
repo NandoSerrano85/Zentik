@@ -140,7 +140,13 @@ A change names the values it expects to replace. They are compared and the
 write is made under one lock on the issue, so a field edited since the
 proposal makes it void (409, code `void`) and nothing is written. A comment
 is not a field and voids nothing. A proposal already written answers 409 on
-`proposal_id`, never a second write.
+`proposal_id`, never a second write, and the answer names the issue that was
+written (`issue`) and the approver on record (`approved_by`). One proposal is
+applied by one request at a time: the same proposal sent twice at once is
+written by one, and the other waits and hears "already applied", not "void".
+A change that carries something its kind does not take (a title on an
+update, a field on a blocker) is refused whole (422); nothing is dropped
+while the rest is written.
 
 Set-up:
 

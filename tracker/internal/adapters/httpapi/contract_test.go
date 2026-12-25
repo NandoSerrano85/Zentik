@@ -108,6 +108,8 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 	agentFound := builder.must(http.StatusOK, "GET", "/v1/agent/issues?q=blocker", nil)
 	void := builder.approvedBy(tm.client).do("POST", "/v1/agent/changes", map[string]any{
 		"proposal_id": "chg_contract_void", "kind": "close", "issue": "CHK-1", "expect": map[string]any{"status": "done"}}).json(t)
+	twice := builder.approvedBy(tm.client).do("POST", "/v1/agent/changes", map[string]any{
+		"proposal_id": "chg_contract", "kind": "update", "issue": "CHK-1", "set": map[string]any{"priority": "low"}, "expect": map[string]any{"priority": nil}}).json(t)
 
 	issue := tm.issue("CHK-2")
 	var event, comment any
@@ -138,6 +140,7 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 		"ready for agents":        {agentReady, "issues"},
 		"found by an agent":       {first(agentFound["issues"]), row},
 		"a void proposal":         {void["error"], "code field message"},
+		"a proposal sent twice":   {twice["error"], "approved_by code field issue message"},
 		"a criterion":             {first(issue["criteria"]), "done text"},
 		"a blocker":               {first(issue["blockers"]), "key status title"},
 		"a change in history":     {event, "actor_id at changes id kind type"},
