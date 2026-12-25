@@ -253,6 +253,61 @@ p {
   padding: 0 16px 8px;
   color: var(--ink-2);
 }
+/* Amber marks only what waits on a person: the count, a proposed value,
+   a waiting question, and the chip on a row with either pending. */
+.needs .count {
+  padding: 0 7px;
+  border-radius: 2px;
+  background: var(--amber);
+  color: var(--ink);
+}
+.qr {
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  column-gap: 10px;
+  row-gap: 3px;
+  align-items: center;
+  min-height: 44px;
+  padding: 9px 16px 10px;
+}
+.qr .qh {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.qr .when {
+  color: var(--ink-2);
+  font-size: var(--fs-label);
+  white-space: nowrap;
+}
+.qr .what {
+  grid-column: 2 / 4;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  overflow-wrap: anywhere;
+}
+.qr .what .f,
+.qr .what s {
+  color: var(--ink-2);
+}
+.qr .what .nx {
+  padding: 0 6px;
+  border-radius: 2px;
+  background: var(--amber-wash);
+  color: var(--ink);
+  font-weight: 600;
+}
+.qr .what .sign {
+  font-family: var(--mono);
+}
+.chip {
+  display: inline-block;
+  padding: 0 7px;
+  border-radius: 2px;
+  background: var(--amber);
+  color: var(--ink);
+  font-weight: 500;
+}
 .sechead {
   margin-top: 10px;
   border-top: 1px solid var(--rule);
@@ -500,6 +555,74 @@ p {
 .ln.add .val {
   font-weight: 500;
 }
+.ln.pend {
+  background: var(--amber-wash);
+}
+.ln.pend .g {
+  background: var(--amber);
+  color: var(--ink);
+}
+.ln.pend .lb {
+  color: var(--ink);
+}
+.ln.pend .val {
+  font-weight: 600;
+}
+.ln.note {
+  background: var(--band);
+}
+.ln.note .val {
+  grid-column: 2 / 5;
+}
+.ln.note .nl {
+  display: block;
+  color: var(--ink-2);
+  font-size: var(--fs-label);
+}
+/* A waiting question: the agent's words on an amber band. */
+.ask {
+  margin-top: 18px;
+  max-width: 640px;
+  box-sizing: border-box;
+  padding: 10px 14px 12px;
+  padding-left: 44px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 3px;
+  background: var(--amber-wash);
+  /* The same amber gutter a proposed line has. */
+  box-shadow: inset 30px 0 var(--amber);
+  font-size: var(--fs-lg);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.ask .nl {
+  display: block;
+  font-size: var(--fs-label);
+  font-weight: 500;
+}
+.about {
+  margin: 30px 0 6px;
+  max-width: 640px;
+  padding-top: 18px;
+  border-top: 1px solid var(--rule);
+  font-size: var(--fs);
+  font-weight: 600;
+}
+.take {
+  margin-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  max-width: 640px;
+}
+.take .hint {
+  flex: 1 1 240px;
+  margin-top: 0;
+}
+.status-line:focus-visible {
+  outline-offset: 4px;
+}
 .ln.blocked .val {
   color: var(--blocked);
 }
@@ -538,8 +661,18 @@ p {
 .ln.landed {
   animation: land 900ms ease-out;
 }
+/* When an approval lands, the band fades from amber-wash. */
+@keyframes drain {
+  from {
+    background: var(--amber-wash);
+  }
+}
+.block.landing .ln.add {
+  animation: drain 900ms ease-out;
+}
 @media (prefers-reduced-motion: reduce) {
-  .ln.landed {
+  .ln.landed,
+  .block.landing .ln.add {
     animation: none;
   }
   .sec svg {
@@ -573,6 +706,11 @@ p {
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
+}
+.go:disabled,
+.lnk:disabled {
+  opacity: 1;
+  cursor: progress;
 }
 .go:hover {
   background: var(--action-hover);

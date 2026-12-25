@@ -1,0 +1,152 @@
+// Words for what an agent proposed, built from the stored change the MCP
+// server lists: who wants what, the exact lines, and what a button would
+// do. Nothing here reads the agent's own description of its change; the
+// reason is carried as a note and labelled as unchecked. No I/O, no React.
+
+import { PRIORITY_LABEL, STATUS_LABEL, priorityAction } from "./format.ts";
+import { type Line, type Tellers, linesFor, nameOf } from "./history.ts";
+import type { Change, IssueRow, Priority, Proposal, Status, Verdict } from "./types.ts";
+
+// The MCP server names two fields its own way.
+function asHistory(c: Change): Change {
+  if (c.field === "assignee_id") return { ...c, field: "assignee" };
+  if (c.field === "blocked_by") return { ...c, field: "blockers" };
+  return c;
+}
+
+const only = (p: Proposal): Change | null => (p.changes.length === 1 ? p.changes[0]! : null);
+
+function priorityVerb(c: Change): string {
+  return priorityAction((c.old as Priority | null) || null, (c.new as Priority | null) || null);
+}
+
+// "planner wants to raise the priority of CHK-151".
+export function proposalHead(p: Proposal, t: Tellers): string {
+  const on = p.issue ?? "an issue";
+  switch (p.kind) {
+    case "create":
+      return `${p.agent} wants to add an issue to Backlog`;
+    case "close":
+      return `${p.agent} wants to mark ${on} Done`;
+    case "add_blocker":
+      return `${p.agent} wants to mark ${on} blocked by ${p.blocker ?? "another issue"}`;
+    case "remove_blocker":
+      return `${p.agent} wants ${on} to stop waiting on ${p.blocker ?? "another issue"}`;
+  }
+  const c = only(p);
+  if (c?.field === "priority") {
+    const verb = !c.new ? "clear" : !c.old ? "set" : priorityVerb(c).startsWith("Raise") ? "raise" : "lower";
+    return `${p.agent} wants to ${verb} the priority of ${on}`;
+  }
+  if (c?.field === "assignee_id") return c.new ? `${p.agent} wants to give ${on} to ${nameOf(c.new, t)}` : `${p.agent} wants to hand ${on} back to nobody`;
+  if (c?.field === "description") return `${p.agent} wants to change the description of ${on}`;
+  if (c?.field === "criteria") return `${p.agent} wants to change the acceptance criteria of ${on}`;
+  return `${p.agent} wants to change ${on}`;
+}
+
+// The short head of a row in the queue: "planner wants to change CHK-151".
+export function queueHead(p: Proposal): string {
+  if (p.kind === "create") return `${p.agent} wants to add an issue`;
+  return `${p.agent} wants to change ${p.issue ?? "an issue"}`;
+}
+
+// The primary button says the result, never a bare "Approve".
+export function proposalAction(p: Proposal, t: Tellers): string {
+  switch (p.kind) {
+    case "create":
+      return "Create the issue";
+    case "close":
+      return `Mark ${p.issue ?? "it"} Done`;
+    case "add_blocker":
+      return `Mark it blocked by ${p.blocker ?? "that issue"}`;
+    case "remove_blocker":
+      return `Stop waiting on ${p.blocker ?? "that issue"}`;
+  }
+  const c = only(p);
+  if (c?.field === "priority") return priorityVerb(c);
+  if (c?.field === "assignee_id") return c.new ? `Give to ${nameOf(c.new, t)}` : "Hand back to nobody";
+  if (c?.field === "description") return "Change the description";
+  if (c?.field === "criteria") return "Change the acceptance criteria";
+  return p.changes.length === 1 ? "Make this change" : `Make these ${p.changes.length} changes`;
+}
+
+// The change as lines: old value removed, new value proposed, and the
+// agent's reason beneath, marked as its own words.
+export function proposalLines(p: Proposal, t: Tellers): Line[] {
+  const lines = p.changes.flatMap((c) => {
+    const told = linesFor(asHistory(c), t).map((l): Line => (l.kind === "add" ? { ...l, kind: "pend" } : l));
+    // A new issue has no old values to strike out.
+    return p.kind === "create" ? told.filter((l) => l.kind !== "del") : told;
+  });
+  if (p.reason.trim()) lines.push({ kind: "note", label: `${p.agent}\u2019s reason, not checked`, value: `\u201c${p.reason.trim()}\u201d` });
+  return lines;
+}
+
+// One line for the queue: the field, what it reads now and what it would read.
+export function quickLine(p: Proposal, t: Tellers): { field: string; old: string; next: string } {
+  const lines = proposalLines(p, t);
+  const next = lines.find((l) => l.kind === "pend");
+  const old = lines.find((l) => l.kind === "del" && l.label === next?.label) ?? (next ? undefined : lines.find((l) => l.kind === "del"));
+  const more = p.changes.length - 1;
+  const cut = (s: string) => (s.length > 80 ? `${s.slice(0, 79)}\u2026` : s);
+  return { field: (next ?? old)?.label ?? "", old: cut(old?.value ?? ""), next: cut(next?.value ?? "") + (more > 0 && p.kind !== "create" ? `, and ${more} more` : "") };
+}
+
+// "2 days left", "5 hours left", "under an hour left".
+export function timeLeft(expiresAt: number, now: Date): string {
+  const hours = (expiresAt * 1000 - now.getTime()) / 3_600_000;
+  if (hours < 1) return "under an hour left";
+  if (hours < 24) return `${Math.floor(hours)} ${Math.floor(hours) === 1 ? "hour" : "hours"} left`;
+  const days = Math.floor(hours / 24);
+  return `${days} ${days === 1 ? "day" : "days"} left`;
+}
+
+export function expiryPhrase(expiresAt: number, now: Date): string {
+  const left = timeLeft(expiresAt, now);
+  return left.startsWith("under") ? "Expires within the hour if nobody decides." : `Expires in ${left.replace(" left", "")} if nobody decides.`;
+}
+
+// What happened, in the reader's words, once the server has answered.
+export function verdictWords(p: Proposal, v: Verdict, t: Tellers): { result: string; told: string } {
+  const on = p.issue ?? "the issue";
+  if (v.status === "rejected") {
+    return { result: "Rejected.", told: `${p.kind === "create" ? "Nothing was created" : `${on} stays as it was`}, and ${p.agent} has your note.` };
+  }
+  if (v.status === "void") {
+    return { result: "Not applied.", told: `${v.note || "The issue changed after this was proposed."} ${p.agent} must propose again.` };
+  }
+  if (v.status === "failed") {
+    return { result: "Not applied.", told: v.note || "The tracker refused the change. Nothing was written." };
+  }
+  const c = only(p);
+  let now = `${on} was changed`;
+  if (p.kind === "create") now = `${v.issue ?? "The new issue"} is in Backlog`;
+  else if (p.kind === "close") now = `${on} is now Done`;
+  else if (p.kind === "add_blocker") now = `${on} now waits on ${p.blocker}`;
+  else if (p.kind === "remove_blocker") now = `${on} no longer waits on ${p.blocker}`;
+  else if (c?.field === "priority") now = c.new ? `${on} is now ${PRIORITY_LABEL[c.new as Priority] ?? c.new}` : `${on} has no priority now`;
+  else if (c?.field === "assignee_id") now = c.new ? `${nameOf(c.new, t)} now holds ${on}` : `Nobody holds ${on} now`;
+  else if (c?.field === "status") now = `${on} is now ${STATUS_LABEL[c.new as Status] ?? c.new}`;
+  return { result: "Applied.", told: `${now}, and ${p.agent} will see that when it next checks.` };
+}
+
+// Everything that waits on a person, in the order it is offered: proposals
+// first (they expire), soonest to expire first, then questions.
+export type Waiting = { kind: "change"; id: string; proposal: Proposal } | { kind: "question"; id: string; row: IssueRow };
+
+export function waitingItems(proposals: Proposal[], rows: IssueRow[]): Waiting[] {
+  const changes = [...proposals].sort((a, b) => a.expires_at - b.expires_at || a.id.localeCompare(b.id)).map((p): Waiting => ({ kind: "change", id: p.id, proposal: p }));
+  const seen = new Set<string>();
+  const questions = rows.filter((r) => r.waiting && !seen.has(r.key) && seen.add(r.key)).map((r): Waiting => ({ kind: "question", id: r.key, row: r }));
+  return [...changes, ...questions];
+}
+
+export function nextLabel(w: Waiting, agents: (id: string) => string): string {
+  if (w.kind === "question") return `Next: ${agents(w.row.claimed_by ?? "")}\u2019s question`;
+  return `Next: ${w.proposal.agent}\u2019s ${w.proposal.kind === "create" ? "new issue" : "change"}`;
+}
+
+// The proposals that would change one issue, for its row and its own page.
+export function proposalsOn(proposals: Proposal[], key: string): Proposal[] {
+  return proposals.filter((p) => p.issue === key);
+}

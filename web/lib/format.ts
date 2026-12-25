@@ -109,7 +109,7 @@ export interface RowState {
 // The last column of a list row: the one thing worth knowing about the
 // issue right now. Blocked wins over everything else.
 export function rowState(
-  row: Pick<IssueRow, "status" | "assignee_id" | "blocked_by" | "status_changed_at">,
+  row: Pick<IssueRow, "status" | "assignee_id" | "blocked_by" | "status_changed_at" | "waiting">,
   ctx: { holder: Member | undefined; hasAgents: boolean; now: Date | null },
 ): RowState {
   if (row.blocked_by.length > 0 && row.status !== "done") {
@@ -124,6 +124,7 @@ export function rowState(
       if (ctx.holder) return { text: `Next for ${firstName(ctx.holder.name)}`, tone: "quiet" };
       return { text: ctx.hasAgents ? "Open to agents" : "Open", tone: "quiet" };
     case "in_progress":
+      if (row.waiting) return { text: "Paused for an answer", tone: "quiet" };
       return { text: since ? `Started ${since}` : "", tone: "quiet" };
     case "in_review":
       return { text: since ? `In review since ${since}` : "", tone: "quiet" };

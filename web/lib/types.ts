@@ -7,6 +7,7 @@ export interface Member {
   id: string;
   name: string;
   kind: "person" | "agent";
+  approver?: boolean; // a person who may approve or reject what agents propose
 }
 
 export interface Criterion {
@@ -22,6 +23,8 @@ export interface IssueRow {
   priority: Priority | null;
   assignee_id: string | null;
   blocked_by: string[];
+  claimed_by?: string | null; // the agent holding the issue
+  waiting?: boolean; // that agent waits for a person to answer its question
   version: number;
   created_at: string;
   updated_at: string;
@@ -42,6 +45,20 @@ export interface HistoryEntry {
   changes?: Change[];
   text?: string;
   at: string;
+  // On a change an agent proposed and a person approved.
+  approver_id?: string;
+  proposal_id?: string;
+}
+
+export interface Claim {
+  agent_id: string;
+  question: string | null; // what the agent waits to hear about
+  asked_at: string | null;
+}
+
+export interface PullRequest {
+  repository: string;
+  number: number;
 }
 
 export interface Blocker {
@@ -55,6 +72,8 @@ export interface Issue extends IssueRow {
   criteria: Criterion[];
   blockers: Blocker[];
   imported_from: string | null;
+  claim?: Claim | null;
+  pull_requests?: PullRequest[];
   history: HistoryEntry[];
 }
 
@@ -89,4 +108,37 @@ export interface ImportResult {
   last_key?: string;
   skipped: ImportNote[];
   warnings: ImportNote[];
+}
+
+// A change an agent proposed, as the MCP server stored it and lists it for
+// people. The web app shows these values and nothing the agent says about
+// them, apart from the reason, which is labelled as unchecked.
+export interface Proposal {
+  id: string;
+  agent: string; // the agent's name
+  kind: "create" | "close" | "update" | "add_blocker" | "remove_blocker";
+  project?: string;
+  issue?: string;
+  issue_title?: string;
+  blocker?: string;
+  blocker_title?: string;
+  changes: Change[];
+  reason: string;
+  proposed_at: number; // seconds since 1970
+  expires_at: number;
+}
+
+export interface Inbox {
+  // False when this server has no approval service to ask, so no agent can
+  // propose anything here.
+  on: boolean;
+  may_decide: boolean;
+  proposals: Proposal[];
+  fault: string;
+}
+
+export interface Verdict {
+  status: "applied" | "rejected" | "void" | "failed";
+  note?: string;
+  issue?: string;
 }

@@ -4,6 +4,7 @@
 
 import { type NextRequest, NextResponse } from "next/server";
 
+import { sameOrigin } from "@/lib/origin";
 import { SESSION_COOKIE, trackerURL } from "@/lib/server";
 
 const MAX_BODY = 20 * 1024 * 1024;
@@ -12,22 +13,8 @@ function refuse(status: number, code: string, message: string) {
   return NextResponse.json({ error: { code, message } }, { status, headers: { "cache-control": "no-store" } });
 }
 
-// A change must come from this site's own pages. Browsers say where a
-// request came from; one that came from elsewhere is refused.
-function sameOrigin(req: NextRequest): boolean {
-  const site = req.headers.get("sec-fetch-site");
-  if (site) return site === "same-origin";
-  const origin = req.headers.get("origin");
-  if (!origin) return true; // not a browser
-  try {
-    return new URL(origin).host === (req.headers.get("x-forwarded-host") ?? req.headers.get("host"));
-  } catch {
-    return false;
-  }
-}
-
 async function pass(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
-  if (req.method !== "GET" && !sameOrigin(req)) {
+  if (req.method !== "GET" && !sameOrigin((n) => req.headers.get(n))) {
     return refuse(403, "forbidden", "This request did not come from Zentik, so it was refused.");
   }
   const token = req.cookies.get(SESSION_COOKIE)?.value;

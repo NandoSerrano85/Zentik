@@ -4,22 +4,25 @@ import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { signOut } from "@/app/actions";
-import { ApiError, api, messageOf } from "@/lib/client";
+import { ApiError, api, call, messageOf } from "@/lib/client";
 import { placeRow, rowOf } from "@/lib/list";
-import type { Boot, Issue, IssueRow, Project, Section, Status } from "@/lib/types";
+import { type Waiting, nextLabel, waitingItems } from "@/lib/proposals";
+import type { Boot, Inbox, Issue, IssueRow, Project, Proposal, Section, Status, Verdict } from "@/lib/types";
 
 import { BackIcon, useNow } from "./bits";
+import { ChangePane } from "./ChangePane";
 import { ImportPane } from "./ImportPane";
 import { IssueList } from "./IssueList";
 import { IssuePane, type Patch } from "./IssuePane";
 import { NewIssuePane } from "./NewIssuePane";
 
-type Pane = { kind: "none" } | { kind: "issue"; key: string } | { kind: "new" } | { kind: "import" };
+type Pane = { kind: "none" } | { kind: "issue"; key: string } | { kind: "change"; id: string } | { kind: "new" } | { kind: "import" };
 
 function paneOf(pathname: string, base: string): Pane {
   const rest = pathname.toLowerCase().startsWith(base.toLowerCase()) ? pathname.slice(base.length).replace(/^\/+|\/+$/g, "") : "";
   if (rest === "new") return { kind: "new" };
   if (rest === "import") return { kind: "import" };
+  if (/^change\/chg_[A-Za-z0-9_-]{8,40}$/.test(rest)) return { kind: "change", id: rest.slice(7) };
   if (/^[A-Za-z][A-Za-z0-9]{1,9}-[1-9][0-9]{0,8}$/.test(rest)) return { kind: "issue", key: rest.toUpperCase() };
   return { kind: "none" };
 }
@@ -30,18 +33,20 @@ interface Props {
   sections: Section[];
   issue: Issue | null;
   missing: string | null; // an issue key in the address that does not exist
+  inbox: Inbox; // what agents proposed and nobody has decided
 }
 
 // The whole working surface: a list of work and the open item beside it.
 // Under 760px wide there is one pane at a time.
-export function Workbench({ boot, project, sections: firstSections, issue: firstIssue, missing }: Props) {
+export function Workbench({ boot, project, sections: firstSections, issue: firstIssue, missing, inbox: firstInbox }: Props) {
   const slug = boot.workspace.slug;
   const base = `/w/${slug}/${project.key}`;
   const apiWs = `/workspaces/${encodeURIComponent(slug)}`;
   const apiIssues = `${apiWs}/projects/${project.key}/issues`;
   const pathname = usePathname();
   const pane = paneOf(pathname, base);
-  const paneId = pane.kind === "issue" ? pane.key : pane.kind;
+  const paneId = pane.kind === "issue" ? pane.key : pane.kind === "change" ? pane.id : pane.kind;
+  const apiInbox = `/api/a/${encodeURIComponent(slug)}/proposals`;
   const now = useNow();
 
   const [sections, setSections] = useState(firstSections);
@@ -52,6 +57,10 @@ export function Workbench({ boot, project, sections: firstSections, issue: first
   const [listFault, setListFault] = useState("");
   const [unfold, setUnfold] = useState<Partial<Record<Status, boolean>>>({});
   const [said, setSaid] = useState("");
+  const [inbox, setInbox] = useState(firstInbox);
+  const [inboxLoaded, setInboxLoaded] = useState(true);
+  // Changes decided on this screen stay readable after they leave the inbox.
+  const [decided, setDecided] = useState<Record<string, { proposal: Proposal; verdict: Verdict }>>({});
 
   const members = useMemo(() => new Map(boot.members.map((m) => [m.id, m])), [boot.members]);
   const hasAgents = boot.members.some((m) => m.kind === "agent");
@@ -102,6 +111,19 @@ export function Workbench({ boot, project, sections: firstSections, issue: first
     [apiIssues],
   );
 
+  // What agents proposed. A failure is said in the list; it never reads as
+  // "nothing needs you".
+  const loadInbox = useCallback(async () => {
+    try {
+      setInbox(await call<Inbox>("GET", apiInbox));
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) return window.location.assign("/sign-in");
+      setInbox((was) => ({ ...was, fault: messageOf(e) }));
+    } finally {
+      setInboxLoaded(true);
+    }
+  }, [apiInbox]);
+
   const loadIssue = useCallback(
     async (key: string) => {
       try {
@@ -128,6 +150,15 @@ export function Workbench({ boot, project, sections: firstSections, issue: first
   const firstPaint = useRef(true);
   useEffect(() => {
     if (pane.kind === "issue" && !(firstPaint.current && (saved.current[pane.key] || missing === pane.key))) void loadIssue(pane.key);
+    // A change opens with the issue it is about beside it, for context.
+    if (pane.kind === "change") {
+      const about = inbox.proposals.find((x) => x.id === pane.id)?.issue;
+      if (about && !saved.current[about]) void loadIssue(about);
+      if (!firstPaint.current && !inbox.proposals.some((x) => x.id === pane.id) && !decided[pane.id]) {
+        setInboxLoaded(false);
+        void loadInbox();
+      }
+    }
     firstPaint.current = false;
     setFault(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -150,6 +181,7 @@ export function Workbench({ boot, project, sections: firstSections, issue: first
     const refresh = () => {
       if (document.visibilityState !== "visible") return;
       void loadList(queryRef.current);
+      void loadInbox();
       const open = paneOf(window.location.pathname, base);
       if (open.kind === "issue" && !waiting.current[open.key]) void loadIssue(open.key);
     };
@@ -159,7 +191,7 @@ export function Workbench({ boot, project, sections: firstSections, issue: first
       clearInterval(tick);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [base, loadIssue, loadList]);
+  }, [base, loadInbox, loadIssue, loadList]);
 
   // Moving between panes. The address changes at once; nothing is fetched
   // before the pane shows.
@@ -169,9 +201,10 @@ export function Workbench({ boot, project, sections: firstSections, issue: first
     window.history.pushState(null, "", path);
   }, []);
   const openIssue = useCallback((key: string) => go(`${base}/${key}`, "#pane-head"), [base, go]);
+  const openChange = useCallback((id: string) => go(`${base}/change/${id}`, "#pane-head"), [base, go]);
   const backToList = useCallback(() => {
     const open = paneOf(window.location.pathname, base);
-    go(base, open.kind === "issue" ? `[data-key="${open.key}"]` : ".list .row");
+    go(base, open.kind === "issue" ? `[data-key="${open.key}"]` : open.kind === "change" ? `[data-item="${open.id}"]` : ".list .row");
   }, [base, go]);
 
   // The keyboard follows the pane, once the pane asked for is the one on
@@ -185,7 +218,7 @@ export function Workbench({ boot, project, sections: firstSections, issue: first
 
   const open = pane.kind === "issue" ? issues[pane.key] : undefined;
   useEffect(() => {
-    const what = pane.kind === "issue" ? `${pane.key}${open ? ` ${open.title}` : ""} · ` : pane.kind === "new" ? "Write an issue · " : pane.kind === "import" ? "Import from Jira · " : "";
+    const what = pane.kind === "issue" ? `${pane.key}${open ? ` ${open.title}` : ""} · ` : pane.kind === "change" ? "A change to decide · " : pane.kind === "new" ? "Write an issue · " : pane.kind === "import" ? "Import from Jira · " : "";
     document.title = `${what}${project.name} · Zentik`;
   }, [pane.kind, paneId, open?.title, project.name]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -262,6 +295,55 @@ export function Workbench({ boot, project, sections: firstSections, issue: first
     return sent;
   };
 
+  // Take it back: the agent's claim ends at once.
+  const takeBack = (key: string) => () =>
+    change(
+      key,
+      (i) => ({ ...i, claimed_by: null, waiting: false, claim: null, status: i.status === "in_progress" ? "ready" : i.status }),
+      () => api<Issue>("DELETE", `${apiWs}/issues/${key}/claim`),
+      "Taken back. The agent's claim has ended.",
+    );
+
+  const answer = (key: string) => (text: string) =>
+    change(
+      key,
+      (i) => ({
+        ...i,
+        waiting: false,
+        claim: i.claim ? { ...i.claim, question: null, asked_at: null } : i.claim,
+        history: [...i.history, { type: "event", id: `pending-${i.history.length}`, actor_id: boot.me.id, kind: "answered", changes: [{ field: "answer", old: null, new: text.trim() }], at: new Date().toISOString() }],
+      }),
+      () => api<Issue>("POST", `${apiWs}/issues/${key}/answer`, { text }),
+      "", // the result is on the screen, as a status of its own
+    );
+
+  // A decision came back from the server. The change leaves the queue at
+  // once; the list and the issue it touched are read again.
+  const onDecided = (proposal: Proposal, verdict: Verdict) => {
+    setDecided((d) => ({ ...d, [proposal.id]: { proposal, verdict } }));
+    setInbox((was) => ({ ...was, proposals: was.proposals.filter((x) => x.id !== proposal.id) }));
+    setSaid(""); // the result is on the screen, as a status of its own
+    void loadInbox();
+    void loadList(queryRef.current);
+    const touched = verdict.issue ?? proposal.issue;
+    if (touched && (saved.current[touched] || verdict.status === "applied")) void loadIssue(touched);
+  };
+
+  const tellers = useMemo(() => ({ me: boot.me.id, members }), [boot.me.id, members]);
+  const waitingNow: Waiting[] = useMemo(() => waitingItems(inbox.proposals, sections.flatMap((s) => s.issues)), [inbox.proposals, sections]);
+  const pending = useMemo(() => {
+    const by = new Map<string, Proposal[]>();
+    for (const x of inbox.proposals) if (x.issue) by.set(x.issue, [...(by.get(x.issue) ?? []), x]);
+    return by;
+  }, [inbox.proposals]);
+  // After a decision, the next waiting item is offered; on a narrow screen
+  // with nothing left, the way back to the list is.
+  const nextAfter = (id: string) => {
+    const nx = waitingNow.find((w) => w.id !== id);
+    if (nx) return { label: nextLabel(nx, (agent) => members.get(agent)?.name ?? "an agent"), go: () => (nx.kind === "change" ? openChange(nx.id) : openIssue(nx.id)) };
+    return { label: "Back to the list", go: backToList };
+  };
+
   const more = (status: Status) => {
     extra.current[status] = (extra.current[status] ?? 0) + 100;
     void loadList(queryRef.current);
@@ -314,6 +396,12 @@ export function Workbench({ boot, project, sections: firstSections, issue: first
           members={members}
           hasAgents={hasAgents}
           now={now}
+          waiting={waitingNow}
+          inboxFault={inbox.fault}
+          pending={pending}
+          tellers={tellers}
+          selectedChange={pane.kind === "change" ? pane.id : null}
+          onPickChange={openChange}
           unfold={unfold}
           onToggle={(status, isOpen) => setUnfold((u) => ({ ...u, [status]: isOpen }))}
           onPick={openIssue}
@@ -359,6 +447,27 @@ export function Workbench({ boot, project, sections: firstSections, issue: first
               onBlock={blocker(pane.key, "PUT")}
               onUnblock={blocker(pane.key, "DELETE")}
               onComment={comment(pane.key)}
+              pending={pending.get(pane.key) ?? []}
+              onReview={openChange}
+              onTakeBack={takeBack(pane.key)}
+              onAnswer={answer(pane.key)}
+              next={nextAfter(pane.key)}
+            />
+          )}
+          {pane.kind === "change" && (
+            <ChangePane
+              proposal={inbox.proposals.find((x) => x.id === pane.id) ?? decided[pane.id]?.proposal ?? null}
+              loading={!inboxLoaded}
+              mayDecide={inbox.may_decide}
+              decided={decided[pane.id]?.verdict ?? null}
+              about={issues[(inbox.proposals.find((x) => x.id === pane.id) ?? decided[pane.id]?.proposal)?.issue ?? ""] ?? null}
+              tellers={tellers}
+              now={now}
+              api={apiInbox}
+              next={nextAfter(pane.id)}
+              onDecided={onDecided}
+              onOpen={openIssue}
+              onBack={backToList}
             />
           )}
           {pane.kind === "new" && (

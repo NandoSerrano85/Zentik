@@ -4,7 +4,8 @@
 import { createHmac } from "node:crypto";
 import { cookies, headers } from "next/headers";
 
-import { fromThisMachine } from "./local.ts";
+import { fromThisMachine, tokenSafeURL } from "./local.ts";
+import type { Inbox } from "./types.ts";
 
 export const SESSION_COOKIE = "zentik_session";
 const SESSION_SECONDS = 12 * 60 * 60;
@@ -82,4 +83,53 @@ export async function tracker<T>(path: string, init?: { method?: string; json?: 
   const body = await res.json().catch(() => null);
   if (!res.ok) return { status: res.status, data: null, error: body?.error ?? { code: "internal", message: "Something went wrong on our side. Nothing was changed. Try again in a moment." } };
   return { status: res.status, data: body as T, error: null };
+}
+
+// The approval service is the MCP server's own door for people: it lists
+// what agents proposed and takes a person's decision. This app sends it the
+// signed-in person's token and nothing else; the MCP server asks the tracker
+// who that is, and applies an approved change itself.
+//
+// Returns "" when no approval service is set, and null when the address
+// set may not be handed a token (see tokenSafeURL).
+export function approvalsURL(): string | null {
+  const set = (process.env.ZENTIK_APPROVALS_URL ?? "").trim();
+  if (!set) return "";
+  return tokenSafeURL(set);
+}
+
+const NO_APPROVALS = "The approval service is not answering, so changes that agents proposed cannot be shown or decided. Nothing was changed. Try again in a moment.";
+const BAD_APPROVALS = "ZENTIK_APPROVALS_URL must be an https address, or http on this machine. Nothing is sent to it until it is.";
+
+export async function approvals<T>(path: string, init?: { method?: string; json?: unknown }): Promise<Reply<T>> {
+  const base = approvalsURL();
+  if (base === null) return { status: 0, data: null, error: { code: "unavailable", message: BAD_APPROVALS } };
+  if (base === "") return { status: 404, data: null, error: { code: "not_found", message: "No approval service is set up on this server." } };
+  const token = await sessionToken();
+  if (!token) return { status: 401, data: null, error: { code: "unauthenticated", message: "Sign in first." } };
+  let res: Response;
+  try {
+    res = await fetch(`${base}/v1${path}`, {
+      method: init?.method ?? "GET",
+      headers: { authorization: `Bearer ${token}`, ...(init?.json === undefined ? {} : { "content-type": "application/json" }) },
+      body: init?.json === undefined ? undefined : JSON.stringify(init.json),
+      cache: "no-store",
+      redirect: "error", // a token is never carried to another address
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch {
+    return { status: 0, data: null, error: { code: "unavailable", message: NO_APPROVALS } };
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok) return { status: res.status, data: null, error: body?.error ?? { code: "internal", message: NO_APPROVALS } };
+  return { status: res.status, data: body as T, error: null };
+}
+
+// What waits on a person in one workspace. A fault is said on the page; it
+// never reads as "nothing needs you".
+export async function loadInbox(workspace: string): Promise<Inbox> {
+  if (approvalsURL() === "") return { on: false, may_decide: false, proposals: [], fault: "" };
+  const got = await approvals<{ may_decide: boolean; proposals: Inbox["proposals"] }>(`/workspaces/${encodeURIComponent(workspace)}/proposals`);
+  if (!got.data) return { on: true, may_decide: false, proposals: [], fault: got.error?.message ?? NO_APPROVALS };
+  return { on: true, may_decide: got.data.may_decide === true, proposals: Array.isArray(got.data.proposals) ? got.data.proposals : [], fault: "" };
 }

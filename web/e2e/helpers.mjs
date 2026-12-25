@@ -68,3 +68,107 @@ export async function violations(page) {
   });
   return found;
 }
+
+// ---- Agents -------------------------------------------------------------
+//
+// The inbox checks need agents. An agent reaches the tracker only through
+// the MCP server, so each one here is a real MCP server process, spoken to
+// over stdio as an agent's own client would. scripts/e2e.sh says where the
+// server and its secret are; the approval service it started shares the
+// same state.
+
+import { spawn, execFileSync } from "node:child_process";
+import { writeFileSync as write } from "node:fs";
+import { join as path } from "node:path";
+import { createInterface } from "node:readline";
+
+const TOOLS = ["find_ready_issues", "search_issues", "get_issue", "claim_issue", "release_issue", "add_comment", "submit_for_review", "ask_person", "propose_change", "check_change"];
+
+function need(name) {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is not set: run these checks with scripts/e2e.sh`);
+  return value;
+}
+
+// Signs in as a new person (an approver, as the maker of a workspace is),
+// sets up a workspace, and returns what the other helpers need.
+export async function freshTeamAs(page, name, project = "Checkout") {
+  await page.goto(`${BASE}/sign-in`);
+  await page.getByLabel("Your name").fill(name);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.waitForURL(/\/start/);
+  await page.getByLabel("Team name").fill(unique("Team"));
+  await page.getByLabel("Project name").fill(project);
+  await page.getByRole("button", { name: "Create the workspace" }).click();
+  await page.waitForURL(/\/w\/[^/]+\/[A-Z]+$/);
+  const base = new URL(page.url()).pathname;
+  return { base, slug: base.split("/")[2], subject: `dev:${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")}` };
+}
+
+// Adds a member the way an operator does until there is a screen for it.
+export function addMember(team, kind, name, subject) {
+  execFileSync(need("ZENTIK_E2E_TRACKER_BIN"), ["add-member", "--workspace", team.slug, "--as", team.subject, "--kind", kind, "--name", name, "--subject", subject], { stdio: "pipe" });
+}
+
+// Adds an agent to the team and starts its MCP server. Returns a way to
+// call its tools; `ok` fails the test when the server refuses.
+export async function startAgent(team, name) {
+  const subject = `agent:${Math.random().toString(36).slice(2, 12)}`;
+  addMember(team, "agent", name, subject);
+  const dir = need("ZENTIK_E2E_MCP_DIR");
+  const scopes = path(dir, `scopes-${subject.slice(6)}.toml`);
+  write(
+    scopes,
+    `[users.agent]\nsubject = "${subject}"\nservice = true\ntools = [${TOOLS.map((t) => `"${t}"`).join(", ")}]\nassignment_groups = []\nmay_add_work_notes = false\nmay_set_states = []\n\n` +
+      "[limits]\ncalls_per_minute = 600\nall_users_calls_per_minute = 6000\npending_change_minutes = 10\napproval_token_minutes = 5\nsearch_cursor_minutes = 10\n",
+  );
+  const child = spawn(need("ZENTIK_E2E_MCP_BIN"), ["serve"], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: {
+      PATH: process.env.PATH,
+      HOME: dir,
+      TICKET_MCP_BACKEND: "tracker",
+      TICKET_MCP_USER: "agent",
+      TICKET_MCP_SCOPES: scopes,
+      TICKET_MCP_STATE: path(dir, "state.sqlite"),
+      TICKET_MCP_TRACKER_URL: need("ZENTIK_TRACKER_URL"),
+      TICKET_MCP_TRACKER_SECRET_FILE: path(dir, "secret"),
+    },
+  });
+  let log = "";
+  child.stderr.on("data", (d) => (log += d));
+  const waiting = new Map();
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    try {
+      const message = JSON.parse(line);
+      waiting.get(message.id)?.(message);
+      waiting.delete(message.id);
+    } catch {
+      /* not a message */
+    }
+  });
+  let next = 0;
+  const request = (method, params) =>
+    new Promise((resolve, reject) => {
+      const id = ++next;
+      const timer = setTimeout(() => reject(new Error(`the MCP server did not answer ${method}: ${log}`)), 10_000);
+      waiting.set(id, (m) => (clearTimeout(timer), resolve(m)));
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
+  await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "zentik-e2e", version: "1" } });
+  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+  const call = async (tool, args = {}) => {
+    const { result } = await request("tools/call", { name: tool, arguments: args });
+    return { refused: result?.isError === true, said: (result?.content ?? []).map((c) => c.text).join("") };
+  };
+  return {
+    name,
+    call,
+    async ok(tool, args) {
+      const got = await call(tool, args);
+      if (got.refused) throw new Error(`${name} was refused ${tool}: ${got.said}`);
+      return JSON.parse(got.said);
+    },
+    stop: () => child.kill(),
+  };
+}

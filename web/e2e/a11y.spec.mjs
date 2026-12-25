@@ -1,9 +1,9 @@
 // Gate, phase 1: an automated accessibility check finds no violations.
 //
 // The design names three screens: the list of work, the issue page and the
-// approval inbox. The first two exist; the inbox arrives with proposals in
-// phase 2, and its place in the list ("Nothing needs you") is checked here.
-// Every other screen and state the app has is checked as well.
+// approval inbox. All three are checked here at three widths, in every
+// state they have, and so is every other screen the app has. The inbox
+// states are made by real agents working through the MCP server.
 
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 
-import { BASE, freshTeam, launch, newPage, unique, violations, writeIssue } from "./helpers.mjs";
+import { BASE, addMember, freshTeam, freshTeamAs, launch, newPage, startAgent, unique, violations, writeIssue } from "./helpers.mjs";
 
 let browser;
 before(async () => (browser = await launch()));
@@ -118,6 +118,133 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["ta
     await page.goto(`${BASE}${base}/${key.replace(/\d+$/, "999")}`);
     await page.getByRole("heading", { name: /There is no issue/ }).waitFor();
     await clean(page, "a missing issue");
+    assert.deepEqual(errors.filter((e) => !/404|422/.test(e)), [], "the browser reported errors");
+    await context.close();
+  });
+}
+
+// Any amber on the page, as the colours the stylesheet names for it.
+const amberOn = (page) =>
+  page.evaluate(() => {
+    const amber = new Set(["rgb(255, 176, 0)", "rgb(255, 230, 161)"]);
+    return [...document.querySelectorAll("body *")]
+      .filter((el) => {
+        const s = getComputedStyle(el);
+        return amber.has(s.backgroundColor) || amber.has(s.color) || amber.has(s.borderTopColor) || s.boxShadow.includes("255, 176, 0");
+      })
+      .map((el) => `${el.tagName.toLowerCase()}.${el.className}`);
+  });
+
+for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["tablet", { width: 834, height: 1112 }], ["phone", { width: 390, height: 844 }]]) {
+  test(`the approval inbox, ${size}`, async () => {
+    const { page, context, errors } = await newPage(browser, viewport);
+    const lead = unique("Lead");
+    const team = await freshTeamAs(page, lead);
+    const back = async () => {
+      if (size === "phone") await page.getByRole("button", { name: "Back to the list" }).click();
+    };
+    const first = await writeIssue(page, "Retry failed webhooks with backoff", { description: "A failed webhook is retried once and then dropped.", priority: "High", ready: true });
+    await back();
+    const second = await writeIssue(page, "Log the reason for each refund", { priority: "Medium", ready: true });
+    await back();
+    assert.deepEqual(await amberOn(page), [], "nothing needs a person, yet something is amber");
+
+    const planner = await startAgent(team, "planner");
+    const builder = await startAgent(team, "builder-1");
+    try {
+      await planner.ok("propose_change", { kind: "update", issue: first, priority: "urgent", reason: "Three open issues are blocked by this one." });
+      await planner.ok("propose_change", { kind: "create", project: team.base.split("/")[3], title: "Delete the unused discount table", description: "Nothing has read it since the new codes shipped.", reason: "Found while reading the refund code." });
+      const closing = await planner.ok("propose_change", { kind: "close", issue: first, reason: "It looks finished." });
+      await builder.ok("claim_issue", { issue: second });
+      await builder.ok("ask_person", { issue: second, question: "Can customers see this reason?" });
+
+      // The list, with the queue at its top and chips on the rows.
+      await page.reload();
+      await page.getByRole("heading", { level: 2, name: /^Needs you/ }).waitFor();
+      assert.equal(await page.locator(".qr").count(), 4);
+      await clean(page, "the list, with things waiting");
+
+      // A waiting change, as an approver sees it.
+      await page.getByRole("link", { name: /planner wants to change/ }).first().click();
+      await page.getByRole("heading", { level: 2, name: `planner wants to raise the priority of ${first}` }).waitFor();
+      await page.getByText("A failed webhook is retried once").waitFor();
+      await clean(page, "a waiting change");
+      await page.getByRole("button", { name: "Reject with a note" }).click();
+      await clean(page, "a waiting change, rejecting");
+      await page.getByRole("button", { name: "Reject and send" }).click();
+      await page.getByText("Write a note first, so planner knows what to do instead.").waitFor();
+      await clean(page, "a waiting change, rejecting with no note");
+      await page.getByRole("button", { name: "Go back" }).click();
+      await page.getByRole("button", { name: "Raise to Urgent" }).click();
+      await page.locator(".status-line", { hasText: "Applied." }).waitFor();
+      await clean(page, "a change, applied");
+
+      // The next one is offered: the new issue. Reject it.
+      await page.getByRole("button", { name: /^Next: planner/ }).click();
+      await page.getByRole("heading", { level: 2, name: "planner wants to add an issue to Backlog" }).waitFor();
+      await clean(page, "a waiting new issue");
+      await page.getByRole("button", { name: "Reject with a note" }).click();
+      await page.getByLabel("What should planner do instead?").fill("Ask the data team first.");
+      await page.getByRole("button", { name: "Reject and send" }).click();
+      await page.locator(".status-line", { hasText: "Rejected." }).waitFor();
+      await clean(page, "a change, rejected");
+
+      // The close proposal was made when the priority read High. It does
+      // not touch the priority, so it still stands; shown on the issue.
+      await page.getByRole("button", { name: /^Next: planner/ }).click();
+      await page.getByRole("heading", { level: 2, name: `planner wants to mark ${first} Done` }).waitFor();
+      await page.getByRole("button", { name: `Open ${first}` }).click();
+      await page.getByRole("button", { name: /^Review/ }).first().waitFor();
+      await clean(page, "an issue with a change waiting on it");
+      await back();
+
+      // The question: the issue page with it, an empty answer, an answer.
+      await page.getByRole("link", { name: `builder-1 has a question on ${second}` }).click();
+      await page.locator(".ask", { hasText: "Can customers see this reason?" }).waitFor();
+      await clean(page, "an issue with a question");
+      await page.getByRole("button", { name: "Answer" }).click();
+      await page.getByText("Write an answer first, so builder-1 can carry on.").waitFor();
+      await clean(page, "an issue with a question, and no answer typed");
+      await page.getByLabel("Your answer").fill("No. Only support staff see it.");
+      await page.getByRole("button", { name: "Answer" }).click();
+      await page.locator(".status-line", { hasText: "Answered." }).waitFor();
+      await page.getByText("You answered").waitFor();
+      await clean(page, "an issue, answered, still held by an agent");
+      await page.getByRole("button", { name: "Take it back" }).click();
+      await page.getByText("You took it back").waitFor();
+      await clean(page, "an issue, taken back");
+      await back();
+
+      // Someone who is not an approver sees the change and no way to decide it.
+      const bo = unique("Bo");
+      addMember(team, "person", bo, `dev:${bo.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`);
+      const other = await newPage(browser, viewport);
+      await other.page.goto(`${BASE}/sign-in`);
+      await other.page.getByLabel("Your name").fill(bo);
+      await other.page.getByRole("button", { name: "Sign in" }).click();
+      await other.page.waitForURL(/\/w\//);
+      await other.page.goto(`${BASE}${team.base}/change/${closing.change_id}`);
+      await other.page.getByText("An approver on this team decides this.").waitFor();
+      assert.equal(await other.page.getByRole("button", { name: `Mark ${first} Done` }).count(), 0);
+      assert.equal(await other.page.getByRole("button", { name: "Reject with a note" }).count(), 0);
+      await clean(other.page, "a waiting change, for someone who cannot decide it");
+      await other.context.close();
+
+      // Decide the last one; nothing waits, and nothing is amber.
+      await page.goto(`${BASE}${team.base}/change/${closing.change_id}`);
+      await page.getByRole("button", { name: `Mark ${first} Done` }).click();
+      await page.locator(".status-line", { hasText: "Applied." }).waitFor();
+      await page.goto(`${BASE}${team.base}/change/${closing.change_id}`);
+      await page.getByRole("heading", { level: 2, name: "This change is no longer waiting" }).waitFor();
+      await clean(page, "a change that is no longer waiting");
+      await page.goto(`${BASE}${team.base}`);
+      await page.getByRole("heading", { level: 2, name: "Nothing needs you" }).waitFor();
+      assert.deepEqual(await amberOn(page), [], "nothing needs a person, yet something is amber");
+      await clean(page, "the list, with nothing waiting");
+    } finally {
+      planner.stop();
+      builder.stop();
+    }
     assert.deepEqual(errors.filter((e) => !/404|422/.test(e)), [], "the browser reported errors");
     await context.close();
   });

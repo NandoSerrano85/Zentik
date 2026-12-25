@@ -29,3 +29,19 @@ export function fromThisMachine(header: (name: string) => string | null): boolea
   }
   return !header("forwarded") && !header("via");
 }
+
+// The address of a service this app hands a person's sign-in token to. It
+// must be https, or http on this machine: a token must never cross a network
+// in the clear, or follow a mistyped address somewhere else. Returns the
+// address without a trailing slash, or null when it may not be used.
+export function tokenSafeURL(address: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(address.trim());
+  } catch {
+    return null;
+  }
+  if (url.username || url.password || url.search || url.hash) return null;
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local(url.host))) return null;
+  return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
+}

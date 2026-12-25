@@ -3,7 +3,9 @@
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 
 import { LIST_ORDER, STATUS_LABEL, plural, priorityLabel, rowState } from "@/lib/format";
-import type { IssueRow, Member, Section, Status } from "@/lib/types";
+import type { Tellers } from "@/lib/history";
+import { type Waiting, queueHead, quickLine, timeLeft } from "@/lib/proposals";
+import type { IssueRow, Member, Proposal, Section, Status } from "@/lib/types";
 
 import { Chevron, Mark, StopIcon } from "./bits";
 
@@ -19,6 +21,12 @@ interface Props {
   members: Map<string, Member>;
   hasAgents: boolean;
   now: Date | null;
+  waiting: Waiting[]; // what waits on a person: proposals, then questions
+  inboxFault: string; // why proposals could not be read, if they could not
+  pending: Map<string, Proposal[]>; // waiting proposals, by the issue they would change
+  tellers: Tellers;
+  selectedChange: string | null;
+  onPickChange: (id: string) => void;
   unfold: Partial<Record<Status, boolean>>;
   onToggle: (status: Status, open: boolean) => void;
   onPick: (key: string) => void;
@@ -53,11 +61,33 @@ export function IssueList(p: Props) {
 
   return (
     <nav className="list" aria-label="Issues" onKeyDown={onKeyDown}>
-      {/* Phase 1 has nothing that waits on a person: proposals and questions
-          arrive with the agents, in phase 2. The line is true, and it is
-          where they will appear. */}
-      <h2 className="needs">Nothing needs you</h2>
-      {p.hasAgents && <p className="needs-note">Agents are carrying on with their work.</p>}
+      {/* The top of the list is what waits on a person. When nothing does,
+          it says so, and nothing on the screen is amber. */}
+      {p.waiting.length > 0 ? (
+        <section aria-labelledby="needs-head">
+          <h2 className="needs" id="needs-head">
+            Needs you
+            <span className="count">
+              {p.waiting.length.toLocaleString("en-GB")}
+              <span className="sr"> {p.waiting.length === 1 ? "item" : "items"}</span>
+            </span>
+          </h2>
+          {p.waiting.map((w) => (w.kind === "change" ? <ChangeRow key={w.id} proposal={w.proposal} p={p} /> : <QuestionRow key={w.id} row={w.row} p={p} onClick={pick(w.row.key)} />))}
+        </section>
+      ) : p.inboxFault ? (
+        <h2 className="needs">Could not check what needs you</h2>
+      ) : (
+        <>
+          <h2 className="needs">Nothing needs you</h2>
+          {p.hasAgents && <p className="needs-note">Agents are carrying on with their work.</p>}
+        </>
+      )}
+      {p.inboxFault && (
+        <p className="err" role="alert" style={{ margin: "0 16px 8px" }}>
+          <StopIcon />
+          {p.inboxFault}
+        </p>
+      )}
 
       {LIST_ORDER.map((status) => {
         const sec = by.get(status) ?? { status, total: 0, issues: [] };
@@ -104,9 +134,70 @@ export function IssueList(p: Props) {
   );
 }
 
+// A proposed change in the queue: who, how long is left, and the change.
+function ChangeRow({ proposal, p }: { proposal: Proposal; p: Props }) {
+  const quick = quickLine(proposal, p.tellers);
+  return (
+    <a
+      className="row qr"
+      href={`${p.base}/change/${proposal.id}`}
+      data-item={proposal.id}
+      aria-current={p.selectedChange === proposal.id ? "true" : undefined}
+      onClick={(e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+        e.preventDefault();
+        p.onPickChange(proposal.id);
+      }}
+    >
+      <Mark member={{ id: "", name: proposal.agent, kind: "agent" }} />
+      <span className="qh">{queueHead(proposal)}</span>
+      <span className="when">{p.now ? timeLeft(proposal.expires_at, p.now) : ""}</span>
+      <span className="what">
+        {quick.field && <span className="f">{quick.field}</span>}
+        {quick.old && (
+          <s>
+            <span className="sr">Old value: </span>
+            {quick.old}
+          </s>
+        )}
+        {quick.next && (
+          <span className="nx">
+            <span className="sign" aria-hidden="true">
+              +{" "}
+            </span>
+            <span className="sr">Proposed value: </span>
+            {quick.next}
+          </span>
+        )}
+      </span>
+    </a>
+  );
+}
+
+// An agent's question in the queue. It opens the issue, where the question
+// is shown and answered.
+function QuestionRow({ row, p, onClick }: { row: IssueRow; p: Props; onClick: (e: MouseEvent) => void }) {
+  const agent = row.claimed_by ? p.members.get(row.claimed_by) : undefined;
+  return (
+    <a className="row qr" href={`${p.base}/${row.key}`} data-item={row.key} aria-current={p.selected === row.key ? "true" : undefined} onClick={onClick}>
+      <Mark member={agent ?? { id: "", name: "?", kind: "agent" }} />
+      <span className="qh">
+        {agent?.name ?? "An agent"} has a question on {row.key}
+      </span>
+      <span className="when">Paused</span>
+      <span className="what">
+        <span className="f">{row.title}</span>
+      </span>
+    </a>
+  );
+}
+
 function Row({ row, p, onClick }: { row: IssueRow; p: Props; onClick: (e: MouseEvent) => void }) {
-  const holder = row.assignee_id ? p.members.get(row.assignee_id) : undefined;
+  // An agent holds an issue by claiming it; a person by being assigned.
+  const holder = p.members.get(row.claimed_by ?? row.assignee_id ?? "");
   const state = rowState(row, { holder, hasAgents: p.hasAgents, now: p.now });
+  const proposed = p.pending.get(row.key)?.length ?? 0;
+  const chip = row.waiting ? "Question waiting" : proposed > 1 ? `${proposed} changes waiting` : proposed === 1 ? "Change waiting" : "";
   const hot = row.priority === "urgent" || row.priority === "high";
   // Nobody holds Backlog or finished work, so there is no empty mark to show.
   const showHolder = holder || row.status === "ready";
@@ -124,8 +215,14 @@ function Row({ row, p, onClick }: { row: IssueRow; p: Props; onClick: (e: MouseE
         )}
       </span>
       <span className={state.tone === "blocked" ? "s blocked" : "s"}>
-        {state.tone === "blocked" && <StopIcon />}
-        {state.text}
+        {chip ? (
+          <span className="chip">{chip}</span>
+        ) : (
+          <>
+            {state.tone === "blocked" && <StopIcon />}
+            {state.text}
+          </>
+        )}
       </span>
     </a>
   );

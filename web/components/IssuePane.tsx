@@ -3,8 +3,9 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { PRIORITIES, STATUSES, STATUS_LABEL, holderPhrase, parseCriteria, priorityAction, priorityLabel, statusAction, whenPhrase } from "@/lib/format";
-import { tell } from "@/lib/history";
-import type { Criterion, Issue, IssueRow, Member, Priority, Status } from "@/lib/types";
+import { type Line, tell } from "@/lib/history";
+import { proposalLines } from "@/lib/proposals";
+import type { Criterion, Issue, IssueRow, Member, Priority, Proposal, Status } from "@/lib/types";
 
 import { ChangeLine, Mark, StopIcon } from "./bits";
 
@@ -25,6 +26,11 @@ interface Props {
   onBlock: (key: string) => Promise<string | null>;
   onUnblock: (key: string) => Promise<string | null>;
   onComment: (text: string) => void;
+  pending: Proposal[]; // changes agents proposed to this issue, not yet decided
+  onReview: (id: string) => void;
+  onTakeBack: () => void;
+  onAnswer: (text: string) => void;
+  next: { label: string; go: () => void } | null; // the next thing that waits on a person
 }
 
 type Editing = null | "status" | "holder" | "priority" | "blockers" | "text";
@@ -49,13 +55,21 @@ function nextStep(issue: IssueRow, me: Member, hasAgents: boolean): { label: str
 export function IssuePane(p: Props) {
   const [editing, setEditing] = useState<Editing>(null);
   const [landed, setLanded] = useState("");
+  const [answered, setAnswered] = useState(false);
   const refocus = useRef("");
+  const result = useRef<HTMLParagraphElement>(null);
 
   // A different issue starts with nothing being edited.
   useEffect(() => {
     setEditing(null);
     setLanded("");
+    setAnswered(false);
   }, [p.issueKey]);
+
+  // After an answer, the keyboard is on the result, with the next item one Tab away.
+  useEffect(() => {
+    if (answered) result.current?.focus();
+  }, [answered]);
 
   // After an edit closes, the keyboard goes back to where it came from.
   useEffect(() => {
@@ -95,8 +109,19 @@ export function IssuePane(p: Props) {
     );
   }
   const full = p.issue;
-  const holder = base.assignee_id ? p.members.get(base.assignee_id) : undefined;
-  const step = nextStep(base, p.me, p.hasAgents);
+  // An agent holds an issue by claiming it; a person by being assigned.
+  const agent = base.claimed_by ? p.members.get(base.claimed_by) : undefined;
+  const holder = agent ?? (base.assignee_id ? p.members.get(base.assignee_id) : undefined);
+  const step = base.claimed_by ? null : nextStep(base, p.me, p.hasAgents);
+  const question = full?.claim?.question ?? null;
+  const tellers = { me: p.me.id, members: p.members };
+  // Each waiting proposal's lines, under the field they would change.
+  const proposed = p.pending.flatMap((pr) => proposalLines(pr, tellers).filter((l) => l.kind === "pend").map((l) => ({ ...l, id: pr.id, agent: pr.agent })));
+  const pend = (label: string) =>
+    proposed
+      .filter((l) => l.label === label)
+      .map((l, k) => <PendLine key={`${l.id}-${k}`} line={l} agent={l.agent} onReview={() => p.onReview(l.id)} />);
+  const elsewhere = p.pending.filter((pr) => !proposalLines(pr, tellers).some((l) => l.kind === "pend" && ["Status", "Held by", "Priority", "Blocked by"].includes(l.label)));
   const open = (full?.blockers ?? []).filter((b) => b.status !== "done");
 
   const close = (field: Exclude<Editing, null>) => {
@@ -129,7 +154,10 @@ export function IssuePane(p: Props) {
         <div className={landed === "status" ? "ln landed" : "ln"}>
           <span className="g" aria-hidden="true" />
           <span className="lb">Status</span>
-          <span className="val">{STATUS_LABEL[base.status]}</span>
+          <span className="val">
+            {STATUS_LABEL[base.status]}
+            {base.waiting ? ", paused" : ""}
+          </span>
           {change("status", "the status")}
         </div>
         {editing === "status" && (
@@ -150,6 +178,8 @@ export function IssuePane(p: Props) {
           </div>
         )}
 
+        {pend("Status")}
+
         <div className={landed === "holder" ? "ln landed" : "ln"}>
           <span className="g" aria-hidden="true" />
           <span className="lb">Held by</span>
@@ -164,6 +194,8 @@ export function IssuePane(p: Props) {
             </div>
           </div>
         )}
+
+        {pend("Held by")}
 
         <div className={landed === "priority" ? "ln landed" : "ln"}>
           <span className="g" aria-hidden="true" />
@@ -188,6 +220,16 @@ export function IssuePane(p: Props) {
                 </button>
               </div>
             </div>
+          </div>
+        )}
+
+        {pend("Priority")}
+
+        {(full?.pull_requests ?? []).length > 0 && (
+          <div className="ln">
+            <span className="g" aria-hidden="true" />
+            <span className="lb">Pull request</span>
+            <span className="val wide">{full!.pull_requests!.map((pr) => `${pr.repository}#${pr.number}`).join(", ")}</span>
           </div>
         )}
 
@@ -218,7 +260,49 @@ export function IssuePane(p: Props) {
             </div>
           </div>
         )}
+        {pend("Blocked by")}
       </div>
+      {elsewhere.map((pr) => (
+        <button key={pr.id} type="button" className="lnk" style={{ marginTop: 4, fontWeight: 500 }} onClick={() => p.onReview(pr.id)}>
+          <span className="chip" style={{ marginRight: 8 }}>
+            Change waiting
+          </span>
+          Review what {pr.agent} proposed
+        </button>
+      ))}
+
+      {question && agent && (
+        <AnswerForm
+          agent={agent.name}
+          question={question}
+          onAnswer={(text) => {
+            p.onAnswer(text);
+            setAnswered(true);
+          }}
+        />
+      )}
+      {answered && !question && (
+        <>
+          <p ref={result} className="status-line" role="status" tabIndex={-1}>
+            <strong style={{ fontWeight: 600 }}>Answered.</strong> {agent ? `${agent.name} will see your answer when it next reads the issue, and its claim runs again.` : "Your answer is in the history."}
+          </p>
+          {p.next && (
+            <div className="actions" style={{ marginTop: 12 }}>
+              <button type="button" className="go" onClick={p.next.go}>
+                {p.next.label}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      {agent && (
+        <div className="take">
+          <button type="button" className="alt" onClick={p.onTakeBack}>
+            Take it back
+          </button>
+          <span className="hint">{agent.name}&rsquo;s claim ends at once. Its work so far stays in the history.</span>
+        </div>
+      )}
 
       {step && (
         <>
@@ -277,7 +361,7 @@ export function IssuePane(p: Props) {
           </h3>
           <CommentForm onComment={p.onComment} />
           {[...full.history].reverse().map((e) => {
-            const told = tell(e, { me: p.me.id, members: p.members });
+            const told = tell(e, tellers);
             const actor = p.members.get(e.actor_id);
             return (
               <div key={e.id} className="entry">
@@ -302,6 +386,66 @@ export function IssuePane(p: Props) {
         </>
       )}
     </>
+  );
+}
+
+// A value an agent proposed for a field, shown in the issue's own fields
+// until someone decides. It is not the field's value, and says so.
+function PendLine({ line, agent, onReview }: { line: Line; agent: string; onReview: () => void }) {
+  return (
+    <div className="ln pend">
+      <span className="g" aria-hidden="true">
+        +
+      </span>
+      <span className="lb">{line.label}</span>
+      <span className="val">
+        <span className="sr">Proposed by {agent}, not decided: </span>
+        {line.value}
+      </span>
+      <button type="button" className="lnk chg" onClick={onReview}>
+        Review<span className="sr"> what {agent} proposed</span>
+      </button>
+    </div>
+  );
+}
+
+// An agent's question, and the answer that lets its claim run again.
+function AnswerForm({ agent, question, onAnswer }: { agent: string; question: string; onAnswer: (text: string) => void }) {
+  const [text, setText] = useState("");
+  const [err, setErr] = useState("");
+  const field = useRef<HTMLTextAreaElement>(null);
+  return (
+    <form
+      noValidate
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!text.trim()) {
+          setErr(`Write an answer first, so ${agent} can carry on.`);
+          field.current?.focus();
+          return;
+        }
+        onAnswer(text);
+      }}
+    >
+      <p className="ask">
+        <span className="nl">{agent} asks, and its work is paused until someone answers</span>
+        {question}
+      </p>
+      <div className="field">
+        <label htmlFor="answer">Your answer</label>
+        <textarea ref={field} id="answer" className="textarea" rows={3} maxLength={2000} value={text} onChange={(e) => (setText(e.target.value), setErr(""))} aria-invalid={err ? true : undefined} aria-describedby={err ? "answer-err" : undefined} />
+        {err && (
+          <p id="answer-err" className="err" role="alert">
+            {err}
+          </p>
+        )}
+      </div>
+      <div className="actions" style={{ marginTop: 10 }}>
+        <button type="submit" className="go">
+          Answer
+        </button>
+      </div>
+    </form>
   );
 }
 
