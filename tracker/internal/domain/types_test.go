@@ -1,0 +1,134 @@
+package domain
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestParseIssueKey(t *testing.T) {
+	cases := []struct {
+		in   string
+		key  string
+		n    int
+		want bool
+	}{
+		{"CHK-146", "CHK", 146, true},
+		{" chk-7 ", "CHK", 7, true},
+		{"A1-1", "A1", 1, true},
+		{"CHK-0", "", 0, false},
+		{"CHK-01", "", 0, false},
+		{"CHK", "", 0, false},
+		{"-5", "", 0, false},
+		{"C-5", "", 0, false},
+		{"CHK-5; DROP TABLE issues", "", 0, false},
+		{"CHK-99999999999", "", 0, false},
+	}
+	for _, c := range cases {
+		key, n, ok := ParseIssueKey(c.in)
+		if ok != c.want || key != c.key || n != c.n {
+			t.Errorf("ParseIssueKey(%q) = %q, %d, %v; want %q, %d, %v", c.in, key, n, ok, c.key, c.n, c.want)
+		}
+	}
+}
+
+func TestCleanTitle(t *testing.T) {
+	got, err := CleanTitle("  Split the\n payment   form ")
+	if err != nil || got != "Split the payment form" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if _, err := CleanTitle(" \n "); err == nil {
+		t.Error("an empty title was accepted")
+	}
+	if _, err := CleanTitle(strings.Repeat("é", MaxTitle)); err != nil {
+		t.Errorf("a title of exactly %d characters was refused: %v", MaxTitle, err)
+	}
+	if _, err := CleanTitle(strings.Repeat("é", MaxTitle+1)); err == nil {
+		t.Error("a title one character too long was accepted")
+	}
+}
+
+func TestCleanDescriptionRefusesControlCharacters(t *testing.T) {
+	if _, err := CleanDescription("fine\n\tindented"); err != nil {
+		t.Errorf("line breaks and tabs were refused: %v", err)
+	}
+	for _, bad := range []string{"a\x00b", "a\x1b[31mb", "a\u0085b"} {
+		if _, err := CleanDescription(bad); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+}
+
+func TestCleanCriteriaDropsEmptyLines(t *testing.T) {
+	got, err := CleanCriteria([]Criterion{{Text: " one "}, {Text: "  "}, {Text: "two", Done: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Text != "one" || !got[1].Done {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestSlugify(t *testing.T) {
+	cases := map[string]string{
+		"Checkout team":   "checkout-team",
+		"  Ünïcode & Co ": "n-code-co",
+		"---":             "",
+		"A":               "a",
+	}
+	for in, want := range cases {
+		if got := Slugify(in); got != want {
+			t.Errorf("Slugify(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := Slugify(strings.Repeat("ab ", 40)); len(got) > 40 || !ValidSlug(got) {
+		t.Errorf("a long name gave the slug %q", got)
+	}
+}
+
+func TestApplyRecordsOldBesideNew(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	i := Issue{Title: "Old", Status: Ready, Priority: High, Version: 3}
+	title, status, prio, who := "New", InProgress, Urgent, "m1"
+	changes, err := i.Apply(Patch{Title: &title, Status: &status, Priority: &prio, AssigneeID: &who}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Change{
+		{"title", "Old", "New"},
+		{"assignee", nil, "m1"},
+		{"status", "ready", "in_progress"},
+		{"priority", "high", "urgent"},
+	}
+	if len(changes) != len(want) {
+		t.Fatalf("got %d changes, want %d: %+v", len(changes), len(want), changes)
+	}
+	for k := range want {
+		if changes[k] != want[k] {
+			t.Errorf("change %d = %+v, want %+v", k, changes[k], want[k])
+		}
+	}
+	if i.Version != 4 || !i.StatusChangedAt.Equal(now) || !i.UpdatedAt.Equal(now) {
+		t.Errorf("version %d, status changed %v, updated %v", i.Version, i.StatusChangedAt, i.UpdatedAt)
+	}
+}
+
+func TestApplyWithNothingNewKeepsTheVersion(t *testing.T) {
+	i := Issue{Title: "Same", Status: Ready, Version: 3}
+	title, status := " Same ", Ready
+	changes, err := i.Apply(Patch{Title: &title, Status: &status}, time.Now())
+	if err != nil || len(changes) != 0 || i.Version != 3 {
+		t.Fatalf("changes %+v, version %d, err %v", changes, i.Version, err)
+	}
+}
+
+func TestApplyRefusesAStatusOutsideTheFive(t *testing.T) {
+	i := Issue{Title: "T", Status: Ready, Version: 1}
+	bad := Status("blocked")
+	if _, err := i.Apply(Patch{Status: &bad}, time.Now()); err == nil {
+		t.Fatal("a sixth status was accepted")
+	}
+	if i.Status != Ready || i.Version != 1 {
+		t.Fatalf("the issue changed anyway: %+v", i)
+	}
+}

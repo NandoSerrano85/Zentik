@@ -1,0 +1,382 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/NandoSerrano85/Zentik/tracker/internal/app"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/domain"
+)
+
+type memberJSON struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+}
+
+type workspaceJSON struct {
+	Slug string `json:"slug"`
+	Name string `json:"name"`
+}
+
+type projectJSON struct {
+	Key  string `json:"key"`
+	Name string `json:"name"`
+}
+
+type issueRowJSON struct {
+	Key             string    `json:"key"`
+	Number          int       `json:"number"`
+	Title           string    `json:"title"`
+	Status          string    `json:"status"`
+	Priority        *string   `json:"priority"`
+	AssigneeID      *string   `json:"assignee_id"`
+	BlockedBy       []string  `json:"blocked_by"`
+	Version         int       `json:"version"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+	StatusChangedAt time.Time `json:"status_changed_at"`
+}
+
+type blockerJSON struct {
+	Key    string `json:"key"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
+}
+
+type historyJSON struct {
+	Type    string          `json:"type"` // "event" or "comment"
+	ID      string          `json:"id"`
+	ActorID string          `json:"actor_id"`
+	Kind    string          `json:"kind,omitempty"`
+	Changes []domain.Change `json:"changes,omitempty"`
+	Text    string          `json:"text,omitempty"`
+	At      time.Time       `json:"at"`
+}
+
+type issueJSON struct {
+	issueRowJSON
+	Description  string             `json:"description"`
+	Criteria     []domain.Criterion `json:"criteria"`
+	Blockers     []blockerJSON      `json:"blockers"`
+	ImportedFrom *string            `json:"imported_from"`
+	History      []historyJSON      `json:"history"`
+}
+
+func member(m domain.Member) memberJSON {
+	return memberJSON{ID: m.ID, Name: m.Name, Kind: string(m.Kind)}
+}
+
+func ptr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func issueRow(i domain.Issue, blockedBy []string) issueRowJSON {
+	if blockedBy == nil {
+		blockedBy = []string{}
+	}
+	return issueRowJSON{
+		Key: i.Key(), Number: i.Number, Title: i.Title, Status: string(i.Status), Priority: ptr(string(i.Priority)),
+		AssigneeID: ptr(i.AssigneeID), BlockedBy: blockedBy, Version: i.Version,
+		CreatedAt: i.CreatedAt, UpdatedAt: i.UpdatedAt, StatusChangedAt: i.StatusChangedAt,
+	}
+}
+
+// issue builds the full view: fields, blockers, and one history of events
+// and comments in the order they happened.
+func issue(v app.IssueView) issueJSON {
+	out := issueJSON{
+		issueRowJSON: issueRow(v.Issue, v.OpenBlockers()),
+		Description:  v.Issue.Description,
+		Criteria:     v.Issue.Criteria,
+		Blockers:     []blockerJSON{},
+		ImportedFrom: ptr(v.Issue.ImportedFrom),
+		History:      []historyJSON{},
+	}
+	if out.Criteria == nil {
+		out.Criteria = []domain.Criterion{}
+	}
+	for _, b := range v.Blockers {
+		out.Blockers = append(out.Blockers, blockerJSON{Key: b.Key, Title: b.Title, Status: string(b.Status)})
+	}
+	e, c := v.Events, v.Comments
+	for len(e) > 0 || len(c) > 0 {
+		if len(c) == 0 || (len(e) > 0 && !e[0].At.After(c[0].At)) {
+			out.History = append(out.History, historyJSON{Type: "event", ID: "e" + strconv.FormatInt(e[0].ID, 10), ActorID: e[0].ActorID, Kind: e[0].Kind, Changes: e[0].Changes, At: e[0].At})
+			e = e[1:]
+		} else {
+			out.History = append(out.History, historyJSON{Type: "comment", ID: c[0].ID, ActorID: c[0].AuthorID, Text: c[0].Text, At: c[0].At})
+			c = c[1:]
+		}
+	}
+	return out
+}
+
+func (s *Server) me(w http.ResponseWriter, r *http.Request, id domain.Identity) error {
+	ms, err := s.Service.Me(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	type entry struct {
+		Workspace workspaceJSON `json:"workspace"`
+		Member    memberJSON    `json:"member"`
+	}
+	out := struct {
+		Name       string  `json:"name"`
+		Workspaces []entry `json:"workspaces"`
+	}{Name: id.Name, Workspaces: []entry{}}
+	for _, m := range ms {
+		out.Workspaces = append(out.Workspaces, entry{workspaceJSON{m.Workspace.Slug, m.Workspace.Name}, member(m.Member)})
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) createWorkspace(w http.ResponseWriter, r *http.Request, id domain.Identity) error {
+	var in struct {
+		Name       string `json:"name"`
+		Slug       string `json:"slug"`
+		MemberName string `json:"member_name"`
+	}
+	if err := readJSON(w, r, &in); err != nil {
+		return err
+	}
+	m, err := s.Service.CreateWorkspace(r.Context(), id, app.NewWorkspace{Name: in.Name, Slug: in.Slug, MemberName: in.MemberName})
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"workspace": workspaceJSON{m.Workspace.Slug, m.Workspace.Name}, "member": member(m.Member)})
+	return nil
+}
+
+func (s *Server) workspace(w http.ResponseWriter, r *http.Request, a app.Actor) error {
+	v, err := s.Service.Workspace(r.Context(), a)
+	if err != nil {
+		return err
+	}
+	out := struct {
+		Workspace workspaceJSON `json:"workspace"`
+		Me        memberJSON    `json:"me"`
+		Members   []memberJSON  `json:"members"`
+		Projects  []projectJSON `json:"projects"`
+	}{workspaceJSON{v.Workspace.Slug, v.Workspace.Name}, member(v.Me), []memberJSON{}, []projectJSON{}}
+	for _, m := range v.Members {
+		out.Members = append(out.Members, member(m))
+	}
+	for _, p := range v.Projects {
+		out.Projects = append(out.Projects, projectJSON{p.Key, p.Name})
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) createProject(w http.ResponseWriter, r *http.Request, a app.Actor) error {
+	var in struct {
+		Key  string `json:"key"`
+		Name string `json:"name"`
+	}
+	if err := readJSON(w, r, &in); err != nil {
+		return err
+	}
+	p, err := s.Service.CreateProject(r.Context(), a, in.Key, in.Name)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusCreated, projectJSON{p.Key, p.Name})
+	return nil
+}
+
+func (s *Server) listIssues(w http.ResponseWriter, r *http.Request, a app.Actor) error {
+	q := app.ListQuery{Query: r.URL.Query().Get("q")}
+	if v := r.URL.Query().Get("status"); v != "" {
+		st, ok := domain.ParseStatus(v)
+		if !ok {
+			return domain.Invalidf("status", "Choose one of the five statuses: backlog, ready, in_progress, in_review or done.")
+		}
+		q.Status = st
+	}
+	for name, into := range map[string]*int{"offset": &q.Offset, "limit": &q.Limit} {
+		if v := r.URL.Query().Get(name); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 || (name == "limit" && n == 0) {
+				return domain.Invalidf(name, "Use a whole number for %s.", name)
+			}
+			*into = n
+		}
+	}
+	sections, err := s.Service.ListIssues(r.Context(), a, r.PathValue("project"), q)
+	if err != nil {
+		return err
+	}
+	type sectionJSON struct {
+		Status string         `json:"status"`
+		Total  int            `json:"total"`
+		Issues []issueRowJSON `json:"issues"`
+	}
+	out := []sectionJSON{}
+	for _, sec := range sections {
+		sj := sectionJSON{Status: string(sec.Status), Total: sec.Total, Issues: []issueRowJSON{}}
+		for _, row := range sec.Issues {
+			sj.Issues = append(sj.Issues, issueRow(row.Issue, row.BlockedBy))
+		}
+		out = append(out, sj)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sections": out})
+	return nil
+}
+
+func (s *Server) createIssue(w http.ResponseWriter, r *http.Request, a app.Actor) error {
+	var in struct {
+		Title       string             `json:"title"`
+		Description string             `json:"description"`
+		Criteria    []domain.Criterion `json:"criteria"`
+		Status      string             `json:"status"`
+		Priority    *string            `json:"priority"`
+		AssigneeID  *string            `json:"assignee_id"`
+	}
+	if err := readJSON(w, r, &in); err != nil {
+		return err
+	}
+	n := app.NewIssue{Title: in.Title, Description: in.Description, Criteria: in.Criteria, Status: domain.Status(in.Status)}
+	if in.Priority != nil {
+		n.Priority = domain.Priority(*in.Priority)
+	}
+	if in.AssigneeID != nil {
+		n.AssigneeID = *in.AssigneeID
+	}
+	v, err := s.Service.CreateIssue(r.Context(), a, r.PathValue("project"), n)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusCreated, issue(v))
+	return nil
+}
+
+func (s *Server) getIssue(w http.ResponseWriter, r *http.Request, a app.Actor) error {
+	v, err := s.Service.GetIssue(r.Context(), a, r.PathValue("issue"))
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, issue(v))
+	return nil
+}
+
+// updateIssue reads a patch field by field, because "assignee_id": null
+// (hand it to nobody) and no assignee_id at all (leave it) differ.
+func (s *Server) updateIssue(w http.ResponseWriter, r *http.Request, a app.Actor) error {
+	var raw map[string]json.RawMessage
+	if err := readJSON(w, r, &raw); err != nil {
+		return err
+	}
+	var version int
+	var p domain.Patch
+	seen := false
+	for field, value := range raw {
+		var err error
+		switch field {
+		case "version":
+			err = json.Unmarshal(value, &version)
+			seen = err == nil
+		case "title":
+			p.Title = new(string)
+			err = strict(value, p.Title)
+		case "description":
+			p.Description = new(string)
+			err = strict(value, p.Description)
+		case "criteria":
+			p.Criteria = new([]domain.Criterion)
+			err = strict(value, p.Criteria)
+		case "status":
+			p.Status = new(domain.Status)
+			err = strict(value, (*string)(p.Status))
+		case "priority":
+			p.Priority = new(domain.Priority)
+			err = nullable(value, (*string)(p.Priority))
+		case "assignee_id":
+			p.AssigneeID = new(string)
+			err = nullable(value, p.AssigneeID)
+		default:
+			return domain.Invalidf(field, "This endpoint has no field called that. It takes version, title, description, criteria, status, priority and assignee_id.")
+		}
+		if err != nil {
+			return domain.Invalidf(field, "The value for %s is not the kind this endpoint expects.", field)
+		}
+	}
+	if !seen {
+		return domain.Invalidf("version", "Send the version of the issue you are changing, so an edit made since is not overwritten.")
+	}
+	v, err := s.Service.UpdateIssue(r.Context(), a, r.PathValue("issue"), version, p)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, issue(v))
+	return nil
+}
+
+// strict decodes a value that must be present and not null.
+func strict(raw json.RawMessage, into any) error {
+	if string(raw) == "null" {
+		return domain.Invalidf("", "null")
+	}
+	return json.Unmarshal(raw, into)
+}
+
+// nullable decodes a string, taking null to mean the empty string.
+func nullable(raw json.RawMessage, into *string) error {
+	if string(raw) == "null" {
+		*into = ""
+		return nil
+	}
+	return json.Unmarshal(raw, into)
+}
+
+func (s *Server) addBlocker(w http.ResponseWriter, r *http.Request, a app.Actor) error {
+	v, err := s.Service.AddBlocker(r.Context(), a, r.PathValue("issue"), r.PathValue("blocker"))
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, issue(v))
+	return nil
+}
+
+func (s *Server) removeBlocker(w http.ResponseWriter, r *http.Request, a app.Actor) error {
+	v, err := s.Service.RemoveBlocker(r.Context(), a, r.PathValue("issue"), r.PathValue("blocker"))
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, issue(v))
+	return nil
+}
+
+func (s *Server) addComment(w http.ResponseWriter, r *http.Request, a app.Actor) error {
+	var in struct {
+		Text string `json:"text"`
+	}
+	if err := readJSON(w, r, &in); err != nil {
+		return err
+	}
+	v, err := s.Service.AddComment(r.Context(), a, r.PathValue("issue"), in.Text)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusCreated, issue(v))
+	return nil
+}
+
+func (s *Server) importJira(w http.ResponseWriter, r *http.Request, a app.Actor) error {
+	file, err := s.ParseJiraCSV(http.MaxBytesReader(w, r.Body, maxImportBody))
+	if err != nil {
+		return err
+	}
+	res, err := s.Service.Import(r.Context(), a, r.PathValue("project"), file)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, res)
+	return nil
+}

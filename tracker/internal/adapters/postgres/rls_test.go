@@ -1,0 +1,392 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/NandoSerrano85/Zentik/tracker/internal/testdb"
+)
+
+func open(t *testing.T) *Store {
+	t.Helper()
+	url := testdb.URL(t)
+	if _, err := Migrate(context.Background(), url); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	s, err := Open(context.Background(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
+func uuid(t *testing.T, s *Store) string {
+	t.Helper()
+	var id string
+	if err := s.pool.QueryRow(context.Background(), `SELECT gen_random_uuid()::text`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// tenant is one workspace with a row in every table.
+type tenant struct {
+	ws, person, agent, project, issue, other string
+}
+
+// fill creates a workspace and puts at least one row in every table, the
+// way the server would: as zentik_app, scoped to that workspace.
+func fill(t *testing.T, s *Store) tenant {
+	t.Helper()
+	ctx := context.Background()
+	tn := tenant{ws: uuid(t, s)}
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := scope(ctx, tx, tn.ws, ""); err != nil {
+			return err
+		}
+		steps := []struct {
+			sql  string
+			args []any
+			into *string
+		}{
+			{`INSERT INTO workspaces (id, slug, name) VALUES ($1::uuid, 'rls-' || left(replace($1::text, '-', ''), 20), 'RLS test') RETURNING id::text`, []any{tn.ws}, &tn.ws},
+			{`INSERT INTO members (workspace_id, kind, name, subject) VALUES ($1::uuid, 'person', 'Person', 'rls:' || $1::text) RETURNING id::text`, []any{tn.ws}, &tn.person},
+			{`INSERT INTO members (workspace_id, kind, name) VALUES ($1, 'agent', 'builder') RETURNING id::text`, []any{tn.ws}, &tn.agent},
+			{`INSERT INTO projects (workspace_id, key, name) VALUES ($1, 'CHK', 'Checkout') RETURNING id::text`, []any{tn.ws}, &tn.project},
+		}
+		for _, st := range steps {
+			if err := tx.QueryRow(ctx, st.sql, st.args...).Scan(st.into); err != nil {
+				return fmt.Errorf("%s: %w", st.sql, err)
+			}
+		}
+		for n, into := range []*string{&tn.issue, &tn.other} {
+			if err := tx.QueryRow(ctx, `INSERT INTO issues (workspace_id, project_id, number, title, status) VALUES ($1, $2, $3, 'An issue', 'ready') RETURNING id::text`,
+				tn.ws, tn.project, n+1).Scan(into); err != nil {
+				return err
+			}
+		}
+		for _, q := range []string{
+			`INSERT INTO blockers (workspace_id, issue_id, blocked_by_id) VALUES ($1, $2, $3)`,
+			`INSERT INTO claims (workspace_id, issue_id, agent_id, expires_at) VALUES ($1, $2, $5, now() + interval '30 minutes')`,
+			`INSERT INTO comments (workspace_id, issue_id, author_id, body) VALUES ($1, $2, $4, 'A comment')`,
+			`INSERT INTO events (workspace_id, issue_id, actor_id, kind) VALUES ($1, $2, $4, 'created')`,
+			`INSERT INTO pull_requests (workspace_id, issue_id, repository, number, state) VALUES ($1, $2, 'acme/checkout', 88, 'open')`,
+		} {
+			q2, used := bind(q, tn.ws, tn.issue, tn.other, tn.person, tn.agent)
+			if _, err := tx.Exec(ctx, q2, used...); err != nil {
+				return fmt.Errorf("%s: %w", q, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tn
+}
+
+// bind keeps only the arguments a statement names and renumbers its
+// placeholders to match, because pgx refuses arguments that go unused.
+func bind(sql string, args ...any) (string, []any) {
+	used := []any{}
+	for k := range args {
+		ph := fmt.Sprintf("$%d", k+1)
+		if strings.Contains(sql, ph) {
+			used = append(used, args[k])
+			sql = strings.ReplaceAll(sql, ph, fmt.Sprintf("@%d", len(used)))
+		}
+	}
+	return strings.ReplaceAll(sql, "@", "$"), used
+}
+
+func tables(t *testing.T, s *Store) []string {
+	t.Helper()
+	rows, err := s.pool.Query(context.Background(), `
+		SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname <> 'schema_migrations' ORDER BY 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return names
+}
+
+func code(err error) string {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		return pg.Code
+	}
+	return ""
+}
+
+const (
+	insufficientPrivilege = "42501" // also what a row-level security violation reports
+	foreignKeyViolation   = "23503"
+	checkViolation        = "23514"
+	uniqueViolation       = "23505"
+	notNullViolation      = "23502"
+	restrictViolation     = "23001"
+)
+
+func TestEveryTableForcesRowLevelSecurity(t *testing.T) {
+	s := open(t)
+	names := tables(t, s)
+	if len(names) < 9 {
+		t.Fatalf("found only %d tables: %v", len(names), names)
+	}
+	for _, name := range names {
+		var enabled, forced bool
+		var policies int
+		err := s.pool.QueryRow(context.Background(), `
+			SELECT c.relrowsecurity, c.relforcerowsecurity, (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid)
+			FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = $1`, name).Scan(&enabled, &forced, &policies)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !enabled || !forced || policies == 0 {
+			t.Errorf("%s: row-level security enabled %v, forced %v, %d policies", name, enabled, forced, policies)
+		}
+	}
+}
+
+// Gate, phase 1: tests that try to read or change another workspace's data
+// fail to, on every table. This is the database's own check, with no filter
+// in the statements, as if the server had forgotten every WHERE clause.
+func TestAnotherWorkspacesRowsCannotBeReadOrChanged(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	mine, theirs := fill(t, s), fill(t, s)
+
+	// For each table: the column that names the workspace, a harmless
+	// update, and an insert that tries to plant a row in the other
+	// workspace. A table missing from this map fails the test.
+	type probe struct{ wsCol, update, insert string }
+	probes := map[string]probe{
+		"workspaces":    {"id", `name = name`, `INSERT INTO workspaces (id, slug, name) VALUES (gen_random_uuid(), 'planted-' || left(md5(random()::text), 12), 'Planted')`},
+		"members":       {"workspace_id", `name = name`, `INSERT INTO members (workspace_id, kind, name) VALUES ($1, 'person', 'Planted')`},
+		"projects":      {"workspace_id", `name = name`, `INSERT INTO projects (workspace_id, key, name) VALUES ($1, 'PLANT', 'Planted')`},
+		"issues":        {"workspace_id", `title = title`, `INSERT INTO issues (workspace_id, project_id, number, title, status) VALUES ($1, $2, 99, 'Planted', 'ready')`},
+		"blockers":      {"workspace_id", `created_at = created_at`, `INSERT INTO blockers (workspace_id, issue_id, blocked_by_id) VALUES ($1, $4, $3)`},
+		"claims":        {"workspace_id", `paused = paused`, `INSERT INTO claims (workspace_id, issue_id, agent_id, expires_at) VALUES ($1, $4, $5, now())`},
+		"comments":      {"workspace_id", `body = body`, `INSERT INTO comments (workspace_id, issue_id, author_id, body) VALUES ($1, $3, $6, 'Planted')`},
+		"events":        {"workspace_id", `kind = kind`, `INSERT INTO events (workspace_id, issue_id, actor_id, kind) VALUES ($1, $3, $6, 'created')`},
+		"pull_requests": {"workspace_id", `state = state`, `INSERT INTO pull_requests (workspace_id, issue_id, repository, number, state) VALUES ($1, $3, 'acme/checkout', 99, 'open')`},
+	}
+	args := []any{theirs.ws, theirs.project, theirs.issue, theirs.other, theirs.agent, theirs.person}
+
+	// run executes one statement as the server would for "mine", in its own
+	// transaction, and reports rows affected and the error.
+	run := func(sql string, a ...any) (int64, error) {
+		var n int64
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := scope(ctx, tx, mine.ws, "rls:"+mine.ws); err != nil {
+				return err
+			}
+			tag, err := tx.Exec(ctx, sql, a...)
+			n = tag.RowsAffected()
+			return err
+		})
+		return n, err
+	}
+	count := func(sql string, a ...any) int {
+		t.Helper()
+		var n int
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := scope(ctx, tx, mine.ws, "rls:"+mine.ws); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, sql, a...).Scan(&n)
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+		return n
+	}
+
+	for _, table := range tables(t, s) {
+		p, ok := probes[table]
+		if !ok {
+			t.Errorf("%s: no cross-workspace probe. Add one to this test before adding a table.", table)
+			continue
+		}
+		t.Run(table, func(t *testing.T) {
+			if n := count(fmt.Sprintf(`SELECT count(*) FROM %s`, table)); n == 0 {
+				t.Errorf("read: my own rows are missing, so this test proves nothing")
+			}
+			if n := count(fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s = $1`, table, p.wsCol), theirs.ws); n != 0 {
+				t.Errorf("read: saw %d rows of another workspace", n)
+			}
+			if n := count(fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s <> $1`, table, p.wsCol), mine.ws); n != 0 {
+				t.Errorf("read: saw %d rows outside my workspace", n)
+			}
+			if n, err := run(fmt.Sprintf(`UPDATE %s SET %s WHERE %s = $1`, table, p.update, p.wsCol), theirs.ws); n != 0 || (err != nil && code(err) != insufficientPrivilege && code(err) != restrictViolation) {
+				t.Errorf("update: changed %d rows of another workspace, error %v", n, err)
+			}
+			if n, err := run(fmt.Sprintf(`DELETE FROM %s WHERE %s = $1`, table, p.wsCol), theirs.ws); n != 0 || (err != nil && code(err) != insufficientPrivilege) {
+				t.Errorf("delete: removed %d rows of another workspace, error %v", n, err)
+			}
+			sql, used := bind(p.insert, args...)
+			if _, err := run(sql, used...); code(err) != insufficientPrivilege {
+				t.Errorf("insert: planting a row in another workspace gave %v, want a row-level security refusal", err)
+			}
+		})
+	}
+
+	t.Run("with no workspace named, nothing is visible", func(t *testing.T) {
+		for _, table := range tables(t, s) {
+			var n int
+			err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+				return tx.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s`, table)).Scan(&n)
+			})
+			if err != nil || n != 0 {
+				t.Errorf("%s: saw %d rows with no workspace named (error %v)", table, n, err)
+			}
+		}
+	})
+
+	t.Run("a subject sees its own memberships and nothing else", func(t *testing.T) {
+		ms, err := s.Memberships(ctx, "rls:"+mine.ws)
+		if err != nil || len(ms) != 1 || ms[0].Workspace.ID != mine.ws {
+			t.Errorf("got %+v, %v", ms, err)
+		}
+		var n int
+		err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := scope(ctx, tx, "", "rls:"+mine.ws); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM members) + (SELECT count(*) FROM workspaces) + (SELECT count(*) FROM issues)`).Scan(&n)
+		})
+		if err != nil || n != 2 {
+			t.Errorf("a signed-in subject with no workspace named saw %d rows, want its 1 member row and 1 workspace (error %v)", n, err)
+		}
+	})
+
+	t.Run("a row cannot point into another workspace", func(t *testing.T) {
+		// Foreign keys are checked without row-level security, so each one
+		// carries the workspace with it.
+		for name, st := range map[string]struct {
+			sql  string
+			args []any
+		}{
+			"issue in their project":      {`INSERT INTO issues (workspace_id, project_id, number, title, status) VALUES ($1, $2, 50, 'Stray', 'ready')`, []any{mine.ws, theirs.project}},
+			"issue held by their member":  {`UPDATE issues SET assignee_id = $2 WHERE id = $1`, []any{mine.issue, theirs.person}},
+			"blocked by their issue":      {`INSERT INTO blockers (workspace_id, issue_id, blocked_by_id) VALUES ($1, $2, $3)`, []any{mine.ws, mine.other, theirs.issue}},
+			"comment on their issue":      {`INSERT INTO comments (workspace_id, issue_id, author_id, body) VALUES ($1, $2, $3, 'Stray')`, []any{mine.ws, theirs.issue, mine.person}},
+			"event by their member":       {`INSERT INTO events (workspace_id, issue_id, actor_id, kind) VALUES ($1, $2, $3, 'created')`, []any{mine.ws, mine.issue, theirs.person}},
+			"claim by their member":       {`INSERT INTO claims (workspace_id, issue_id, agent_id, expires_at) VALUES ($1, $2, $3, now())`, []any{mine.ws, mine.other, theirs.person}},
+			"pull request on their issue": {`INSERT INTO pull_requests (workspace_id, issue_id, repository, number, state) VALUES ($1, $2, 'acme/other', 1, 'open')`, []any{mine.ws, theirs.issue}},
+		} {
+			if _, err := run(st.sql, st.args...); code(err) != foreignKeyViolation {
+				t.Errorf("%s: got %v, want a foreign key refusal", name, err)
+			}
+		}
+	})
+}
+
+func TestTheServersRoleIsNotPrivileged(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	var user string
+	var super, bypass bool
+	if err := s.pool.QueryRow(ctx, `SELECT current_user, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user`).Scan(&user, &super, &bypass); err != nil {
+		t.Fatal(err)
+	}
+	if user != AppRole || super || bypass {
+		t.Fatalf("serving as %s (superuser %v, bypasses row-level security %v)", user, super, bypass)
+	}
+	tn := fill(t, s)
+	// Nothing the product does deletes these, so the role cannot.
+	for _, table := range []string{"issues", "comments", "events", "projects", "members", "workspaces", "pull_requests"} {
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := scope(ctx, tx, tn.ws, ""); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `DELETE FROM `+table)
+			return err
+		})
+		if code(err) != insufficientPrivilege {
+			t.Errorf("DELETE FROM %s as the server's role: %v, want permission denied", table, err)
+		}
+	}
+}
+
+// Events can be added, never edited: for the server's role, and for the
+// owner of the table too.
+func TestEventsCanBeAddedNeverEdited(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	tn := fill(t, s)
+	for _, sql := range []string{`UPDATE events SET kind = 'changed'`, `DELETE FROM events`, `TRUNCATE events`} {
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := scope(ctx, tx, tn.ws, ""); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, sql)
+			return err
+		})
+		if code(err) != insufficientPrivilege {
+			t.Errorf("%s as the server's role: %v, want permission denied", sql, err)
+		}
+	}
+
+	owner, err := pgx.Connect(ctx, testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close(ctx)
+	for _, sql := range []string{`UPDATE events SET kind = 'changed' WHERE workspace_id = $1`, `DELETE FROM events WHERE workspace_id = $1`} {
+		if _, err := owner.Exec(ctx, sql, tn.ws); code(err) != restrictViolation {
+			t.Errorf("%s as the owner: %v, want the append-only refusal", sql, err)
+		}
+	}
+	if _, err := owner.Exec(ctx, `TRUNCATE events`); code(err) != restrictViolation {
+		t.Errorf("TRUNCATE events as the owner: %v, want the append-only refusal", err)
+	}
+	var n int
+	if err := owner.QueryRow(ctx, `SELECT count(*) FROM events WHERE workspace_id = $1 AND kind = 'created'`, tn.ws).Scan(&n); err != nil || n != 1 {
+		t.Errorf("the event did not survive untouched: %d rows, %v", n, err)
+	}
+}
+
+// The rules the design doc says the database enforces, one per table.
+func TestTheDatabaseEnforcesItsRules(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	tn := fill(t, s)
+	cases := []struct {
+		rule, sql string
+		args      []any
+		want      string
+	}{
+		{"a project key is unique in a workspace", `INSERT INTO projects (workspace_id, key, name) VALUES ($1, 'CHK', 'Again')`, []any{tn.ws}, uniqueViolation},
+		{"a status is one of the five", `UPDATE issues SET status = 'blocked' WHERE id = $1`, []any{tn.issue}, checkViolation},
+		{"no issue blocks itself", `INSERT INTO blockers (workspace_id, issue_id, blocked_by_id) VALUES ($1, $2, $2)`, []any{tn.ws, tn.issue}, checkViolation},
+		{"one claim per issue", `INSERT INTO claims (workspace_id, issue_id, agent_id, expires_at) VALUES ($1, $2, $3, now())`, []any{tn.ws, tn.issue, tn.person}, uniqueViolation},
+		{"one issue per agent", `INSERT INTO claims (workspace_id, issue_id, agent_id, expires_at) VALUES ($1, $2, $3, now())`, []any{tn.ws, tn.other, tn.agent}, uniqueViolation},
+		{"a comment needs an author", `INSERT INTO comments (workspace_id, issue_id, body) VALUES ($1, $2, 'Anonymous')`, []any{tn.ws, tn.issue}, notNullViolation},
+		{"one row per pull request", `INSERT INTO pull_requests (workspace_id, issue_id, repository, number, state) VALUES ($1, $2, 'acme/checkout', 88, 'open')`, []any{tn.ws, tn.other}, uniqueViolation},
+		{"an issue number is unique in a project", `INSERT INTO issues (workspace_id, project_id, number, title, status) VALUES ($1, $2, 1, 'Again', 'ready')`, []any{tn.ws, tn.project}, uniqueViolation},
+	}
+	for _, c := range cases {
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := scope(ctx, tx, tn.ws, ""); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, c.sql, c.args...)
+			return err
+		})
+		if code(err) != c.want {
+			t.Errorf("%s: got %v, want SQLSTATE %s", c.rule, err, c.want)
+		}
+	}
+}
