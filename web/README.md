@@ -53,6 +53,12 @@ that is; the tracker checks the same token again before it writes. Someone
 who is not an approver sees the change and no buttons, and is refused if
 they call the route anyway.
 
+If the tracker cannot be reached while an approved change is being written,
+the change stays in the list. The screen says the approval did not finish and
+offers only to approve it again, which writes it once. While an operator has
+the MCP server paused (`ticket-mcp mode paused`), nothing is listed or
+decided, and the list says so in place of "Nothing needs you".
+
 ## Run
 
 Easiest from the repository root, which starts the tracker as well:

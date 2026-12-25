@@ -514,3 +514,51 @@ func TestThroughTheMCPServerEditingAProposedFieldVoidsTheProposalAndACommentDoes
 		t.Error("a rejected proposal was written")
 	}
 }
+
+// The operator's pause is the kill switch for the whole path: with the MCP
+// server paused, a person's approval writes nothing to the tracker, and it is
+// still there to decide when the server is resumed.
+func TestThroughTheMCPServerAPausedServerWritesNoApproval(t *testing.T) {
+	r := newMCPRig(t, "planner")
+	r.tm.newIssue("Rounding in refunds", map[string]any{"status": "ready", "priority": "high"})
+	agent := r.start("planner")
+	id := agent.ok("propose_change", map[string]any{"kind": "update", "issue": "CHK-1", "priority": "urgent",
+		"reason": "It blocks the release."})["change_id"].(string)
+	before := snapshot(r.tm)
+	mode := func(to string) {
+		t.Helper()
+		operator := exec.Command(r.bin, "mode", to)
+		operator.Env = r.env
+		if out, err := operator.CombinedOutput(); err != nil {
+			t.Fatalf("mode %s: %v: %s", to, err, out)
+		}
+	}
+
+	mode("paused")
+	for _, try := range []struct {
+		method, path string
+		body         any
+	}{{"POST", "/" + id + "/approve", nil}, {"POST", "/" + id + "/reject", map[string]any{"note": "No."}}, {"GET", "", nil}} {
+		if status, out := r.decide(r.tm.token, try.method, try.path, try.body); status != http.StatusServiceUnavailable {
+			t.Errorf("paused, %s %s answered %d %v", try.method, try.path, status, out)
+		}
+	}
+	if isError, said := agent.call("claim_issue", map[string]any{"issue": "CHK-1"}); !isError {
+		t.Errorf("paused, an agent claimed an issue: %s", said)
+	}
+	mode("read-only")
+	if status, out := r.decide(r.tm.token, "POST", "/"+id+"/approve", nil); status != http.StatusServiceUnavailable {
+		t.Errorf("read-only, approving answered %d %v", status, out)
+	}
+	if after := snapshot(r.tm); after != before {
+		t.Fatalf("a paused server changed the tracker:\n%s\n%s", before, after)
+	}
+
+	mode("normal")
+	if status, out := r.decide(r.tm.token, "POST", "/"+id+"/approve", nil); status != http.StatusOK || out["status"] != "applied" {
+		t.Fatalf("resumed, approving it: %d %v", status, out)
+	}
+	if got := r.tm.issue("CHK-1"); got["priority"] != "urgent" {
+		t.Fatalf("after approval the issue reads %v", got)
+	}
+}

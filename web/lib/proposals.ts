@@ -150,3 +150,11 @@ export function nextLabel(w: Waiting, agents: (id: string) => string): string {
 export function proposalsOn(proposals: Proposal[], key: string): Proposal[] {
   return proposals.filter((p) => p.issue === key);
 }
+
+// What to say about a decision that was taken and never settled. The server
+// refuses the other decision, so the screen does not offer it.
+export function unfinishedHint(p: Proposal): string {
+  if (p.unfinished === "approval") return "This was approved, and the write did not finish. Approve it again to finish it. It cannot be rejected now, because it may have been written.";
+  if (p.unfinished === "rejection") return "A rejection of this did not finish, so nothing changed. Reject it again with a note.";
+  return "";
+}

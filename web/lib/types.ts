@@ -126,6 +126,9 @@ export interface Proposal {
   reason: string;
   proposed_at: number; // seconds since 1970
   expires_at: number;
+  // A decision that was taken and never settled, because the tracker could
+  // not be reached. Only the same decision can be made again.
+  unfinished?: "approval" | "rejection";
 }
 
 export interface Inbox {

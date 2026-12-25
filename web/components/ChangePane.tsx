@@ -4,7 +4,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { ApiError, call, messageOf } from "@/lib/client";
 import type { Tellers } from "@/lib/history";
-import { expiryPhrase, proposalAction, proposalHead, proposalLines, verdictWords } from "@/lib/proposals";
+import { expiryPhrase, proposalAction, proposalHead, proposalLines, unfinishedHint, verdictWords } from "@/lib/proposals";
 import type { Issue, Proposal, Verdict } from "@/lib/types";
 
 import { ChangeLine, StopIcon } from "./bits";
@@ -102,6 +102,7 @@ export function ChangePane(p: Props) {
     void send("reject", { note });
   };
 
+  const half = unfinishedHint(proposal);
   const told = p.decided ? verdictWords(proposal, p.decided, p.tellers) : null;
   const applied = p.decided?.status === "applied";
   let lines = proposalLines(proposal, p.tellers);
@@ -132,14 +133,18 @@ export function ChangePane(p: Props) {
       {!p.decided && mode !== "rejecting" && p.mayDecide && (
         <>
           <div className="actions">
-            <button type="button" className="go" disabled={mode === "sending"} onClick={() => void send("approve")}>
-              {proposalAction(proposal, p.tellers)}
-            </button>
-            <button type="button" className="lnk" disabled={mode === "sending"} onClick={() => (setMode("rejecting"), setFault(""))}>
-              Reject with a note
-            </button>
+            {proposal.unfinished !== "rejection" && (
+              <button type="button" className="go" disabled={mode === "sending"} onClick={() => void send("approve")}>
+                {proposalAction(proposal, p.tellers)}
+              </button>
+            )}
+            {proposal.unfinished !== "approval" && (
+              <button type="button" className="lnk" disabled={mode === "sending"} onClick={() => (setMode("rejecting"), setFault(""))}>
+                Reject with a note
+              </button>
+            )}
           </div>
-          <p className="hint">{mode === "sending" ? "Sending your decision." : `If you reject, nothing changes and ${agent} gets your note.`}</p>
+          <p className="hint">{mode === "sending" ? "Sending your decision." : half || `If you reject, nothing changes and ${agent} gets your note.`}</p>
         </>
       )}
       {!p.decided && !p.mayDecide && <p className="hint">An approver on this team decides this. You can read it, and nothing here changes it.</p>}

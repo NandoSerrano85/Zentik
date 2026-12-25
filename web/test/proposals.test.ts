@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { tell } from "../lib/history.ts";
-import { expiryPhrase, nextLabel, proposalAction, proposalHead, proposalLines, proposalsOn, queueHead, quickLine, timeLeft, verdictWords, waitingItems } from "../lib/proposals.ts";
+import { expiryPhrase, nextLabel, proposalAction, proposalHead, proposalLines, proposalsOn, queueHead, quickLine, timeLeft, unfinishedHint, verdictWords, waitingItems } from "../lib/proposals.ts";
 import type { IssueRow, Member, Proposal } from "../lib/types.ts";
 
 const members = new Map<string, Member>([
@@ -105,4 +105,10 @@ test("history names the approver of a change an agent proposed", () => {
   assert.equal(told.who, "planner raised the priority, approved by Bo K.");
   assert.equal(tell({ type: "event", id: "e2", actor_id: "m-planner", kind: "asked", changes: [{ field: "question", old: null, new: "Which currency?" }], at: "" }, t).text, "Which currency?");
   assert.equal(tell({ type: "event", id: "e3", actor_id: "m-ana", kind: "taken_back", changes: [{ field: "holder", old: "m-planner", new: null }], at: "" }, t).who, "You took it back");
+});
+
+test("a decision that did not finish says which one, and that only it can be made again", () => {
+  assert.equal(unfinishedHint(raise), "");
+  assert.match(unfinishedHint(proposal({ unfinished: "approval" })), /Approve it again.*cannot be rejected/);
+  assert.match(unfinishedHint(proposal({ unfinished: "rejection" })), /nothing changed.*Reject it again/);
 });
