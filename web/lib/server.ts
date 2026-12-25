@@ -2,7 +2,9 @@
 // browser never talks to the tracker and never sees a token.
 
 import { createHmac } from "node:crypto";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
+
+import { fromThisMachine } from "./local.ts";
 
 export const SESSION_COOKIE = "zentik_session";
 const SESSION_SECONDS = 12 * 60 * 60;
@@ -15,6 +17,14 @@ export function trackerURL(): string {
 // and the tracker must be started in the same mode with the same secret.
 export function devSignIn(): boolean {
   return process.env.ZENTIK_DEV_SIGNIN === "1" && (process.env.ZENTIK_DEV_AUTH_SECRET ?? "").length >= 32;
+}
+
+// On, and asked for from this machine. A request that came through a proxy
+// or under a public name gets no development sign-in, whatever the settings.
+export async function devSignInHere(): Promise<boolean> {
+  if (!devSignIn()) return false;
+  const h = await headers();
+  return fromThisMachine((name) => h.get(name));
 }
 
 const b64 = (s: string | Buffer) => Buffer.from(s).toString("base64url");

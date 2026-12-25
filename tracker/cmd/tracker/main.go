@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -116,6 +117,34 @@ func verifier(ctx context.Context) (ports.IdentityVerifier, error) {
 	}
 }
 
+// checkLogin decides whether the server may run on this database login. A
+// login that is a superuser, can bypass row-level security or owns the
+// tables is refused, except with dev sign-in, where it is only reported.
+func checkLogin(auth string, login postgres.LoginRole) (warning string, err error) {
+	why := login.Privileged()
+	if why == "" {
+		return "", nil
+	}
+	if auth != "dev" {
+		return "", fmt.Errorf(`%s. Serve with a login that has no rights of its own: see tracker/README.md, "The database login"`, why)
+	}
+	return why, nil
+}
+
+// loopback reports whether a listen address can be reached from this
+// machine only. An address with no host listens on every interface.
+func loopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func serve(ctx context.Context) error {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	v, err := verifier(ctx)
@@ -127,13 +156,32 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	defer store.Close()
-	if os.Getenv("ZENTIK_AUTH") == "dev" {
-		log.Warn("dev sign-in is on: anyone holding the shared secret can act as anyone. Never use it outside development.")
+
+	// Every connection already runs as the unprivileged role. Outside
+	// development, the login behind it must be unprivileged too.
+	login, err := store.LoginRole(ctx)
+	if err != nil {
+		return err
+	}
+	warning, err := checkLogin(os.Getenv("ZENTIK_AUTH"), login)
+	if err != nil {
+		return err
+	}
+	if warning != "" {
+		log.Warn("the database login is privileged; this is accepted with dev sign-in only", "why", warning)
 	}
 
 	addr := os.Getenv("ZENTIK_LISTEN_ADDR")
 	if addr == "" {
 		addr = "127.0.0.1:8080"
+	}
+	if os.Getenv("ZENTIK_AUTH") == "dev" {
+		// Dev sign-in proves nothing about who is calling, so it is served
+		// to this machine only. There is no setting that lifts this.
+		if !loopback(addr) {
+			return fmt.Errorf(`ZENTIK_AUTH=dev serves this machine only, and ZENTIK_LISTEN_ADDR is %q. Listen on 127.0.0.1, or use ZENTIK_AUTH=oidc`, addr)
+		}
+		log.Warn("dev sign-in is on: anyone holding the shared secret can act as anyone. Never use it outside development.")
 	}
 	api := &httpapi.Server{Service: app.New(store, nil), Verifier: v, Log: log, ParseJiraCSV: jiracsv.Parse, Ready: store.Ping}
 	srv := &http.Server{

@@ -39,6 +39,14 @@ var priorityByName = map[string]domain.Priority{
 	"low": domain.Low, "lowest": domain.Low, "minor": domain.Low, "trivial": domain.Low,
 }
 
+// Limits on one file. A Jira export with every field has a few hundred
+// columns; these leave room and still bound the work one request can ask for.
+// The HTTP adapter bounds the bytes.
+const (
+	MaxRows    = 10000
+	MaxColumns = 2000
+)
+
 var sourceKeyRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*-[0-9]+$`)
 
 // Parse reads the whole export. It returns an error only when the file as a
@@ -60,6 +68,9 @@ func Parse(r io.Reader) (app.ImportFile, error) {
 	header, err := cr.Read()
 	if err != nil {
 		return app.ImportFile{}, domain.Invalidf("file", "The first row could not be read as CSV. Export the issues from Jira as CSV and send that file.")
+	}
+	if len(header) > MaxColumns {
+		return app.ImportFile{}, domain.Invalidf("file", "The file has %d columns, and an import takes at most %d. In Jira, export fewer fields.", len(header), MaxColumns)
 	}
 	// Jira repeats a column once per value for fields that hold several,
 	// such as links, so one name can map to many positions.
@@ -90,6 +101,15 @@ func Parse(r io.Reader) (app.ImportFile, error) {
 			continue
 		}
 		out.TotalRows++
+		// Refuse the whole file, not the rows past the limit: a partial
+		// import that looks complete is worse than none.
+		if out.TotalRows > MaxRows {
+			return app.ImportFile{}, domain.Invalidf("file", "The file has more than %d rows. Nothing was imported. Split the export in Jira and import each part.", MaxRows)
+		}
+		if len(rec) > MaxColumns {
+			out.Skipped = append(out.Skipped, app.ImportNote{Row: row, Message: fmt.Sprintf("It has %d values, and a row takes at most %d.", len(rec), MaxColumns)})
+			continue
+		}
 		get := func(name string) string {
 			for _, i := range cols[name] {
 				if i < len(rec) && strings.TrimSpace(rec[i]) != "" {

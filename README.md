@@ -380,7 +380,10 @@ be changed.
 
 - The code lives in this repository, under `tracker/` and `web/`.
 - A person may move an issue to any of the five statuses. The arrows in the
-  diagram above describe what agents and GitHub will do.
+  diagram above describe what agents and GitHub will do. Blockers do not
+  limit a move: an issue counts as blocked while something it waits on is
+  not Done, whatever its own status, and a person may still move it. A test
+  walks every pair of statuses and checks the history and the blockers.
 - Only a person can be assigned by hand. An agent holds an issue through a
   claim, which arrives in phase 2.
 - Issues have no labels and nothing can be deleted, because neither the
@@ -390,12 +393,33 @@ be changed.
 - No single-key shortcuts. Every action is reached with Tab, Enter, Space,
   the arrow keys and Escape.
 
-**Known gap in the design system**
+**One change to the design system**
 
-The border of a text field (`rule-strong` on `paper`) has a contrast of
-2.65 to 1. WCAG 2.2 asks 3 to 1 for the edge of a control. The automated
-check does not test this. The app follows `DESIGN.md` as written; darkening
-that one colour is a design decision.
+A text field's border was `rule-strong`, which is 2.65 to 1 on paper. WCAG
+2.2 asks 3 to 1 for the edge of a control. Fields now use a new colour,
+`rule-control` (3.9 to 1 on paper, 3.3 to 1 on ground), in `DESIGN.md`,
+`.impeccable/design.json` and the web app. `rule-strong` is unchanged
+everywhere else. The prototype and the pictures above still show the old
+border. `web/test/contrast.test.ts` holds the ratios, because the browser
+check tests text only.
+
+**Known gaps**
+
+- **Text cannot be removed.** No issue or comment can be deleted, and the
+  history keeps the old value of every edit, in full. If someone types a
+  password or a person's private details into an issue, editing it out
+  leaves it readable in the history. The database refuses to change history
+  even for its owner, so removing it today means an operator lifting that
+  rule by hand. See "Decisions still open".
+- **The development sign-in proves nothing.** It is refused unless the
+  tracker listens on this machine only and the request to the web app came
+  from this machine. A proxy that hides itself completely would get past
+  the second check, so the rule stays: never run it where others can reach it.
+- **Nothing checks this repository against the MCP server's.** The tracker's
+  routes and field names are pinned by a test here
+  (`tracker/internal/adapters/httpapi/contract_test.go`), so a change is
+  deliberate. A check that runs both together belongs to phase 2, when the
+  MCP server's tracker adapter exists.
 
 **Check the prototype's logic**
 
@@ -412,6 +436,7 @@ Node 18 or newer, no install step. See [prototype/README.md](prototype/README.md
 | Can anyone on the team approve, or only named people? | Named people; everyone else sees the item without the buttons | It changes the approval screen and the permission model |
 | Can agents merge their own pull requests? | No, until phase 3 passes | Merging moves an issue to Done, so an agent that can merge can finish work nobody reviewed |
 | Sign-in provider | A hosted OpenID Connect provider that supports logins for programs | People and agents both need accounts |
+| How is text removed when it must be, such as a leaked secret or a person's private details? | One operator command that blanks the text of a named issue or comment in place, in history too, and records who ran it and when. No delete button | History keeps every old value and nothing can be deleted. Without this, a privacy request cannot be met without editing the database by hand |
 | How does an approver learn something is waiting when the app is closed? | One email per proposal, with a link to it | A proposal expires after 72 hours |
 | Cedar policies in the Go MCP server | Ship without, add back when the Go validator is stable | The Go library's schema validator is still experimental |
 | How long a claim lasts | 30 minutes | Too short interrupts long test runs; too long leaves crashed work stuck |

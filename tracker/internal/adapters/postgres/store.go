@@ -56,6 +56,43 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 	return &Store{pool: pool}, nil
 }
 
+// LoginRole describes the role the server signed in to the database with,
+// before it switched to AppRole. SET ROLE can be undone by RESET ROLE, so a
+// statement that got past the server's own queries would act as this role.
+// Every statement the server sends is parameterised; this is the layer
+// behind that.
+type LoginRole struct {
+	Name      string
+	Superuser bool
+	BypassRLS bool
+	OwnsData  bool // owns a table in the schema, so row-level security would not hold it without FORCE, and it can alter the tables
+	Inherits  bool // takes on AppRole's rights without SET ROLE; harmless, but not needed
+}
+
+// Privileged says in words why the login role can do more than AppRole, or
+// returns "" when it cannot.
+func (l LoginRole) Privileged() string {
+	switch {
+	case l.Superuser:
+		return fmt.Sprintf("the database login %q is a superuser", l.Name)
+	case l.BypassRLS:
+		return fmt.Sprintf("the database login %q can bypass row-level security", l.Name)
+	case l.OwnsData:
+		return fmt.Sprintf("the database login %q owns the tables", l.Name)
+	}
+	return ""
+}
+
+func (s *Store) LoginRole(ctx context.Context) (LoginRole, error) {
+	var l LoginRole
+	err := s.pool.QueryRow(ctx, `
+		SELECT r.rolname, r.rolsuper, r.rolbypassrls, r.rolinherit,
+		       EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		               WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relowner = r.oid)
+		FROM pg_roles r WHERE r.rolname = session_user`).Scan(&l.Name, &l.Superuser, &l.BypassRLS, &l.Inherits, &l.OwnsData)
+	return l, err
+}
+
 func (s *Store) Close() { s.pool.Close() }
 
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }

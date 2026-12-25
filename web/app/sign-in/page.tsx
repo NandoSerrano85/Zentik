@@ -1,4 +1,4 @@
-import { devSignIn } from "@/lib/server";
+import { devSignIn, devSignInHere } from "@/lib/server";
 
 import { SignInForm } from "./form";
 
@@ -16,8 +16,13 @@ export default async function SignIn({ searchParams }: { searchParams: Promise<{
           That login belongs to an agent. Agents reach Zentik through its MCP server; this screen is for people.
         </p>
       )}
-      {devSignIn() ? (
+      {(await devSignInHere()) ? (
         <SignInForm />
+      ) : devSignIn() ? (
+        <p className="sub">
+          This server uses the development sign-in, which asks for a name and no proof. It answers only the machine Zentik runs on:
+          open it there, at localhost.
+        </p>
       ) : (
         <p className="sub">
           Sign-in is not set up on this server. The sign-in provider has not been chosen yet; until it is, run Zentik on your own

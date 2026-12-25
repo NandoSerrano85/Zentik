@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/NandoSerrano85/Zentik/tracker/internal/ports"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/testdb"
 )
 
@@ -387,6 +390,266 @@ func TestTheDatabaseEnforcesItsRules(t *testing.T) {
 		})
 		if code(err) != c.want {
 			t.Errorf("%s: got %v, want SQLSTATE %s", c.rule, err, c.want)
+		}
+	}
+}
+
+// A pooled connection is handed from one request to the next. The workspace
+// and the subject are set for one transaction only, so nothing of one
+// request is left on the connection for the next, whether it committed or
+// failed.
+func TestTheWorkspaceDoesNotOutliveItsTransaction(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	mine, theirs := fill(t, s), fill(t, s)
+
+	conn, err := s.pool.Acquire(ctx) // one connection, used again and again
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+
+	left := func(when string) {
+		t.Helper()
+		var ws, subject string
+		var issues, members int
+		err := conn.QueryRow(ctx, `SELECT coalesce(current_setting('app.workspace_id', true), ''), coalesce(current_setting('app.subject', true), ''),
+			(SELECT count(*) FROM issues), (SELECT count(*) FROM members)`).Scan(&ws, &subject, &issues, &members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ws != "" || subject != "" || issues != 0 || members != 0 {
+			t.Errorf("%s: the connection still holds workspace %q, subject %q, and sees %d issues and %d members", when, ws, subject, issues, members)
+		}
+	}
+	in := func(tn tenant, end func(pgx.Tx) error) {
+		t.Helper()
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := scope(ctx, tx, tn.ws, "someone"); err != nil {
+			t.Fatal(err)
+		}
+		var other int
+		var own int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE workspace_id = $1), count(*) FILTER (WHERE workspace_id <> $1) FROM issues`, tn.ws).Scan(&own, &other); err != nil {
+			t.Fatal(err)
+		}
+		if own == 0 || other != 0 {
+			t.Errorf("inside the transaction: %d of its own issues, %d of others", own, other)
+		}
+		if err := end(tx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	left("before any transaction")
+	in(mine, func(tx pgx.Tx) error { return tx.Commit(ctx) })
+	left("after a commit")
+	in(theirs, func(tx pgx.Tx) error { return tx.Rollback(ctx) })
+	left("after a rollback")
+	in(mine, func(tx pgx.Tx) error {
+		// A statement that fails aborts the transaction; the setting goes with it.
+		if _, err := tx.Exec(ctx, `SELECT 1/0`); err == nil {
+			t.Error("dividing by zero succeeded")
+		}
+		return tx.Rollback(ctx)
+	})
+	left("after a failed statement")
+
+	// The store's own entry point, many at once on a small pool: each sees
+	// only the workspace it asked for.
+	var wg sync.WaitGroup
+	for i := 0; i < 40; i++ {
+		tn := mine
+		if i%2 == 1 {
+			tn = theirs
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := s.InWorkspace(ctx, tn.ws, "", func(ports.Tx) error { return nil })
+			if err != nil {
+				t.Error(err)
+			}
+			err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+				if err := scope(ctx, tx, tn.ws, ""); err != nil {
+					return err
+				}
+				var other int
+				if err := tx.QueryRow(ctx, `SELECT count(*) FROM issues WHERE workspace_id <> $1`, tn.ws).Scan(&other); err != nil {
+					return err
+				}
+				if other != 0 {
+					t.Errorf("a transaction for %s saw %d issues of another workspace", tn.ws, other)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// Nothing in the schema gives the server's role a way around its limits:
+// no function or view that runs with its owner's rights, nothing the role
+// owns, no role it can become, and no policy that lets every row through.
+func TestNothingRunsAroundTheServersRole(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	list := func(what, sql string) {
+		t.Helper()
+		rows, err := s.pool.Query(ctx, sql)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				t.Fatal(err)
+			}
+			t.Errorf("%s: %s", what, name)
+		}
+	}
+	list("a function that runs with its owner's rights", `
+		SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.prosecdef`)
+	list("a view, which would read tables with its owner's rights", `
+		SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('v', 'm')`)
+	list("a table or sequence the server's role owns", `
+		SELECT c.relname FROM pg_class c JOIN pg_roles r ON r.oid = c.relowner WHERE r.rolname = '`+AppRole+`'`)
+	list("a function the server's role owns", `
+		SELECT p.proname FROM pg_proc p JOIN pg_roles r ON r.oid = p.proowner WHERE r.rolname = '`+AppRole+`'`)
+	list("a role the server's role can become", `
+		SELECT g.rolname FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid JOIN pg_roles r ON r.oid = m.member WHERE r.rolname = '`+AppRole+`'`)
+	list("a policy that does not name the workspace or the subject", `
+		SELECT p.polname || ' on ' || p.polrelid::regclass FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public' AND coalesce(pg_get_expr(p.polqual, p.polrelid), '') !~ 'app_workspace_id\(\)|app_subject\(\)'`)
+	list("a policy that is not permissive for every role", `
+		SELECT p.polname FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public' AND (NOT p.polpermissive OR p.polroles <> '{0}')`)
+
+	var login, createRole, createDB, replication, makesTables bool
+	err := s.pool.QueryRow(ctx, `SELECT rolcanlogin, rolcreaterole, rolcreatedb, rolreplication, has_schema_privilege(rolname, 'public', 'CREATE') FROM pg_roles WHERE rolname = $1`, AppRole).
+		Scan(&login, &createRole, &createDB, &replication, &makesTables)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if login || createRole || createDB || replication || makesTables {
+		t.Errorf("the server's role: can log in %v, create roles %v, create databases %v, replicate %v, create tables %v", login, createRole, createDB, replication, makesTables)
+	}
+
+	// It cannot switch the protections off either.
+	for _, sql := range []string{
+		`ALTER TABLE issues DISABLE ROW LEVEL SECURITY`,
+		`ALTER TABLE issues NO FORCE ROW LEVEL SECURITY`,
+		`DROP POLICY tenant ON issues`,
+		`CREATE POLICY open ON issues USING (true)`,
+		`ALTER TABLE events DISABLE TRIGGER events_no_update`,
+		`CREATE OR REPLACE FUNCTION app_workspace_id() RETURNS uuid LANGUAGE sql AS 'SELECT NULL::uuid'`,
+	} {
+		if _, err := s.pool.Exec(ctx, sql); code(err) != insufficientPrivilege {
+			t.Errorf("%s as the server's role: %v, want permission denied", sql, err)
+		}
+	}
+	// A GRANT by a role with nothing to give is not an error in PostgreSQL;
+	// it gives nothing. Check what the role ends up able to do.
+	_, _ = s.pool.Exec(ctx, `GRANT DELETE, TRUNCATE ON issues, events TO `+AppRole)
+	var deletes bool
+	if err := s.pool.QueryRow(ctx, `SELECT has_table_privilege($1, 'issues', 'DELETE') OR has_table_privilege($1, 'issues', 'TRUNCATE')
+		OR has_table_privilege($1, 'events', 'DELETE') OR has_table_privilege($1, 'events', 'UPDATE') OR has_table_privilege($1, 'events', 'TRUNCATE')`, AppRole).Scan(&deletes); err != nil {
+		t.Fatal(err)
+	}
+	if deletes {
+		t.Error("the server's role could give itself the right to delete issues or rewrite history")
+	}
+}
+
+// The login the server connects with is checked as well as the role it
+// switches to: SET ROLE can be undone, so a privileged login is refused
+// outside development.
+func TestALoginWithNoRightsOfItsOwnIsEnough(t *testing.T) {
+	owner := open(t)
+	ctx := context.Background()
+	l, err := owner.LoginRole(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Privileged() == "" {
+		t.Skipf("the test database login %q is not privileged, so there is nothing to compare", l.Name)
+	}
+
+	// The kind of login the README asks for: it may become the server's
+	// role and has nothing else.
+	u, err := url.Parse(testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := pgx.Connect(ctx, u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(ctx)
+	name, password := "zentik_login_test", "a-password-for-this-test-only"
+	if _, err := admin.Exec(ctx, `DROP ROLE IF EXISTS `+name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `CREATE ROLE `+name+` LOGIN NOINHERIT PASSWORD '`+password+`' IN ROLE `+AppRole); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		c, err := pgx.Connect(context.Background(), u.String())
+		if err == nil {
+			_, _ = c.Exec(context.Background(), `DROP ROLE IF EXISTS `+name)
+			_ = c.Close(context.Background())
+		}
+	})
+
+	u.User = url.UserPassword(name, password)
+	s, err := Open(ctx, u.String())
+	if err != nil {
+		t.Fatalf("open as a plain login: %v", err)
+	}
+	defer s.Close()
+	plain, err := s.LoginRole(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Name != name || plain.Privileged() != "" || plain.Inherits {
+		t.Errorf("the plain login: %+v, privileged: %q", plain, plain.Privileged())
+	}
+
+	// The server works as usual through it.
+	tn := fill(t, s)
+	err = s.InWorkspace(ctx, tn.ws, "", func(tx ports.Tx) error {
+		ms, err := tx.Members()
+		if err == nil && len(ms) == 0 {
+			err = errors.New("no members seen")
+		}
+		return err
+	})
+	if err != nil {
+		t.Errorf("working through the plain login: %v", err)
+	}
+
+	// And undoing SET ROLE leaves it with nothing: not one table can be read.
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = conn.Exec(ctx, `SET ROLE `+AppRole)
+		conn.Release()
+	}()
+	if _, err := conn.Exec(ctx, `RESET ROLE`); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range tables(t, owner) {
+		if _, err := conn.Exec(ctx, `SELECT 1 FROM `+table+` LIMIT 1`); code(err) != insufficientPrivilege {
+			t.Errorf("reading %s as the bare login: %v, want permission denied", table, err)
 		}
 	}
 }

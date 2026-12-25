@@ -51,9 +51,17 @@ ZENTIK_TRACKER_URL=http://127.0.0.1:8080 npm run dev
 | `ZENTIK_DEV_SIGNIN=1` | Turns on the development sign-in: a name, no proof. Needs `ZENTIK_DEV_AUTH_SECRET`, the same value the tracker has |
 | `ZENTIK_INSECURE_COOKIE=1` | Lets the session cookie travel over plain HTTP, for a production build on localhost |
 
+The development sign-in answers only requests that reached this app from
+the machine it runs on: the address is `localhost` or `127.0.0.1` and no
+proxy header names another caller. Anyone else is told to open it locally.
+
 Without `ZENTIK_DEV_SIGNIN` the sign-in page says that sign-in is not set
 up. Sign-in through an OpenID Connect provider is not built, because the
 provider is not chosen.
+
+`next dev` can write an `AGENTS.md` here with rules for coding agents. Both
+generated blocks are switched off in `next.config.ts`, so the only
+instructions for agents in this repository are ones its owner wrote.
 
 ## Test
 

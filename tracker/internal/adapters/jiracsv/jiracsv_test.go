@@ -93,3 +93,43 @@ func TestParseRefusesFilesItCannotUse(t *testing.T) {
 		}
 	}
 }
+
+func TestParseBoundsTheWorkOneFileCanAskFor(t *testing.T) {
+	rows := func(n int) string {
+		var b strings.Builder
+		b.WriteString("Summary,Status\n")
+		for i := 0; i < n; i++ {
+			b.WriteString("An issue,Done\n")
+		}
+		return b.String()
+	}
+	if f, err := Parse(strings.NewReader(rows(MaxRows))); err != nil || len(f.Rows) != MaxRows {
+		t.Errorf("a file at the row limit: %d rows, %v", len(f.Rows), err)
+	}
+	if _, err := Parse(strings.NewReader(rows(MaxRows + 1))); err == nil || !strings.Contains(err.Error(), "Nothing was imported") {
+		t.Errorf("a file over the row limit: %v", err)
+	}
+
+	wide := "Summary" + strings.Repeat(",x", MaxColumns) + "\nAn issue\n"
+	if _, err := Parse(strings.NewReader(wide)); err == nil || !strings.Contains(err.Error(), "columns") {
+		t.Errorf("a header over the column limit: %v", err)
+	}
+	// A single row wider than the limit is skipped; the others are kept.
+	f, err := Parse(strings.NewReader("Summary,Status\nKept,Done\nWide" + strings.Repeat(",x", MaxColumns) + "\n"))
+	if err != nil || len(f.Rows) != 1 || len(f.Skipped) != 1 || f.Skipped[0].Row != 3 {
+		t.Errorf("one wide row: rows %d, skipped %v, %v", len(f.Rows), f.Skipped, err)
+	}
+}
+
+// Jira exports are opened in spreadsheets, where a cell starting with = runs
+// as a formula. Zentik never runs or re-exports them: such text is kept as
+// the text it is.
+func TestParseKeepsFormulaLookingTextAsText(t *testing.T) {
+	f, err := Parse(strings.NewReader("Summary,Description,Status\n\"=HYPERLINK(\"\"http://x\"\",\"\"y\"\")\",\"+1+1\",Done\n@SUM(A1),-2,Done\n"))
+	if err != nil || len(f.Rows) != 2 {
+		t.Fatalf("rows %d, %v", len(f.Rows), err)
+	}
+	if f.Rows[0].Title != `=HYPERLINK("http://x","y")` || f.Rows[0].Description != "+1+1" || f.Rows[1].Title != "@SUM(A1)" {
+		t.Errorf("formula-looking text was altered: %+v", f.Rows)
+	}
+}

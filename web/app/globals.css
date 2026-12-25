@@ -8,6 +8,9 @@
   --band: #f2f4ed;
   --rule: #d2d7ca;
   --rule-strong: #98a08f;
+  /* The edge of a field. 3:1 or more against paper and against ground, which
+     WCAG 2.2 asks of a control's boundary; rule-strong is 2.65:1 and 2.24:1. */
+  --rule-control: #79836f;
   --ink: #172015;
   --ink-2: #4a5546;
   --action-hover: #2e3c2a;
@@ -158,7 +161,7 @@ p {
   width: min(240px, 42vw);
   height: var(--ctl);
   box-sizing: border-box;
-  border: 1px solid var(--rule-strong);
+  border: 1px solid var(--rule-control);
   border-radius: 3px;
   background: var(--paper);
   color: var(--ink);
@@ -657,7 +660,7 @@ p {
   width: 100%;
   box-sizing: border-box;
   margin-top: 6px;
-  border: 1px solid var(--rule-strong);
+  border: 1px solid var(--rule-control);
   border-radius: 3px;
   background: var(--paper);
   color: var(--ink);

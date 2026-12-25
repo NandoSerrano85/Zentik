@@ -43,8 +43,30 @@ role, `zentik_app`, with no login and the least it needs. `serve` switches
 every connection to that role and refuses to start if it could bypass
 row-level security.
 
+### The database login
+
+`SET ROLE` can be undone with `RESET ROLE`, so the login `serve` connects
+with matters too. Every statement the server sends is parameterised; this is
+the layer behind that. Give `serve` a login that can become `zentik_app` and
+has nothing else, created once by an administrator:
+
+```sql
+CREATE ROLE zentik_login LOGIN NOINHERIT PASSWORD '...' IN ROLE zentik_app;
+```
+
+Then run `migrate` with the owner's address in `ZENTIK_MIGRATE_DATABASE_URL`
+and `serve` with this login's address in `ZENTIK_DATABASE_URL`.
+
+`serve` refuses to start on a login that is a superuser, can bypass
+row-level security, or owns the tables. With `ZENTIK_AUTH=dev` it starts
+and logs a warning instead, so that one local address is enough on a
+laptop.
+
+`ZENTIK_AUTH` has no default: without it, `serve` does not start.
+
 `ZENTIK_AUTH=dev` accepts tokens signed with `ZENTIK_DEV_AUTH_SECRET`
-instead of a provider's. It exists for development and for the browser
+instead of a provider's. In this mode `serve` listens on this machine only
+and refuses any other `ZENTIK_LISTEN_ADDR`; no setting lifts that. It exists for development and for the browser
 checks. Do not use it anywhere people depend on.
 
 ## How one workspace is kept from another
@@ -88,6 +110,23 @@ and the message is written to be shown to a person.
 
 There is no route that deletes an issue.
 
+### Import limits
+
+One import is one request and one transaction: either every usable row is
+added or nothing is.
+
+| Limit | Value | Over it |
+| --- | --- | --- |
+| File size | 20 MiB | The file is refused (413) |
+| Rows | 10,000 | The file is refused, with nothing imported |
+| Columns | 2,000 | The file is refused; a single wider row is skipped |
+| Title, description | 255 and 50,000 characters | The row is skipped, with the reason |
+
+A row that cannot be used is skipped and listed with its row number and the
+reason. Text that looks like a spreadsheet formula (`=SUM(...)`) is stored
+and shown as the text it is; the tracker never runs it and has no export. If
+a CSV export is ever added, it must escape such cells.
+
 ## Test
 
 The database tests need PostgreSQL. Without the address they are skipped;
@@ -106,7 +145,14 @@ The tests that matter most:
 - `internal/adapters/httpapi/tenancy_test.go` and
   `internal/adapters/postgres/rls_test.go`: another workspace's data cannot
   be read or changed, on every route and every table. Both fail if a new
-  route or table is added without a case.
+  route or table is added without a case. The first also sends every route
+  nine kinds of bad token and an agent's login.
+- `rls_test.go` also checks that the workspace set for one transaction is
+  gone from the connection afterwards, that nothing in the schema runs with
+  its owner's rights, and that the server's role cannot switch any of this
+  off.
+- `internal/adapters/httpapi/contract_test.go`: the routes and field names
+  other programs read.
 - `internal/adapters/httpapi/issues_test.go`: the life of an issue, refused
   input, and many people changing one issue at once.
 - `internal/adapters/httpapi/import_test.go`: a 1,000-row Jira export.

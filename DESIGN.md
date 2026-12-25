@@ -7,6 +7,7 @@ colors:
   band: "#f2f4ed"
   rule: "#d2d7ca"
   rule-strong: "#98a08f"
+  rule-control: "#79836f"
   ink: "#172015"
   ink-2: "#4a5546"
   action-hover: "#2e3c2a"
@@ -96,8 +97,11 @@ Two neutrals, one ink, and three colours that each mean one thing.
 - **Ground** (`ground`): the list sheet, the header and gutters.
 - **Paper** (`paper`): the open item, the selected row, fields.
 - **Band** (`band`): row hover and an agent's attached reason.
-- **Rule** (`rule`) and **Strong Rule** (`rule-strong`): section rules; block and field
+- **Rule** (`rule`) and **Strong Rule** (`rule-strong`): section rules; block
   borders and the divider between the sheets.
+- **Control Rule** (`rule-control`): the border of a field. 3.9:1 on paper, 3.3:1 on
+  ground. Strong Rule is 2.65:1 on paper, under the 3:1 that WCAG 2.2 asks of a
+  control's edge, so it is not used for one.
 - **Secondary Ink** (`ink-2`): labels, old values, times. 6.4:1 on ground, 7.5:1 on paper.
 
 ### Named Rules
@@ -168,7 +172,7 @@ round caps.
 - **Focus:** 3px `focus` outline, 2px offset; inset on rows.
 
 ### Inputs / Fields
-Paper fill, strong-rule border, 3px corners, 44px tall. An error is a red sentence
+Paper fill, control-rule border, 3px corners, 44px tall. An error is a red sentence
 beneath that says what to do ("Write a note first, so planner knows what to do instead.").
 
 ### Navigation

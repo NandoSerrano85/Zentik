@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"encoding/csv"
 	"fmt"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/jiracsv"
 	"net/http"
 	"strings"
 	"testing"
@@ -209,6 +210,15 @@ func TestAnImportThatCannotBeUsedChangesNothing(t *testing.T) {
 		if r.status != http.StatusUnprocessableEntity {
 			t.Errorf("%s: status %d: %s", name, r.status, r.body)
 		}
+	}
+	// Too many rows, or too many bytes: the whole file is refused.
+	rows := "Summary,Status\n" + strings.Repeat("An issue,To Do\n", jiracsv.MaxRows+1)
+	if r := tm.send("POST", tm.base+"/projects/CHK/imports/jira-csv", "text/csv", strings.NewReader(rows)); r.status != http.StatusUnprocessableEntity || !strings.Contains(string(r.body), "Nothing was imported") {
+		t.Errorf("a file over the row limit: status %d: %.200s", r.status, r.body)
+	}
+	big := "Summary,Description\nAn issue," + strings.Repeat("x", 21<<20) + "\n"
+	if r := tm.send("POST", tm.base+"/projects/CHK/imports/jira-csv", "text/csv", strings.NewReader(big)); r.status != http.StatusRequestEntityTooLarge {
+		t.Errorf("a file over 20 MiB: status %d: %.200s", r.status, r.body)
 	}
 	if r := tm.send("POST", tm.base+"/projects/NOPE/imports/jira-csv", "text/csv", strings.NewReader("Summary,Status\nA,Done\n")); r.status != http.StatusNotFound {
 		t.Errorf("import into a missing project: %d", r.status)

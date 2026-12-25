@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 
-import { devSignIn, endSession, signDevToken, startSession, tracker } from "@/lib/server";
+import { devSignIn, devSignInHere, endSession, signDevToken, startSession, tracker } from "@/lib/server";
 
 export interface FormState {
   error: string;
@@ -14,6 +14,9 @@ export interface FormState {
 // server was started with ZENTIK_DEV_SIGNIN=1.
 export async function signIn(_: FormState, form: FormData): Promise<FormState> {
   if (!devSignIn()) return { error: "Sign-in is not set up on this server.", field: "" };
+  if (!(await devSignInHere())) {
+    return { error: "The development sign-in answers only the machine Zentik runs on. Open it there, at localhost.", field: "" };
+  }
   const name = String(form.get("name") ?? "").replace(/\s+/g, " ").trim();
   if (!name) return { error: "Type your name to sign in.", field: "name" };
   if (name.length > 40) return { error: "Use 40 characters or fewer.", field: "name" };
