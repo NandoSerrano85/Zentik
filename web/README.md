@@ -3,18 +3,24 @@
 What people use: the list of work beside the open issue. Next.js, in the
 Review design from [DESIGN.md](../DESIGN.md).
 
-Built so far: the list with find, the issue page, write an issue, import from
-Jira, first run and sign in. The approval inbox comes with phase 2; until
-then the top of the list says "Nothing needs you", which is true.
+Built so far: the list with find, the issue page, the approval inbox, write
+an issue, import from Jira, first run and sign in.
+
+The top of the list is what waits on a person: changes agents proposed and
+questions they asked. It is the only place amber appears. When nothing
+waits it says "Nothing needs you"; when the approval service cannot be
+reached it says so, and never "nothing".
 
 ## Layout
 
 ```
 app/                  pages and the stylesheet (design tokens at the top of globals.css)
 app/api/t/            the proxy to the tracker API. It adds the session's token on the server
-components/           Workbench (both panes and all state), IssueList, IssuePane, NewIssuePane, ImportPane
+app/api/a/            the same for the approval inbox: list, approve one, reject one with a note
+components/           Workbench (both panes and all state), IssueList, IssuePane, ChangePane, NewIssuePane, ImportPane
 lib/format.ts         wording: statuses, button names, times
 lib/history.ts        turns a stored change into the sentence and lines shown
+lib/proposals.ts      turns a stored proposal into its heading, lines and the name of its button
 lib/list.ts           where a changed issue sits in the list before the server answers
 test/                 unit tests for lib/
 e2e/                  keyboard and accessibility checks in a real browser
@@ -26,6 +32,26 @@ refuses requests from other origins.
 
 A change shows at once and is saved after. If the tracker refuses it, the
 screen goes back to what is stored and says why.
+
+A decision on a proposal is the one exception: pressing the button shows at
+once that it was sent, and "Applied" only when the server says so. The
+server may find the proposal void, and the screen must not have claimed
+otherwise.
+
+### What an approver is shown
+
+The lines of a waiting change are built from the proposal the MCP server
+stored: the old value it recorded and the new value it would write. The
+agent's reason is shown under them, labelled "reason, not checked", and is
+never used for the heading, the lines or the button. The button names the
+result. There is no way to decide more than one change at a time, here or
+in the route behind it.
+
+This app does not decide who may approve. It passes the signed-in person's
+own token to the MCP server's approval service, which asks the tracker who
+that is; the tracker checks the same token again before it writes. Someone
+who is not an approver sees the change and no buttons, and is refused if
+they call the route anyway.
 
 ## Run
 
@@ -48,6 +74,7 @@ ZENTIK_TRACKER_URL=http://127.0.0.1:8080 npm run dev
 | Setting | Meaning |
 | --- | --- |
 | `ZENTIK_TRACKER_URL` | Where the tracker API is. Default `http://127.0.0.1:8080` |
+| `ZENTIK_APPROVALS_URL` | Where the MCP server's approval service is (`ticket-mcp approvals`). It is sent people's sign-in tokens, so it must be `https`, or `http` on this machine; any other address is refused and nothing is sent. Unset: no inbox, and nothing can be proposed |
 | `ZENTIK_DEV_SIGNIN=1` | Turns on the development sign-in: a name, no proof. Needs `ZENTIK_DEV_AUTH_SECRET`, the same value the tracker has |
 | `ZENTIK_INSECURE_COOKIE=1` | Lets the session cookie travel over plain HTTP, for a production build on localhost |
 
@@ -73,14 +100,28 @@ npm run typecheck
 npm test
 ```
 
-The browser checks need both services running, so run them from the root:
+The browser checks need the tracker, the MCP server's approval service and
+this app running, so run them from the root. They add agents of their own,
+each a real MCP server process:
 
 ```bash
 make e2e
 ```
 
 - `e2e/keyboard.spec.mjs`: sign in, create, move, block and finish an issue
-  with key presses alone; a change paints within 100 ms; on a phone, one pane
-  at a time.
+  with key presses alone, then approve, reject with a note, answer and take
+  back the same way; a change paints within 100 ms; on a phone, one pane at
+  a time and every control of the inbox 44 px or more.
 - `e2e/a11y.spec.mjs`: axe-core finds no WCAG 2.2 AA violations on any
-  screen or state, at desktop, tablet and phone widths.
+  screen or state, at desktop, tablet and phone widths; and with nothing
+  waiting, nothing on the page is amber.
+- `test/contrast.test.ts`: text and edges meet WCAG 2.2 AA, and the
+  stylesheet uses amber only on what waits on a person.
+- `test/proposals.test.ts`: the words an approver reads come from the
+  stored values.
+
+One check by itself:
+
+```bash
+scripts/e2e.sh --test-name-pattern="approval inbox, phone" e2e/a11y.spec.mjs
+```

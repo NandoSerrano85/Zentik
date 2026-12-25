@@ -27,5 +27,7 @@ if [ -z "$src" ]; then
   fi
 fi
 mkdir -p "$cache"
-(cd "$src" && go build -o "$cache/ticket-mcp" ./cmd/ticket-mcp) >&2
+# The server names the Go release it is built with. Let the Go command fetch
+# it even where a CI action has pinned the local one.
+(cd "$src" && GOTOOLCHAIN=auto go build -o "$cache/ticket-mcp" ./cmd/ticket-mcp) >&2
 echo "$cache/ticket-mcp"

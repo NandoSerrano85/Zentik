@@ -85,8 +85,8 @@ Three layers, each tested on its own.
 The server role cannot delete issues, comments or history at all, and the
 history table refuses updates and deletes from anyone.
 
-Agents' sign-ins are refused on every route. Agents will reach the tracker
-only through the MCP server, from phase 2.
+Agents' sign-ins are refused on every route. Agents reach the tracker only
+through the MCP server; see [Agents](#agents).
 
 ## The API
 
@@ -107,8 +107,67 @@ and the message is written to be shown to a person.
 | `PATCH /v1/workspaces/{workspace}/issues/{issue}` | Changes fields. Needs the `version` you read; a stale one gets 409 |
 | `PUT`, `DELETE /v1/workspaces/{workspace}/issues/{issue}/blockers/{blocker}` | Adds or removes a blocker. A loop is refused |
 | `POST /v1/workspaces/{workspace}/issues/{issue}/comments` | Adds a comment |
+| `DELETE /v1/workspaces/{workspace}/issues/{issue}/claim` | Takes an issue back from the agent holding it, at once |
+| `POST /v1/workspaces/{workspace}/issues/{issue}/answer` | Answers the question an agent is waiting on; its claim runs again |
 
 There is no route that deletes an issue.
+
+### Agents
+
+An agent is a member of exactly one workspace, of kind `agent`, with a
+sign-in subject. That subject can never sign in: every route above refuses
+it. The agent's work arrives from the MCP server, on routes that answer to
+the MCP server's secret and to nothing else, with no workspace in the
+address (the agent's own is used).
+
+| Route | What it does |
+| --- | --- |
+| `GET /v1/agent/me` | The agent, its workspace, members and projects |
+| `GET /v1/agent/ready` | Issues open to agents: Ready, held by nobody, with no open blocker |
+| `GET /v1/agent/issues`, `GET /v1/agent/issues/{issue}` | Finds and reads issues |
+| `PUT`, `DELETE /v1/agent/issues/{issue}/claim` | Claims an issue (one at a time; of many at once, one wins) or lets it go |
+| `POST /v1/agent/issues/{issue}/comments`, `/review`, `/question` | Comments, hands over for review with a pull request, or asks a person. Only on the issue the agent holds |
+| `POST /v1/agent/changes` | Writes a change a person approved. Refused without that person's own sign-in token |
+
+Each request carries `Authorization: Bearer <the MCP server's secret>` and
+`Zentik-Agent: <the agent's subject>`. `POST /v1/agent/changes` also carries
+`Zentik-Approver: Bearer <the approver's own token>`. The tracker checks
+that token as it checks any sign-in, and that the person is an approver in
+the agent's workspace; it does not take the MCP server's word. The database
+refuses the same write again if no approver is recorded on it.
+
+A change names the values it expects to replace. They are compared and the
+write is made under one lock on the issue, so a field edited since the
+proposal makes it void (409, code `void`) and nothing is written. A comment
+is not a field and voids nothing. A proposal already written answers 409 on
+`proposal_id`, never a second write.
+
+Set-up:
+
+```bash
+head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > mcp-secret
+```
+
+```bash
+ZENTIK_MCP_TOKEN_SHA256="$(tracker hash-secret < mcp-secret)" tracker serve
+```
+
+```bash
+tracker add-member --workspace checkout-team --as <your subject> --kind agent --name builder-1 --subject <the agent's subject>
+```
+
+The secret must be 32 characters or more, and only its SHA-256 is given to
+the tracker. Without `ZENTIK_MCP_TOKEN_SHA256` the routes for agents refuse
+everyone; a value that is not 64 hex digits stops the server. Whoever holds
+the secret can act as any agent in any workspace, so keep it where only the
+MCP server reads it. It cannot write a risky change: that needs a person.
+
+The same subject and secret go in the MCP server's settings; its README
+says how, under "In front of the Zentik tracker". Approvers are named with
+`add-member --approver`; whoever makes a workspace is one.
+
+Not built: a claim does not end by itself (phase 3), and nothing reads the
+state of a linked pull request (phase 3).
 
 ### Import limits
 
@@ -153,6 +212,15 @@ The tests that matter most:
   off.
 - `internal/adapters/httpapi/contract_test.go`: the routes and field names
   other programs read.
+- `internal/adapters/httpapi/agents_test.go`: the routes for agents answer
+  to the MCP server's secret alone; 50 agents claim one issue and one wins;
+  routine work stops at the agent's own issue; a risky change needs an
+  approver, at the API and again in the database; a proposal is void once a
+  field it touches changes.
+- `internal/adapters/httpapi/mcp_test.go`: the phase 2 gate through the real
+  MCP server. It needs `ZENTIK_MCP_BIN` (`make test-tracker` builds the
+  server and sets it); without it these tests are skipped, and with
+  `ZENTIK_REQUIRE_MCP=1` a missing server is a failure.
 - `internal/adapters/httpapi/issues_test.go`: the life of an issue, refused
   input, and many people changing one issue at once.
 - `internal/adapters/httpapi/import_test.go`: a 1,000-row Jira export.

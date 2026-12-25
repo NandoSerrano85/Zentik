@@ -37,6 +37,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
   }
   let json: unknown;
   if (verb === "reject") {
+    if (Number(req.headers.get("content-length") ?? 0) > MAX_NOTE_BODY) return refuse(413, "too_large", "That note is too long. Say it in fewer words.", "note");
     const raw = await req.text();
     if (raw.length > MAX_NOTE_BODY) return refuse(413, "too_large", "That note is too long. Say it in fewer words.", "note");
     let note = "";
