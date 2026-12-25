@@ -21,6 +21,7 @@ work="$(mktemp -d)"
 pids=()
 cleanup() {
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+  if [ -f "$work/mcp/approvals.pid" ]; then kill "$(cat "$work/mcp/approvals.pid")" 2>/dev/null || true; fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -61,6 +62,10 @@ TICKET_MCP_BACKEND=tracker TICKET_MCP_TRACKER_URL="$ZENTIK_TRACKER_URL" TICKET_M
   TICKET_MCP_SCOPES="$work/mcp/limits.toml" TICKET_MCP_STATE="$work/mcp/state.sqlite" \
   "$mcp" approvals --port "$APPROVALS_PORT" >"$work/approvals.log" 2>&1 &
 pids+=($!)
+# The outage check stops this service and starts it again; it keeps the
+# process id here, and whichever is running at the end is stopped.
+echo $! >"$work/mcp/approvals.pid"
+export ZENTIK_E2E_APPROVALS_PORT="$APPROVALS_PORT"
 
 cd web
 [ -d node_modules ] || npm ci --no-audit --no-fund

@@ -57,6 +57,9 @@ type ListFilter struct {
 	Query  string
 	Limit  int
 	Offset int
+	// Asked lists the issues whose agent waits on a person's answer, in any
+	// status, in place of one status.
+	Asked bool
 }
 
 type Tx interface {

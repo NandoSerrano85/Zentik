@@ -162,9 +162,35 @@ everyone; a value that is not 64 hex digits stops the server. Whoever holds
 the secret can act as any agent in any workspace, so keep it where only the
 MCP server reads it. It cannot write a risky change: that needs a person.
 
+Two limits of this arrangement, which stand until a sign-in provider is
+chosen:
+
+- An approver's sign-in token passes through the web app and the MCP server
+  each time they decide something, and it is good for this whole API, not
+  for one proposal. Code running in either at that moment could use it as
+  that person until it expires.
+- The tracker holds one hash. To change the secret, give the tracker the new
+  hash and the MCP server the new secret and restart both; between the two
+  restarts every agent call is refused, and none is accepted on the old
+  secret afterwards.
+
+The secret is compared in constant time, as its SHA-256.
+
 The same subject and secret go in the MCP server's settings; its README
 says how, under "In front of the Zentik tracker". Approvers are named with
 `add-member --approver`; whoever makes a workspace is one.
+
+The list of a project's issues (`GET .../projects/{project}/issues`) returns
+`waiting` beside its sections: every issue whose agent waits on a person's
+answer, whatever page of its section it is on, so a question cannot go
+unseen below the rows a screen has loaded.
+
+No request waits without end on another. A statement that waits more than
+5 seconds for a lock, or runs more than 30, is given up: the transaction is
+rolled back, nothing is written, and the answer is 503 with code `busy` and
+`Retry-After`. Each write locks one issue's row; a change to what blocks
+what takes one lock for the workspace's blockers first, always in that
+order, and PostgreSQL ending a deadlock is reported the same way.
 
 Not built: a claim does not end by itself (phase 3), and nothing reads the
 state of a linked pull request (phase 3).

@@ -645,3 +645,53 @@ func TestWhatAnAgentSendsIsLimited(t *testing.T) {
 		}
 	}
 }
+
+// A question must reach a person whatever page its issue is on. The list
+// returns every issue whose agent waits on an answer beside the pages, so a
+// screen that shows one page of a long section still shows the question.
+func TestAQuestionIsListedHoweverFarDownItsIssueIs(t *testing.T) {
+	h := newHarness(t)
+	tm := h.team("Checkout")
+	for range 3 {
+		tm.newIssue("Ahead of it", map[string]any{"status": "in_progress", "priority": "urgent"})
+	}
+	tm.newIssue("Asked about", map[string]any{"status": "ready", "priority": "low"})
+	one := tm.agent("builder-1")
+	one.must(http.StatusOK, "PUT", "/v1/agent/issues/CHK-4/claim", nil)
+
+	keys := func(rows any) string {
+		out := []string{}
+		for _, row := range rows.([]any) {
+			out = append(out, row.(map[string]any)["key"].(string))
+		}
+		return strings.Join(out, " ")
+	}
+	list := func(query string) (page, waiting string) {
+		got := tm.must(http.StatusOK, "GET", tm.issues+query, nil)
+		for _, s := range got["sections"].([]any) {
+			if sec := s.(map[string]any); sec["status"] == "in_progress" {
+				page = keys(sec["issues"])
+			}
+		}
+		return page, keys(got["waiting"])
+	}
+	if _, waiting := list(""); waiting != "" {
+		t.Fatalf("nothing was asked, and %q waits", waiting)
+	}
+	one.must(http.StatusOK, "POST", "/v1/agent/issues/CHK-4/question", map[string]any{"question": "Keep the old layout?"})
+	// One page of two rows: the issue is not on it, and its question is still listed.
+	for _, query := range []string{"?limit=2", "?status=in_progress&limit=2", "?limit=2&q=Ahead"} {
+		if page, waiting := list(query); strings.Contains(page, "CHK-4") || waiting != "CHK-4" {
+			t.Errorf("%s: the page holds %q and %q waits", query, page, waiting)
+		}
+	}
+	// Another team's list says nothing of it.
+	other := h.team("Billing")
+	if got := other.must(http.StatusOK, "GET", other.issues, nil); len(got["waiting"].([]any)) != 0 {
+		t.Errorf("another team is told of the question: %v", got["waiting"])
+	}
+	tm.must(http.StatusOK, "POST", tm.base+"/issues/CHK-4/answer", map[string]any{"text": "Yes."})
+	if _, waiting := list("?limit=2"); waiting != "" {
+		t.Errorf("answered, and %q still waits", waiting)
+	}
+}

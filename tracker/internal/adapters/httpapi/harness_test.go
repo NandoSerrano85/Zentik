@@ -30,6 +30,7 @@ type harness struct {
 	t       *testing.T
 	handler http.Handler
 	svc     *app.Service
+	store   *postgres.Store
 	// mcpSecret is what the MCP server would present. Made afresh for each
 	// test, so no credential is written down anywhere.
 	mcpSecret string
@@ -62,7 +63,7 @@ func harnessFor(t *testing.T, withMCP bool) *harness {
 	if withMCP {
 		srv.MCPTokenHash = httpapi.HashMCPSecret(mcpSecret)
 	}
-	return &harness{t: t, handler: srv.Handler(), svc: svc, mcpSecret: mcpSecret}
+	return &harness{t: t, handler: srv.Handler(), svc: svc, store: store, mcpSecret: mcpSecret}
 }
 
 func unique(prefix string) string {

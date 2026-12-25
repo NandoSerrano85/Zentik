@@ -31,6 +31,7 @@ interface Props {
   boot: Boot;
   project: Project;
   sections: Section[];
+  asked: IssueRow[]; // every issue whose agent waits on an answer, on any page
   issue: Issue | null;
   missing: string | null; // an issue key in the address that does not exist
   inbox: Inbox; // what agents proposed and nobody has decided
@@ -38,7 +39,7 @@ interface Props {
 
 // The whole working surface: a list of work and the open item beside it.
 // Under 760px wide there is one pane at a time.
-export function Workbench({ boot, project, sections: firstSections, issue: firstIssue, missing, inbox: firstInbox }: Props) {
+export function Workbench({ boot, project, sections: firstSections, asked: firstAsked, issue: firstIssue, missing, inbox: firstInbox }: Props) {
   const slug = boot.workspace.slug;
   const base = `/w/${slug}/${project.key}`;
   const apiWs = `/workspaces/${encodeURIComponent(slug)}`;
@@ -50,6 +51,7 @@ export function Workbench({ boot, project, sections: firstSections, issue: first
   const now = useNow();
 
   const [sections, setSections] = useState(firstSections);
+  const [asked, setAsked] = useState(firstAsked);
   const [query, setQuery] = useState("");
   const [issues, setIssues] = useState<Record<string, Issue>>(firstIssue ? { [firstIssue.key]: firstIssue } : {});
   const [gone, setGone] = useState<Record<string, true>>(missing ? { [missing]: true } : {});
@@ -80,6 +82,7 @@ export function Workbench({ boot, project, sections: firstSections, issue: first
     shown.current = { ...shown.current, [issue.key]: issue };
     setIssues((m) => ({ ...m, [issue.key]: issue }));
     setSections((s) => placeRow(s, rowOf(issue), { showNew: isNew && !queryRef.current.trim() }));
+    setAsked((rows) => rows.map((r) => (r.key === issue.key ? rowOf(issue) : r)));
   }, []);
 
   // The list, and any further pages someone asked for with "Show more".
@@ -89,7 +92,7 @@ export function Workbench({ boot, project, sections: firstSections, issue: first
       const seq = ++listSeq.current;
       const search = q.trim() ? `&q=${encodeURIComponent(q.trim())}` : "";
       try {
-        const data = await api<{ sections: Section[] }>("GET", `${apiIssues}?${search.slice(1)}`);
+        const data = await api<{ sections: Section[]; waiting?: IssueRow[] }>("GET", `${apiIssues}?${search.slice(1)}`);
         const next = data.sections;
         for (const sec of next) {
           let want = Math.min(extra.current[sec.status] ?? 0, sec.total - sec.issues.length);
@@ -103,6 +106,7 @@ export function Workbench({ boot, project, sections: firstSections, issue: first
         }
         if (seq !== listSeq.current) return;
         setSections(next);
+        setAsked(data.waiting ?? []);
         setListFault("");
       } catch (e) {
         if (seq === listSeq.current) setListFault(messageOf(e));
@@ -330,7 +334,7 @@ export function Workbench({ boot, project, sections: firstSections, issue: first
   };
 
   const tellers = useMemo(() => ({ me: boot.me.id, members }), [boot.me.id, members]);
-  const waitingNow: Waiting[] = useMemo(() => waitingItems(inbox.proposals, sections.flatMap((s) => s.issues)), [inbox.proposals, sections]);
+  const waitingNow: Waiting[] = useMemo(() => waitingItems(inbox.proposals, sections.flatMap((s) => s.issues), asked), [inbox.proposals, sections, asked]);
   const pending = useMemo(() => {
     const by = new Map<string, Proposal[]>();
     for (const x of inbox.proposals) if (x.issue) by.set(x.issue, [...(by.get(x.issue) ?? []), x]);

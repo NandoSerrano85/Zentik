@@ -38,7 +38,11 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: tracker/go.mod
-          cache-dependency-path: tracker/go.sum
+          # The MCP server's commit is part of the key: its modules and the Go
+          # release it names are fetched once per commit, then come from cache.
+          cache-dependency-path: |
+            tracker/go.sum
+            scripts/mcp-server.ref
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -46,6 +50,10 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Prototype logic
         run: node prototype/test/review.test.js
+      - name: MCP server
+        # Built on its own first, so a failure to fetch or build it is named
+        # as that and not as a failing tracker test.
+        run: scripts/mcp-server.sh
       - name: Tracker
         run: make test-tracker
       - name: Web

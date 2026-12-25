@@ -112,3 +112,12 @@ test("a decision that did not finish says which one, and that only it can be mad
   assert.match(unfinishedHint(proposal({ unfinished: "approval" })), /Approve it again.*cannot be rejected/);
   assert.match(unfinishedHint(proposal({ unfinished: "rejection" })), /nothing changed.*Reject it again/);
 });
+
+test("a question on an issue the list has not loaded still waits, and a loaded row is the newer word", () => {
+  const far = { key: "CHK-900", waiting: true } as IssueRow;
+  const near = { key: "CHK-2", waiting: false } as IssueRow;
+  assert.deepEqual(waitingItems([], [near], [far]).map((w) => w.id), ["CHK-900"]);
+  // Answered on this screen: the loaded row no longer waits, whatever the older copy says.
+  assert.deepEqual(waitingItems([], [near], [{ ...near, waiting: true }]), []);
+  assert.deepEqual(waitingItems([], [far], [far]).map((w) => w.id), ["CHK-900"]);
+});

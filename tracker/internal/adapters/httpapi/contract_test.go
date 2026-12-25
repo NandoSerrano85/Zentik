@@ -143,7 +143,7 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 		"a change in history":     {event, "actor_id at changes id kind type"},
 		"one changed field":       {first(event.(map[string]any)["changes"]), "field new old"},
 		"a comment in history":    {comment, "actor_id at id text type"},
-		"the list":                {list, "sections"},
+		"the list":                {list, "sections waiting"},
 		"a section of the list":   {first(list["sections"]), "issues status total"},
 		"a row of the list":       {first(first(list["sections"]).(map[string]any)["issues"]), row},
 		"a workspace":             {workspace, "me members projects workspace"},

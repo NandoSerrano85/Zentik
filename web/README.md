@@ -59,6 +59,13 @@ offers only to approve it again, which writes it once. While an operator has
 the MCP server paused (`ticket-mcp mode paused`), nothing is listed or
 decided, and the list says so in place of "Nothing needs you".
 
+Questions come from the tracker's own list of issues that wait on an answer,
+not from the rows this screen has loaded, so one on an issue far down a long
+section is still shown. `e2e/outage.spec.mjs` stops the approval service and
+checks what a person then sees: a decision that could not be sent is not
+shown as made, the list says it could not check, and the proposal is still
+there to decide when the service is back.
+
 ## Run
 
 Easiest from the repository root, which starts the tracker as well:

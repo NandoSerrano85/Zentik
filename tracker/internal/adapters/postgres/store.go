@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -21,7 +23,19 @@ const AppRole = "zentik_app"
 
 type Store struct {
 	pool *pgxpool.Pool
+	// LockWait is the longest one statement waits for a lock another
+	// transaction holds, and StatementTime the longest one statement runs.
+	// Past either the transaction is given up and nothing is written, so a
+	// stuck request cannot hold others behind it without end. Set them
+	// before the store is used.
+	LockWait      time.Duration
+	StatementTime time.Duration
 }
+
+const (
+	defaultLockWait      = 5 * time.Second
+	defaultStatementTime = 30 * time.Second
+)
 
 // Open connects and makes sure every connection runs as AppRole. It refuses
 // to start on a role that could see past row-level security.
@@ -99,15 +113,23 @@ func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
 // scope names the workspace and subject for the rest of the transaction.
 // Row-level security reads them back.
-func scope(ctx context.Context, tx pgx.Tx, workspaceID, subject string) error {
-	_, err := tx.Exec(ctx, `SELECT set_config('app.workspace_id', $1, true), set_config('app.subject', $2, true)`, workspaceID, subject)
+func (s *Store) scope(ctx context.Context, tx pgx.Tx, workspaceID, subject string) error {
+	ms := func(d, otherwise time.Duration) string {
+		if d <= 0 {
+			d = otherwise
+		}
+		return strconv.FormatInt(max(d.Milliseconds(), 1), 10)
+	}
+	_, err := tx.Exec(ctx, `SELECT set_config('app.workspace_id', $1, true), set_config('app.subject', $2, true),
+		set_config('lock_timeout', $3, true), set_config('statement_timeout', $4, true)`,
+		workspaceID, subject, ms(s.LockWait, defaultLockWait), ms(s.StatementTime, defaultStatementTime))
 	return err
 }
 
 func (s *Store) Memberships(ctx context.Context, subject string) ([]ports.Membership, error) {
 	var out []ports.Membership
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := scope(ctx, tx, "", subject); err != nil {
+		if err := s.scope(ctx, tx, "", subject); err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, `
@@ -134,7 +156,7 @@ func (s *Store) Memberships(ctx context.Context, subject string) ([]ports.Member
 
 func (s *Store) CreateWorkspace(ctx context.Context, ws domain.Workspace, first domain.Member) (domain.Member, error) {
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := scope(ctx, tx, ws.ID, first.Subject); err != nil {
+		if err := s.scope(ctx, tx, ws.ID, first.Subject); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO workspaces (id, slug, name) VALUES ($1, $2, $3)`, ws.ID, ws.Slug, ws.Name); err != nil {
@@ -161,7 +183,7 @@ func (s *Store) InWorkspace(ctx context.Context, workspaceID, subject string, fn
 // is not a person who may approve.
 func (s *Store) InWorkspaceApproved(ctx context.Context, workspaceID, subject, approverID string, fn func(ports.Tx) error) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := scope(ctx, tx, workspaceID, subject); err != nil {
+		if err := s.scope(ctx, tx, workspaceID, subject); err != nil {
 			return err
 		}
 		// Always set, so that nothing a pooled connection carried is read.
@@ -177,6 +199,11 @@ func (s *Store) InWorkspaceApproved(ctx context.Context, workspaceID, subject, a
 // application checks first. If it is, the write still did not happen.
 func translate(err error) error {
 	var pg *pgconn.PgError
+	// 55P03: waited too long for a lock. 57014: ran too long. 40P01: chosen
+	// to end a deadlock. In each the transaction is rolled back whole.
+	if errors.As(err, &pg) && (pg.Code == "55P03" || pg.Code == "57014" || pg.Code == "40P01") {
+		return domain.Busyf("Someone else is changing this at the same moment. Nothing was written. Try again.")
+	}
 	if errors.As(err, &pg) && pg.Code == "42501" && strings.Contains(pg.Message, "approver") {
 		return domain.Forbiddenf("That change needs a person's approval, and none is on record. Nothing was written.")
 	}
@@ -374,9 +401,10 @@ func (t *txStore) ListIssues(projectID string, f ports.ListFilter) ([]ports.Issu
 		FROM issues i JOIN projects p ON p.id = i.project_id
 		     LEFT JOIN claims c ON c.issue_id = i.id AND c.workspace_id = $1
 		     LEFT JOIN members m ON m.id = coalesce(i.assignee_id, c.agent_id)
-		WHERE i.workspace_id = $1 AND i.project_id = $2 AND i.status = $4 AND`+searchClause+`
+		WHERE i.workspace_id = $1 AND i.project_id = $2
+		  AND CASE WHEN $7 THEN coalesce(c.paused, false) ELSE i.status = $4 END AND`+searchClause+`
 		ORDER BY `+order+` LIMIT $5 OFFSET $6`,
-		t.ws, projectID, likeEscape(f.Query), f.Status, f.Limit, f.Offset)
+		t.ws, projectID, likeEscape(f.Query), f.Status, f.Limit, f.Offset, f.Asked)
 	if err != nil {
 		return nil, err
 	}

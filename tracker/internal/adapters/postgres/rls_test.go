@@ -56,7 +56,7 @@ func fill(t *testing.T, s *Store) tenant {
 	ctx := context.Background()
 	tn := tenant{ws: uuid(t, s)}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := scope(ctx, tx, tn.ws, ""); err != nil {
+		if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
 			return err
 		}
 		steps := []struct {
@@ -200,7 +200,7 @@ func TestAnotherWorkspacesRowsCannotBeReadOrChanged(t *testing.T) {
 	run := func(sql string, a ...any) (int64, error) {
 		var n int64
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := scope(ctx, tx, mine.ws, "rls:"+mine.ws); err != nil {
+			if err := s.scope(ctx, tx, mine.ws, "rls:"+mine.ws); err != nil {
 				return err
 			}
 			tag, err := tx.Exec(ctx, sql, a...)
@@ -213,7 +213,7 @@ func TestAnotherWorkspacesRowsCannotBeReadOrChanged(t *testing.T) {
 		t.Helper()
 		var n int
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := scope(ctx, tx, mine.ws, "rls:"+mine.ws); err != nil {
+			if err := s.scope(ctx, tx, mine.ws, "rls:"+mine.ws); err != nil {
 				return err
 			}
 			return tx.QueryRow(ctx, sql, a...).Scan(&n)
@@ -272,7 +272,7 @@ func TestAnotherWorkspacesRowsCannotBeReadOrChanged(t *testing.T) {
 		}
 		var n int
 		err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := scope(ctx, tx, "", "rls:"+mine.ws); err != nil {
+			if err := s.scope(ctx, tx, "", "rls:"+mine.ws); err != nil {
 				return err
 			}
 			return tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM members) + (SELECT count(*) FROM workspaces) + (SELECT count(*) FROM issues)`).Scan(&n)
@@ -319,7 +319,7 @@ func TestTheServersRoleIsNotPrivileged(t *testing.T) {
 	// Nothing the product does deletes these, so the role cannot.
 	for _, table := range []string{"issues", "comments", "events", "projects", "members", "workspaces", "pull_requests"} {
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := scope(ctx, tx, tn.ws, ""); err != nil {
+			if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, `DELETE FROM `+table)
@@ -339,7 +339,7 @@ func TestEventsCanBeAddedNeverEdited(t *testing.T) {
 	tn := fill(t, s)
 	for _, sql := range []string{`UPDATE events SET kind = 'changed'`, `DELETE FROM events`, `TRUNCATE events`} {
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := scope(ctx, tx, tn.ws, ""); err != nil {
+			if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, sql)
@@ -396,7 +396,7 @@ func TestTheDatabaseEnforcesItsRules(t *testing.T) {
 	}
 	for _, c := range cases {
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := scope(ctx, tx, tn.ws, ""); err != nil {
+			if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, c.sql, c.args...)
@@ -442,7 +442,7 @@ func TestTheWorkspaceDoesNotOutliveItsTransaction(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := scope(ctx, tx, tn.ws, "someone"); err != nil {
+		if err := s.scope(ctx, tx, tn.ws, "someone"); err != nil {
 			t.Fatal(err)
 		}
 		var other int
@@ -488,7 +488,7 @@ func TestTheWorkspaceDoesNotOutliveItsTransaction(t *testing.T) {
 				t.Error(err)
 			}
 			err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-				if err := scope(ctx, tx, tn.ws, ""); err != nil {
+				if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
 					return err
 				}
 				var other int
@@ -687,7 +687,7 @@ func TestTheDatabaseRefusesAnAgentsUnapprovedChange(t *testing.T) {
 	// as runs one statement acting for subject, with approver on record.
 	as := func(subject, approver, sql string, args ...any) error {
 		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := scope(ctx, tx, tn.ws, subject); err != nil {
+			if err := s.scope(ctx, tx, tn.ws, subject); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `SELECT set_config('app.approver_id', $1, true)`, approver); err != nil {
@@ -747,7 +747,7 @@ func TestTheDatabaseRefusesAnAgentsUnapprovedChange(t *testing.T) {
 	var priority *string
 	var blockers, events int
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := scope(ctx, tx, tn.ws, ""); err != nil {
+		if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
 			return err
 		}
 		return tx.QueryRow(ctx, `SELECT title, status, priority, (SELECT count(*) FROM blockers), (SELECT count(*) FROM events) FROM issues WHERE id = $1`, tn.other).
@@ -793,7 +793,7 @@ func TestTheDatabaseRefusesAnAgentsUnapprovedChange(t *testing.T) {
 			t.Fatal(err)
 		}
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := scope(ctx, tx, tn.ws, agent); err != nil {
+			if err := s.scope(ctx, tx, tn.ws, agent); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, `UPDATE issues SET title = 'Leaked approval' WHERE id = $1`, tn.issue)

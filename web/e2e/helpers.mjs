@@ -172,3 +172,47 @@ export async function startAgent(team, name) {
     stop: () => child.kill(),
   };
 }
+
+// Stops the MCP server's approval service, as an outage would, and starts it
+// again the way scripts/e2e.sh did. The process id is kept in a file so the
+// script stops whichever one is running at the end.
+const approvalsPid = () => path(need("ZENTIK_E2E_MCP_DIR"), "approvals.pid");
+const approvalsUp = async () => {
+  try {
+    return (await fetch(`${need("ZENTIK_APPROVALS_URL")}/healthz`)).ok;
+  } catch {
+    return false;
+  }
+};
+async function until(want, what) {
+  for (let i = 0; i < 100; i++) {
+    if ((await approvalsUp()) === want) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(what);
+}
+
+export async function stopApprovals() {
+  process.kill(Number(readFileSync(approvalsPid(), "utf8")));
+  await until(false, "the approval service did not stop");
+}
+
+export async function startApprovals() {
+  const dir = need("ZENTIK_E2E_MCP_DIR");
+  const child = spawn(need("ZENTIK_E2E_MCP_BIN"), ["approvals", "--port", need("ZENTIK_E2E_APPROVALS_PORT")], {
+    stdio: "ignore",
+    detached: true,
+    env: {
+      PATH: process.env.PATH,
+      HOME: dir,
+      TICKET_MCP_BACKEND: "tracker",
+      TICKET_MCP_SCOPES: path(dir, "limits.toml"),
+      TICKET_MCP_STATE: path(dir, "state.sqlite"),
+      TICKET_MCP_TRACKER_URL: need("ZENTIK_TRACKER_URL"),
+      TICKET_MCP_TRACKER_SECRET_FILE: path(dir, "secret"),
+    },
+  });
+  child.unref();
+  write(approvalsPid(), String(child.pid));
+  await until(true, "the approval service did not start again");
+}

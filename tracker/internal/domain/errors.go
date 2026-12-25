@@ -15,6 +15,8 @@ const (
 	Unauthenticated
 	// Void is a proposal whose fields changed after it was made.
 	Void
+	// Busy is a request given up because it waited too long on another.
+	Busy
 )
 
 // Error is a refusal a person can read. Message is a sentence that says what
@@ -37,6 +39,10 @@ func NotFoundf(format string, args ...any) *Error {
 
 func Conflictf(field, format string, args ...any) *Error {
 	return &Error{Kind: Conflict, Field: field, Message: fmt.Sprintf(format, args...)}
+}
+
+func Busyf(format string, args ...any) *Error {
+	return &Error{Kind: Busy, Message: fmt.Sprintf(format, args...)}
 }
 
 func Forbiddenf(format string, args ...any) *Error {

@@ -134,10 +134,16 @@ export function verdictWords(p: Proposal, v: Verdict, t: Tellers): { result: str
 // first (they expire), soonest to expire first, then questions.
 export type Waiting = { kind: "change"; id: string; proposal: Proposal } | { kind: "question"; id: string; row: IssueRow };
 
-export function waitingItems(proposals: Proposal[], rows: IssueRow[]): Waiting[] {
+// asked is what the tracker says waits on an answer, whatever page each
+// issue is on. A row the list has loaded is newer than its copy in asked,
+// so the loaded one decides whether that issue still waits.
+export function waitingItems(proposals: Proposal[], rows: IssueRow[], asked: IssueRow[] = []): Waiting[] {
   const changes = [...proposals].sort((a, b) => a.expires_at - b.expires_at || a.id.localeCompare(b.id)).map((p): Waiting => ({ kind: "change", id: p.id, proposal: p }));
   const seen = new Set<string>();
-  const questions = rows.filter((r) => r.waiting && !seen.has(r.key) && seen.add(r.key)).map((r): Waiting => ({ kind: "question", id: r.key, row: r }));
+  const loaded = new Set(rows.map((r) => r.key));
+  const questions = [...rows, ...asked.filter((r) => !loaded.has(r.key))]
+    .filter((r) => r.waiting && !seen.has(r.key) && seen.add(r.key))
+    .map((r): Waiting => ({ kind: "question", id: r.key, row: r }));
   return [...changes, ...questions];
 }
 

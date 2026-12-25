@@ -3,7 +3,7 @@ import { notFound, redirect } from "next/navigation";
 
 import { Workbench } from "@/components/Workbench";
 import { loadInbox, tracker } from "@/lib/server";
-import type { Boot, Issue, Section } from "@/lib/types";
+import type { Boot, Issue, IssueRow, Section } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -31,12 +31,12 @@ async function load(params: Params) {
   if (project !== found.key || (isIssue && tail !== tail.toUpperCase())) redirect(canonical);
 
   const [list, issue, inbox] = await Promise.all([
-    tracker<{ sections: Section[] }>(`/workspaces/${workspace}/projects/${found.key}/issues`),
+    tracker<{ sections: Section[]; waiting?: IssueRow[] }>(`/workspaces/${workspace}/projects/${found.key}/issues`),
     isIssue ? tracker<Issue>(`/workspaces/${workspace}/issues/${tail.toUpperCase()}`) : null,
     loadInbox(workspace),
   ]);
   if (!list.data) return { fault: list.error?.message ?? "" } as const;
-  return { boot: boot.data, project: found, sections: list.data.sections, issue: issue?.data ?? null, missing: issue && issue.status === 404 ? tail.toUpperCase() : null, inbox } as const;
+  return { boot: boot.data, project: found, sections: list.data.sections, asked: list.data.waiting ?? [], issue: issue?.data ?? null, missing: issue && issue.status === 404 ? tail.toUpperCase() : null, inbox } as const;
 }
 
 export async function generateMetadata({ params }: { params: Params }): Promise<Metadata> {
@@ -60,5 +60,5 @@ export default async function ProjectPage({ params }: { params: Params }) {
       </main>
     );
   }
-  return <Workbench boot={data.boot} project={data.project} sections={data.sections} issue={data.issue} missing={data.missing} inbox={data.inbox} />;
+  return <Workbench boot={data.boot} project={data.project} sections={data.sections} asked={data.asked} issue={data.issue} missing={data.missing} inbox={data.inbox} />;
 }

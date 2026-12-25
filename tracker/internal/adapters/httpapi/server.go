@@ -190,6 +190,9 @@ func writeError(w http.ResponseWriter, err error) {
 			status, body.Code = http.StatusForbidden, "forbidden"
 		case domain.Void:
 			status, body.Code = http.StatusConflict, "void"
+		case domain.Busy:
+			status, body.Code = http.StatusServiceUnavailable, "busy"
+			w.Header().Set("Retry-After", "1")
 		case domain.Unauthenticated:
 			status, body.Code = http.StatusUnauthorized, "unauthenticated"
 			w.Header().Set("WWW-Authenticate", "Bearer")

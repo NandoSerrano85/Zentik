@@ -249,7 +249,7 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request, a app.Actor)
 			*into = n
 		}
 	}
-	sections, err := s.Service.ListIssues(r.Context(), a, r.PathValue("project"), q)
+	sections, asked, err := s.Service.ListIssues(r.Context(), a, r.PathValue("project"), q)
 	if err != nil {
 		return err
 	}
@@ -266,7 +266,12 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request, a app.Actor)
 		}
 		out = append(out, sj)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sections": out})
+	// Every issue whose agent waits on an answer, whatever page it is on.
+	waiting := []issueRowJSON{}
+	for _, row := range asked {
+		waiting = append(waiting, issueRow(row.Issue, row.BlockedBy, row.ClaimedBy, row.Waiting))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sections": out, "waiting": waiting})
 	return nil
 }
 

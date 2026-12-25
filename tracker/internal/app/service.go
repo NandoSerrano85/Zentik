@@ -213,22 +213,32 @@ func defaultLimit(st domain.Status, searching bool) int {
 	return liveRows
 }
 
-func (s *Service) ListIssues(ctx context.Context, a Actor, projectKey string, q ListQuery) ([]Section, error) {
+// ListIssues returns the list by status, a page of each, and beside it every
+// issue whose agent waits on a person's answer. Those are not paged and not
+// narrowed by a search: a question must not go unseen because its issue is
+// further down a section than the page shown. An agent holds one issue, so
+// there are at most as many as the workspace has agents; the list still
+// stops at maxListLimit.
+func (s *Service) ListIssues(ctx context.Context, a Actor, projectKey string, q ListQuery) ([]Section, []ports.IssueRow, error) {
 	q.Query = strings.TrimSpace(q.Query)
 	if len(q.Query) > 100 {
-		return nil, domain.Invalidf("q", "Shorten the search to 100 characters or fewer.")
+		return nil, nil, domain.Invalidf("q", "Shorten the search to 100 characters or fewer.")
 	}
 	if q.Offset < 0 || q.Limit < 0 || q.Limit > maxListLimit {
-		return nil, domain.Invalidf("limit", "Use an offset of 0 or more and a limit from 1 to %d.", maxListLimit)
+		return nil, nil, domain.Invalidf("limit", "Use an offset of 0 or more and a limit from 1 to %d.", maxListLimit)
 	}
 	statuses := domain.Statuses
 	if q.Status != "" {
 		statuses = []domain.Status{q.Status}
 	}
 	var out []Section
+	var asked []ports.IssueRow
 	err := s.in(ctx, a, func(tx ports.Tx) error {
 		p, err := tx.ProjectByKey(strings.ToUpper(projectKey))
 		if err != nil {
+			return err
+		}
+		if asked, err = tx.ListIssues(p.ID, ports.ListFilter{Asked: true, Limit: maxListLimit}); err != nil {
 			return err
 		}
 		counts, err := tx.CountIssues(p.ID, q.Query)
@@ -248,7 +258,7 @@ func (s *Service) ListIssues(ctx context.Context, a Actor, projectKey string, q 
 		}
 		return nil
 	})
-	return out, err
+	return out, asked, err
 }
 
 type NewIssue struct {
