@@ -1,0 +1,81 @@
+# Product
+
+<!-- impeccable:product-schema 1 -->
+
+## Platform
+
+web
+
+## Users
+
+Software teams of about 2 to 20 people that already run coding agents. The team size is
+an assumption, not yet tested.
+
+- **Approvers**, often the team lead, open it on a phone a few times a day, between other
+  things, to decide on one change an agent proposed. They need to understand the change
+  and decide in under a minute.
+- **Engineers** keep it open at a desk all day, keyboard in hand, to find the next issue,
+  update it and get back to code.
+- **Product leads** write issues a few hours a week, clearly enough for a person or an
+  agent to finish.
+
+AI agents use the product too, through an MCP server, never through this interface.
+
+## Product Purpose
+
+One calm place where a software team and its AI agents share the same work, and where
+people stay in charge of the decisions that matter. Agents do routine work without
+asking. Anything that changes what the team is building waits for a person, who sees
+exactly what will happen before it does. Success is someone who opens it, knows within
+five seconds whether anything needs them, and closes it if nothing does.
+
+## Positioning
+
+An approval covers one exact change, shown as the old value beside the new one, never as
+the agent's description of it. Five fixed statuses and a short list of fields, with
+nothing to configure.
+
+## Operating Context
+
+- Three core screens: a board, an issue page and an approval inbox.
+- Statuses are fixed: Backlog, Ready, In progress, In review, Done.
+- An agent holds one issue at a time on a 30-minute claim that renews as it works.
+- A proposal that nobody answers expires after 72 hours.
+- Merging stays in GitHub; a merged pull request moves its issue to Done.
+
+## Capabilities and Constraints
+
+- Built in Next.js. Changes show within 100 ms; nothing waits for an animation.
+- WCAG 2.2 AA; every action works from the keyboard with a visible focus.
+- Touch targets at least 44 px high.
+- Desktop, tablet and phone, each laid out for that size. Light and dark follow the device.
+- Left out of this version: sprints, custom fields, custom workflows, roadmaps, time
+  tracking, built-in AI chat, native mobile apps. No empty space or menu items for them.
+
+## Brand Commitments
+
+- Amber means "a person is needed" and appears nowhere else, including in the brand.
+- Red means blocked and green means checks pass, always with words or a shape as well.
+- People are round and agents are square, so they can be told apart in black and white.
+- Buttons say the result ("Raise to Urgent"), not "Approve". There is no "approve all".
+- No robot faces, sparkles or purple gradients to signal AI.
+- It must not look like Jira, Trello or Linear.
+- The owner said these would make a polished result feel wrong: another dark SaaS
+  dashboard; too dense to read on a phone; themed like a costume; too sparse to work in
+  all day.
+- The name is Zentik. No logo is chosen; set the name as plain text.
+
+## Evidence on Hand
+
+- The proposal and design brief, with sample content for a project called Checkout.
+- A first round of two directions (Desk, Rundown) that the owner said looked designed by
+  AI. Treat them as anti-references.
+- No usage data. All content in the prototype is synthetic and labelled as sample data.
+
+## Product Principles
+
+1. **Show the exact change.** Old value beside new, built from the stored proposal.
+2. **Amber is scarce.** If nothing needs a person, nothing on the screen is amber.
+3. **Familiar where it counts.** The tool should disappear into the task.
+4. **One notation.** What is proposed, what is approved and what already happened read
+   the same way.
