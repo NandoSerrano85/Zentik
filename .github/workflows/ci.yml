@@ -1,8 +1,15 @@
 name: checks
 
+# Once per change: on a pull request, and on main after a merge. A plain
+# "push" would run a second time for every push to a pull request's branch.
 on:
   push:
+    branches: [main]
   pull_request:
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
