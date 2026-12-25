@@ -587,6 +587,12 @@ func TestAProposalIsVoidOnceAFieldItTouchesChanges(t *testing.T) {
 		t.Fatalf("a comment and an unrelated edit voided the proposal: %d %s", r.status, r.body)
 	}
 
+	// Sent again, as after a lost answer, it is "already applied": not void,
+	// though the field no longer reads as the proposal expects.
+	if r := raise("chg_stands"); r.status != http.StatusConflict || r.errorCode() != "conflict" || !strings.Contains(string(r.body), `"field":"proposal_id"`) {
+		t.Errorf("a proposal sent twice: %d %s", r.status, r.body)
+	}
+
 	// An edit to the proposed field voids it, even back and forth.
 	tm.must(http.StatusOK, "PATCH", tm.base+"/issues/CHK-1", map[string]any{"version": 3, "priority": "low"})
 	before := snapshot(tm)

@@ -104,6 +104,9 @@ type Tx interface {
 	DeleteClaim(issueID string) error
 	SetClaimPaused(issueID string, paused bool) error
 
+	// ProposalApplied reports whether a change from this proposal is already
+	// in history.
+	ProposalApplied(proposalID string) (bool, error)
 	// LinkPullRequest records a pull request for an issue. It reports false
 	// when that pull request is already linked to another issue.
 	LinkPullRequest(issueID string, pr domain.PullRequest) (bool, error)

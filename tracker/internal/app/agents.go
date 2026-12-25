@@ -369,6 +369,13 @@ func (s *Service) ApplyApproved(ctx context.Context, a AgentActor, approver doma
 	}
 	var view IssueView
 	err = s.store.InWorkspaceApproved(ctx, a.Workspace.ID, a.Member.Subject, by.ID, func(tx ports.Tx) error {
+		// Asked first: a proposal sent twice must hear "already applied", not
+		// "void" because the fields now read as it left them.
+		if applied, err := tx.ProposalApplied(p.ProposalID); err != nil {
+			return err
+		} else if applied {
+			return domain.Conflictf("proposal_id", "That proposal has already been applied. Nothing was written this time.")
+		}
 		event := domain.Event{ActorID: a.Member.ID, ApproverID: by.ID, ProposalID: p.ProposalID, At: s.now()}
 		var issue domain.Issue
 		var err error

@@ -124,3 +124,9 @@ func (t *txStore) SearchIssues(query string, limit, offset int) ([]ports.IssueRo
 		       OR (p.key || '-' || i.number) ILIKE '%' || $2 || '%' ESCAPE '\')
 		ORDER BY p.key, i.number LIMIT $3 OFFSET $4`, t.ws, likeEscape(query), limit, offset)
 }
+
+func (t *txStore) ProposalApplied(proposalID string) (bool, error) {
+	var applied bool
+	err := t.tx.QueryRow(t.ctx, `SELECT EXISTS (SELECT 1 FROM events WHERE workspace_id = $1 AND proposal_id = $2)`, t.ws, proposalID).Scan(&applied)
+	return applied, translate(err)
+}
