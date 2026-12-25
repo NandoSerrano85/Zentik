@@ -44,6 +44,9 @@ func uuid(t *testing.T, s *Store) string {
 // tenant is one workspace with a row in every table.
 type tenant struct {
 	ws, person, agent, project, issue, other string
+	// plain is a person who may not approve; spare is an agent that holds
+	// nothing. agentSubject is the sign-in of agent.
+	plain, spare, agentSubject string
 }
 
 // fill creates a workspace and puts at least one row in every table, the
@@ -62,8 +65,10 @@ func fill(t *testing.T, s *Store) tenant {
 			into *string
 		}{
 			{`INSERT INTO workspaces (id, slug, name) VALUES ($1::uuid, 'rls-' || left(replace($1::text, '-', ''), 20), 'RLS test') RETURNING id::text`, []any{tn.ws}, &tn.ws},
-			{`INSERT INTO members (workspace_id, kind, name, subject) VALUES ($1::uuid, 'person', 'Person', 'rls:' || $1::text) RETURNING id::text`, []any{tn.ws}, &tn.person},
-			{`INSERT INTO members (workspace_id, kind, name) VALUES ($1, 'agent', 'builder') RETURNING id::text`, []any{tn.ws}, &tn.agent},
+			{`INSERT INTO members (workspace_id, kind, name, subject, approver) VALUES ($1::uuid, 'person', 'Person', 'rls:' || $1::text, true) RETURNING id::text`, []any{tn.ws}, &tn.person},
+			{`INSERT INTO members (workspace_id, kind, name, subject) VALUES ($1::uuid, 'person', 'Plain', 'rls-plain:' || $1::text) RETURNING id::text`, []any{tn.ws}, &tn.plain},
+			{`INSERT INTO members (workspace_id, kind, name, subject) VALUES ($1::uuid, 'agent', 'builder', 'rls-agent:' || $1::text) RETURNING id::text`, []any{tn.ws}, &tn.agent},
+			{`INSERT INTO members (workspace_id, kind, name, subject) VALUES ($1::uuid, 'agent', 'spare', 'rls-spare:' || $1::text) RETURNING id::text`, []any{tn.ws}, &tn.spare},
 			{`INSERT INTO projects (workspace_id, key, name) VALUES ($1, 'CHK', 'Checkout') RETURNING id::text`, []any{tn.ws}, &tn.project},
 		}
 		for _, st := range steps {
@@ -94,6 +99,7 @@ func fill(t *testing.T, s *Store) tenant {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tn.agentSubject = "rls-agent:" + tn.ws
 	return tn
 }
 
@@ -376,7 +382,13 @@ func TestTheDatabaseEnforcesItsRules(t *testing.T) {
 		{"a project key is unique in a workspace", `INSERT INTO projects (workspace_id, key, name) VALUES ($1, 'CHK', 'Again')`, []any{tn.ws}, uniqueViolation},
 		{"a status is one of the five", `UPDATE issues SET status = 'blocked' WHERE id = $1`, []any{tn.issue}, checkViolation},
 		{"no issue blocks itself", `INSERT INTO blockers (workspace_id, issue_id, blocked_by_id) VALUES ($1, $2, $2)`, []any{tn.ws, tn.issue}, checkViolation},
-		{"one claim per issue", `INSERT INTO claims (workspace_id, issue_id, agent_id, expires_at) VALUES ($1, $2, $3, now())`, []any{tn.ws, tn.issue, tn.person}, uniqueViolation},
+		{"one claim per issue", `INSERT INTO claims (workspace_id, issue_id, agent_id, expires_at) VALUES ($1, $2, $3, now())`, []any{tn.ws, tn.issue, tn.spare}, uniqueViolation},
+		{"only an agent holds a claim", `INSERT INTO claims (workspace_id, issue_id, agent_id, expires_at) VALUES ($1, $2, $3, now())`, []any{tn.ws, tn.other, tn.person}, checkViolation},
+		{"only a person approves", `UPDATE members SET approver = true WHERE id = $1`, []any{tn.agent}, checkViolation},
+		{"an agent's sign-in is in one workspace", `INSERT INTO members (workspace_id, kind, name, subject) VALUES ($1, 'agent', 'twin', $2)`, []any{tn.ws, tn.agentSubject}, uniqueViolation},
+		{"one event per proposal", `WITH e AS (INSERT INTO events (workspace_id, issue_id, actor_id, kind, approver_id, proposal_id) VALUES ($1, $2, $3, 'changed', $3, 'chg_twice') RETURNING 1)
+			INSERT INTO events (workspace_id, issue_id, actor_id, kind, approver_id, proposal_id) VALUES ($1, $2, $3, 'changed', $3, 'chg_twice')`, []any{tn.ws, tn.issue, tn.person}, uniqueViolation},
+		{"an approval names its proposal", `INSERT INTO events (workspace_id, issue_id, actor_id, kind, approver_id) VALUES ($1, $2, $3, 'changed', $3)`, []any{tn.ws, tn.issue, tn.person}, checkViolation},
 		{"one issue per agent", `INSERT INTO claims (workspace_id, issue_id, agent_id, expires_at) VALUES ($1, $2, $3, now())`, []any{tn.ws, tn.other, tn.agent}, uniqueViolation},
 		{"a comment needs an author", `INSERT INTO comments (workspace_id, issue_id, body) VALUES ($1, $2, 'Anonymous')`, []any{tn.ws, tn.issue}, notNullViolation},
 		{"one row per pull request", `INSERT INTO pull_requests (workspace_id, issue_id, repository, number, state) VALUES ($1, $2, 'acme/checkout', 88, 'open')`, []any{tn.ws, tn.other}, uniqueViolation},
@@ -658,6 +670,137 @@ func TestALoginWithNoRightsOfItsOwnIsEnough(t *testing.T) {
 	for _, table := range tables(t, owner) {
 		if _, err := conn.Exec(ctx, `SELECT 1 FROM `+table+` LIMIT 1`); code(err) != insufficientPrivilege {
 			t.Errorf("reading %s as the bare login: %v, want permission denied", table, err)
+		}
+	}
+}
+
+// The second check, in the database itself: a transaction that acts for an
+// agent cannot make a risky change unless it names a person who may
+// approve. This runs plain statements as the server's role, as if the
+// application had forgotten every rule of its own.
+func TestTheDatabaseRefusesAnAgentsUnapprovedChange(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	tn := fill(t, s)
+	other := fill(t, s)
+
+	// as runs one statement acting for subject, with approver on record.
+	as := func(subject, approver, sql string, args ...any) error {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := scope(ctx, tx, tn.ws, subject); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `SELECT set_config('app.approver_id', $1, true)`, approver); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, sql, args...)
+			return err
+		})
+	}
+	agent, person := tn.agentSubject, "rls:"+tn.ws
+
+	risky := map[string]struct {
+		sql  string
+		args []any
+	}{
+		"create an issue":                  {`INSERT INTO issues (workspace_id, project_id, number, title, status) VALUES ($1, $2, 70, 'By an agent', 'backlog')`, []any{tn.ws, tn.project}},
+		"change the title":                 {`UPDATE issues SET title = 'Renamed' WHERE id = $1`, []any{tn.other}},
+		"change the description":           {`UPDATE issues SET description = 'Rewritten' WHERE id = $1`, []any{tn.other}},
+		"change the criteria":              {`UPDATE issues SET criteria = '[{"text":"x","done":true}]' WHERE id = $1`, []any{tn.other}},
+		"change the priority":              {`UPDATE issues SET priority = 'urgent' WHERE id = $1`, []any{tn.other}},
+		"change the assignee":              {`UPDATE issues SET assignee_id = $2 WHERE id = $1`, []any{tn.other, tn.person}},
+		"close an issue":                   {`UPDATE issues SET status = 'done' WHERE id = $1`, []any{tn.other}},
+		"send it back to backlog":          {`UPDATE issues SET status = 'backlog' WHERE id = $1`, []any{tn.other}},
+		"skip straight to review":          {`UPDATE issues SET status = 'in_review' WHERE id = $1`, []any{tn.other}},
+		"add a blocker":                    {`INSERT INTO blockers (workspace_id, issue_id, blocked_by_id) VALUES ($1, $3, $2)`, []any{tn.ws, tn.issue, tn.other}},
+		"remove a blocker":                 {`DELETE FROM blockers WHERE workspace_id = $1`, []any{tn.ws}},
+		"record a change":                  {`INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes) VALUES ($1, $2, $3, 'changed', '[{"field":"priority","old":null,"new":"urgent"}]')`, []any{tn.ws, tn.other, tn.agent}},
+		"record a creation":                {`INSERT INTO events (workspace_id, issue_id, actor_id, kind) VALUES ($1, $2, $3, 'created')`, []any{tn.ws, tn.other, tn.agent}},
+		"hide a change in a routine entry": {`INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes) VALUES ($1, $2, $3, 'claimed', '[{"field":"priority","old":null,"new":"urgent"}]')`, []any{tn.ws, tn.other, tn.agent}},
+	}
+	approvers := map[string]string{
+		"no approver":                   "",
+		"a person who may not approve":  tn.plain,
+		"an agent as the approver":      tn.spare,
+		"itself as the approver":        tn.agent,
+		"another workspace's approver":  other.person,
+		"an approver that is not there": uuid(t, s),
+	}
+	for what, c := range risky {
+		for who, approver := range approvers {
+			if err := as(agent, approver, c.sql, c.args...); code(err) != insufficientPrivilege {
+				t.Errorf("an agent tried to %s with %s: %v, want the approver refusal", what, who, err)
+			}
+		}
+	}
+	// An approval recorded in history must name a person who may approve,
+	// whoever writes the entry.
+	for who, approver := range map[string]string{"a person who may not approve": tn.plain, "an agent": tn.spare} {
+		err := as(person, "", `INSERT INTO events (workspace_id, issue_id, actor_id, kind, approver_id, proposal_id) VALUES ($1, $2, $3, 'changed', $4, 'chg_forged')`, tn.ws, tn.other, tn.agent, approver)
+		if code(err) != insufficientPrivilege {
+			t.Errorf("history naming %s as approver: %v, want a refusal", who, err)
+		}
+	}
+
+	// Nothing above was written.
+	var title, status string
+	var priority *string
+	var blockers, events int
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := scope(ctx, tx, tn.ws, ""); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `SELECT title, status, priority, (SELECT count(*) FROM blockers), (SELECT count(*) FROM events) FROM issues WHERE id = $1`, tn.other).
+			Scan(&title, &status, &priority, &blockers, &events)
+	})
+	if err != nil || title != "An issue" || status != "ready" || priority != nil || blockers != 1 || events != 1 {
+		t.Errorf("after the refusals: title %q, status %q, priority %v, %d blockers, %d events (error %v)", title, status, priority, blockers, events, err)
+	}
+
+	// What an agent may do alone: take a Ready issue, give it back, hand it
+	// over, and say so in history.
+	for _, step := range []struct{ what, sql string }{
+		{"take a Ready issue", `UPDATE issues SET status = 'in_progress', version = version + 1 WHERE id = $1`},
+		{"record the claim", `INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes) SELECT workspace_id, id, $2, 'claimed', '[{"field":"status","old":"ready","new":"in_progress"},{"field":"holder","old":null,"new":"x"}]' FROM issues WHERE id = $1`},
+		{"give it back", `UPDATE issues SET status = 'ready' WHERE id = $1`},
+		{"take it again", `UPDATE issues SET status = 'in_progress' WHERE id = $1`},
+		{"hand it over", `UPDATE issues SET status = 'in_review' WHERE id = $1`},
+	} {
+		args := []any{tn.other}
+		if strings.Contains(step.sql, "$2") {
+			args = append(args, tn.agent)
+		}
+		if err := as(agent, "", step.sql, args...); err != nil {
+			t.Errorf("an agent could not %s: %v", step.what, err)
+		}
+	}
+	// With a person who may approve on record, the same risky statements
+	// go through; and a person needs no approver at all.
+	if err := as(agent, tn.person, `UPDATE issues SET priority = 'urgent' WHERE id = $1`, tn.other); err != nil {
+		t.Errorf("an approved change by an agent: %v", err)
+	}
+	if err := as(agent, tn.person, `INSERT INTO events (workspace_id, issue_id, actor_id, kind, approver_id, proposal_id) VALUES ($1, $2, $3, 'changed', $4, 'chg_good')`, tn.ws, tn.other, tn.agent, tn.person); err != nil {
+		t.Errorf("recording an approved change: %v", err)
+	}
+	if err := as(person, "", `UPDATE issues SET priority = 'low', status = 'done' WHERE id = $1`, tn.other); err != nil {
+		t.Errorf("a person's own change: %v", err)
+	}
+
+	// The approver set for one transaction is gone from the connection
+	// afterwards: the next agent transaction on any connection is refused.
+	for k := 0; k < 20; k++ {
+		if err := as(agent, tn.person, `SELECT 1`); err != nil {
+			t.Fatal(err)
+		}
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := scope(ctx, tx, tn.ws, agent); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `UPDATE issues SET title = 'Leaked approval' WHERE id = $1`, tn.issue)
+			return err
+		})
+		if code(err) != insufficientPrivilege {
+			t.Fatalf("an approver from an earlier transaction was still in force: %v", err)
 		}
 	}
 }

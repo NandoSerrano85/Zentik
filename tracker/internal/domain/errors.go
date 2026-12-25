@@ -13,6 +13,8 @@ const (
 	Stale
 	Forbidden
 	Unauthenticated
+	// Void is a proposal whose fields changed after it was made.
+	Void
 )
 
 // Error is a refusal a person can read. Message is a sentence that says what

@@ -31,6 +31,10 @@ type Server struct {
 	ParseJiraCSV func(io.Reader) (app.ImportFile, error)
 	// Ready reports whether the database answers.
 	Ready func(context.Context) error
+	// MCPTokenHash is the SHA-256 of the secret the MCP server presents.
+	// The routes for agents answer to that secret and to nothing else. When
+	// it is empty they refuse everyone.
+	MCPTokenHash []byte
 }
 
 // Route is one endpoint. Scoped routes live under a workspace and only ever
@@ -62,6 +66,8 @@ func Routes() []Route {
 		{Method: "PUT", Pattern: ws + "/issues/{issue}/blockers/{blocker}", Scoped: true, scoped: (*Server).addBlocker},
 		{Method: "DELETE", Pattern: ws + "/issues/{issue}/blockers/{blocker}", Scoped: true, scoped: (*Server).removeBlocker},
 		{Method: "POST", Pattern: ws + "/issues/{issue}/comments", Scoped: true, scoped: (*Server).addComment},
+		{Method: "DELETE", Pattern: ws + "/issues/{issue}/claim", Scoped: true, scoped: (*Server).takeBack},
+		{Method: "POST", Pattern: ws + "/issues/{issue}/answer", Scoped: true, scoped: (*Server).answer},
 	}
 }
 
@@ -80,6 +86,9 @@ func (s *Server) Handler() http.Handler {
 	})
 	for _, rt := range Routes() {
 		mux.Handle(rt.Method+" "+rt.Pattern, s.wrap(rt))
+	}
+	for _, rt := range AgentRoutes() {
+		mux.Handle(rt.Method+" "+rt.Pattern, s.wrapAgent(rt))
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, domain.NotFoundf("There is nothing at this address."))
@@ -179,6 +188,8 @@ func writeError(w http.ResponseWriter, err error) {
 			status, body.Code = http.StatusConflict, "stale"
 		case domain.Forbidden:
 			status, body.Code = http.StatusForbidden, "forbidden"
+		case domain.Void:
+			status, body.Code = http.StatusConflict, "void"
 		case domain.Unauthenticated:
 			status, body.Code = http.StatusUnauthorized, "unauthenticated"
 			w.Header().Set("WWW-Authenticate", "Bearer")

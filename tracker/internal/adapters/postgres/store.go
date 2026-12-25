@@ -111,7 +111,7 @@ func (s *Store) Memberships(ctx context.Context, subject string) ([]ports.Member
 			return err
 		}
 		rows, err := tx.Query(ctx, `
-			SELECT w.id, w.slug, w.name, m.id, m.kind, m.name
+			SELECT w.id, w.slug, w.name, m.id, m.kind, m.name, m.approver
 			FROM members m JOIN workspaces w ON w.id = m.workspace_id
 			WHERE m.subject = $1
 			ORDER BY w.created_at, w.slug`, subject)
@@ -121,7 +121,7 @@ func (s *Store) Memberships(ctx context.Context, subject string) ([]ports.Member
 		defer rows.Close()
 		for rows.Next() {
 			var m ports.Membership
-			if err := rows.Scan(&m.Workspace.ID, &m.Workspace.Slug, &m.Workspace.Name, &m.Member.ID, &m.Member.Kind, &m.Member.Name); err != nil {
+			if err := rows.Scan(&m.Workspace.ID, &m.Workspace.Slug, &m.Workspace.Name, &m.Member.ID, &m.Member.Kind, &m.Member.Name, &m.Member.Approver); err != nil {
 				return err
 			}
 			m.Member.WorkspaceID, m.Member.Subject = m.Workspace.ID, subject
@@ -152,12 +152,35 @@ func (s *Store) CreateWorkspace(ctx context.Context, ws domain.Workspace, first 
 }
 
 func (s *Store) InWorkspace(ctx context.Context, workspaceID, subject string, fn func(ports.Tx) error) error {
+	return s.InWorkspaceApproved(ctx, workspaceID, subject, "", fn)
+}
+
+// InWorkspaceApproved also names the person who approved an agent's change.
+// Like the workspace, the name lasts for this transaction only. The
+// database refuses a risky write by an agent when it is missing, or when it
+// is not a person who may approve.
+func (s *Store) InWorkspaceApproved(ctx context.Context, workspaceID, subject, approverID string, fn func(ports.Tx) error) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := scope(ctx, tx, workspaceID, subject); err != nil {
 			return err
 		}
-		return fn(&txStore{ctx: ctx, tx: tx, ws: workspaceID})
+		// Always set, so that nothing a pooled connection carried is read.
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.approver_id', $1, true)`, approverID); err != nil {
+			return err
+		}
+		return translate(fn(&txStore{ctx: ctx, tx: tx, ws: workspaceID}))
 	})
+}
+
+// translate turns the database's own refusal of an agent's unapproved
+// change into one the API can report. It should never be reached: the
+// application checks first. If it is, the write still did not happen.
+func translate(err error) error {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "42501" && strings.Contains(pg.Message, "approver") {
+		return domain.Forbiddenf("That change needs a person's approval, and none is on record. Nothing was written.")
+	}
+	return err
 }
 
 // txStore is one transaction inside one workspace. Every statement names the
@@ -174,7 +197,7 @@ func isUnique(err error) bool {
 }
 
 func (t *txStore) Members() ([]domain.Member, error) {
-	rows, err := t.tx.Query(t.ctx, `SELECT id, kind, name, coalesce(subject, '') FROM members WHERE workspace_id = $1 ORDER BY kind DESC, lower(name)`, t.ws)
+	rows, err := t.tx.Query(t.ctx, `SELECT id, kind, name, coalesce(subject, ''), approver FROM members WHERE workspace_id = $1 ORDER BY kind DESC, lower(name)`, t.ws)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +205,7 @@ func (t *txStore) Members() ([]domain.Member, error) {
 	out := []domain.Member{}
 	for rows.Next() {
 		m := domain.Member{WorkspaceID: t.ws}
-		if err := rows.Scan(&m.ID, &m.Kind, &m.Name, &m.Subject); err != nil {
+		if err := rows.Scan(&m.ID, &m.Kind, &m.Name, &m.Subject, &m.Approver); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -195,8 +218,8 @@ func (t *txStore) InsertMember(m domain.Member) (domain.Member, error) {
 	if m.Subject != "" {
 		subject = m.Subject
 	}
-	err := t.tx.QueryRow(t.ctx, `INSERT INTO members (workspace_id, kind, name, subject) VALUES ($1, $2, $3, $4) RETURNING id`,
-		t.ws, m.Kind, m.Name, subject).Scan(&m.ID)
+	err := t.tx.QueryRow(t.ctx, `INSERT INTO members (workspace_id, kind, name, subject, approver) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+		t.ws, m.Kind, m.Name, subject, m.Approver).Scan(&m.ID)
 	if isUnique(err) {
 		return m, domain.Conflictf("name", "Someone in this workspace already has that name or sign-in. Choose another.")
 	}
@@ -346,8 +369,11 @@ func (t *txStore) ListIssues(projectID string, f ports.ListFilter) ([]ports.Issu
 		       i.version, i.created_at, i.updated_at, i.status_changed_at,
 		       coalesce((SELECT array_agg(bp.key || '-' || b.number ORDER BY bp.key, b.number)
 		                 FROM blockers bl JOIN issues b ON b.id = bl.blocked_by_id JOIN projects bp ON bp.id = b.project_id
-		                 WHERE bl.workspace_id = $1 AND bl.issue_id = i.id AND b.status <> 'done'), '{}')
-		FROM issues i JOIN projects p ON p.id = i.project_id LEFT JOIN members m ON m.id = i.assignee_id
+		                 WHERE bl.workspace_id = $1 AND bl.issue_id = i.id AND b.status <> 'done'), '{}'),
+		       coalesce(c.agent_id::text, ''), coalesce(c.paused, false)
+		FROM issues i JOIN projects p ON p.id = i.project_id
+		     LEFT JOIN claims c ON c.issue_id = i.id AND c.workspace_id = $1
+		     LEFT JOIN members m ON m.id = coalesce(i.assignee_id, c.agent_id)
 		WHERE i.workspace_id = $1 AND i.project_id = $2 AND i.status = $4 AND`+searchClause+`
 		ORDER BY `+order+` LIMIT $5 OFFSET $6`,
 		t.ws, projectID, likeEscape(f.Query), f.Status, f.Limit, f.Offset)
@@ -360,7 +386,7 @@ func (t *txStore) ListIssues(projectID string, f ports.ListFilter) ([]ports.Issu
 		r := ports.IssueRow{Issue: domain.Issue{WorkspaceID: t.ws, ProjectID: projectID}}
 		i := &r.Issue
 		if err := rows.Scan(&i.ID, &i.ProjectKey, &i.Number, &i.Title, &i.Status, &i.Priority, &i.AssigneeID,
-			&i.Version, &i.CreatedAt, &i.UpdatedAt, &i.StatusChangedAt, &r.BlockedBy); err != nil {
+			&i.Version, &i.CreatedAt, &i.UpdatedAt, &i.StatusChangedAt, &r.BlockedBy, &r.ClaimedBy, &r.Waiting); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -371,7 +397,9 @@ func (t *txStore) ListIssues(projectID string, f ports.ListFilter) ([]ports.Issu
 func (t *txStore) CountIssues(projectID, query string) (map[domain.Status]int, error) {
 	rows, err := t.tx.Query(t.ctx, `
 		SELECT i.status, count(*)
-		FROM issues i JOIN projects p ON p.id = i.project_id LEFT JOIN members m ON m.id = i.assignee_id
+		FROM issues i JOIN projects p ON p.id = i.project_id
+		     LEFT JOIN claims c ON c.issue_id = i.id AND c.workspace_id = $1
+		     LEFT JOIN members m ON m.id = coalesce(i.assignee_id, c.agent_id)
 		WHERE i.workspace_id = $1 AND i.project_id = $2 AND`+searchClause+`
 		GROUP BY i.status`, t.ws, projectID, likeEscape(query))
 	if err != nil {
@@ -466,13 +494,16 @@ func (t *txStore) InsertEvent(e domain.Event) error {
 	if err != nil {
 		return err
 	}
-	_, err = t.tx.Exec(t.ctx, `INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes, created_at) VALUES ($1, $2, $3, $4, $5, $6)`,
-		t.ws, e.IssueID, e.ActorID, e.Kind, changes, e.At)
+	_, err = t.tx.Exec(t.ctx, `INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes, created_at, approver_id, proposal_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		t.ws, e.IssueID, e.ActorID, e.Kind, changes, e.At, nullable(e.ApproverID), nullable(e.ProposalID))
+	if isUnique(err) {
+		return domain.Conflictf("proposal_id", "That proposal has already been applied. Nothing was written this time.")
+	}
 	return err
 }
 
 func (t *txStore) Events(issueID string) ([]domain.Event, error) {
-	rows, err := t.tx.Query(t.ctx, `SELECT id, actor_id, kind, changes, created_at FROM events WHERE workspace_id = $1 AND issue_id = $2 ORDER BY id`, t.ws, issueID)
+	rows, err := t.tx.Query(t.ctx, `SELECT id, actor_id, kind, changes, created_at, coalesce(approver_id::text, ''), coalesce(proposal_id, '') FROM events WHERE workspace_id = $1 AND issue_id = $2 ORDER BY id`, t.ws, issueID)
 	if err != nil {
 		return nil, err
 	}
@@ -481,7 +512,7 @@ func (t *txStore) Events(issueID string) ([]domain.Event, error) {
 	for rows.Next() {
 		e := domain.Event{IssueID: issueID}
 		var changes []byte
-		if err := rows.Scan(&e.ID, &e.ActorID, &e.Kind, &changes, &e.At); err != nil {
+		if err := rows.Scan(&e.ID, &e.ActorID, &e.Kind, &changes, &e.At, &e.ApproverID, &e.ProposalID); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(changes, &e.Changes); err != nil {

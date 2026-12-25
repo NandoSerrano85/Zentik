@@ -11,9 +11,10 @@ import (
 )
 
 type memberJSON struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Kind string `json:"kind"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+	Approver bool   `json:"approver"`
 }
 
 type workspaceJSON struct {
@@ -27,13 +28,17 @@ type projectJSON struct {
 }
 
 type issueRowJSON struct {
-	Key             string    `json:"key"`
-	Number          int       `json:"number"`
-	Title           string    `json:"title"`
-	Status          string    `json:"status"`
-	Priority        *string   `json:"priority"`
-	AssigneeID      *string   `json:"assignee_id"`
-	BlockedBy       []string  `json:"blocked_by"`
+	Key        string   `json:"key"`
+	Number     int      `json:"number"`
+	Title      string   `json:"title"`
+	Status     string   `json:"status"`
+	Priority   *string  `json:"priority"`
+	AssigneeID *string  `json:"assignee_id"`
+	BlockedBy  []string `json:"blocked_by"`
+	// ClaimedBy is the agent holding the issue. Waiting is true while that
+	// agent waits for a person to answer its question.
+	ClaimedBy       *string   `json:"claimed_by"`
+	Waiting         bool      `json:"waiting"`
 	Version         int       `json:"version"`
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
@@ -54,6 +59,24 @@ type historyJSON struct {
 	Changes []domain.Change `json:"changes,omitempty"`
 	Text    string          `json:"text,omitempty"`
 	At      time.Time       `json:"at"`
+	// ApproverID and ProposalID are present on a change an agent proposed
+	// and a person approved.
+	ApproverID string `json:"approver_id,omitempty"`
+	ProposalID string `json:"proposal_id,omitempty"`
+}
+
+type claimJSON struct {
+	AgentID string `json:"agent_id"`
+	// Question is what the agent is waiting to hear about, or null.
+	Question *string    `json:"question"`
+	AskedAt  *time.Time `json:"asked_at"`
+}
+
+type pullRequestJSON struct {
+	Repository string `json:"repository"`
+	Number     int    `json:"number"`
+	State      string `json:"state"`
+	Checks     string `json:"checks"`
 }
 
 type issueJSON struct {
@@ -62,11 +85,13 @@ type issueJSON struct {
 	Criteria     []domain.Criterion `json:"criteria"`
 	Blockers     []blockerJSON      `json:"blockers"`
 	ImportedFrom *string            `json:"imported_from"`
+	Claim        *claimJSON         `json:"claim"`
+	PullRequests []pullRequestJSON  `json:"pull_requests"`
 	History      []historyJSON      `json:"history"`
 }
 
 func member(m domain.Member) memberJSON {
-	return memberJSON{ID: m.ID, Name: m.Name, Kind: string(m.Kind)}
+	return memberJSON{ID: m.ID, Name: m.Name, Kind: string(m.Kind), Approver: m.Approver}
 }
 
 func ptr(s string) *string {
@@ -76,13 +101,13 @@ func ptr(s string) *string {
 	return &s
 }
 
-func issueRow(i domain.Issue, blockedBy []string) issueRowJSON {
+func issueRow(i domain.Issue, blockedBy []string, claimedBy string, waiting bool) issueRowJSON {
 	if blockedBy == nil {
 		blockedBy = []string{}
 	}
 	return issueRowJSON{
 		Key: i.Key(), Number: i.Number, Title: i.Title, Status: string(i.Status), Priority: ptr(string(i.Priority)),
-		AssigneeID: ptr(i.AssigneeID), BlockedBy: blockedBy, Version: i.Version,
+		AssigneeID: ptr(i.AssigneeID), BlockedBy: blockedBy, ClaimedBy: ptr(claimedBy), Waiting: waiting, Version: i.Version,
 		CreatedAt: i.CreatedAt, UpdatedAt: i.UpdatedAt, StatusChangedAt: i.StatusChangedAt,
 	}
 }
@@ -90,13 +115,27 @@ func issueRow(i domain.Issue, blockedBy []string) issueRowJSON {
 // issue builds the full view: fields, blockers, and one history of events
 // and comments in the order they happened.
 func issue(v app.IssueView) issueJSON {
+	claimedBy, waiting := "", false
+	if v.Claim != nil {
+		claimedBy, waiting = v.Claim.AgentID, v.Claim.Paused
+	}
 	out := issueJSON{
-		issueRowJSON: issueRow(v.Issue, v.OpenBlockers()),
+		issueRowJSON: issueRow(v.Issue, v.OpenBlockers(), claimedBy, waiting),
 		Description:  v.Issue.Description,
 		Criteria:     v.Issue.Criteria,
 		Blockers:     []blockerJSON{},
 		ImportedFrom: ptr(v.Issue.ImportedFrom),
+		PullRequests: []pullRequestJSON{},
 		History:      []historyJSON{},
+	}
+	if v.Claim != nil {
+		out.Claim = &claimJSON{AgentID: v.Claim.AgentID}
+		if text, at := v.Question(); text != "" {
+			out.Claim.Question, out.Claim.AskedAt = &text, &at
+		}
+	}
+	for _, p := range v.PullRequests {
+		out.PullRequests = append(out.PullRequests, pullRequestJSON{p.Repository, p.Number, p.State, p.Checks})
 	}
 	if out.Criteria == nil {
 		out.Criteria = []domain.Criterion{}
@@ -107,7 +146,8 @@ func issue(v app.IssueView) issueJSON {
 	e, c := v.Events, v.Comments
 	for len(e) > 0 || len(c) > 0 {
 		if len(c) == 0 || (len(e) > 0 && !e[0].At.After(c[0].At)) {
-			out.History = append(out.History, historyJSON{Type: "event", ID: "e" + strconv.FormatInt(e[0].ID, 10), ActorID: e[0].ActorID, Kind: e[0].Kind, Changes: e[0].Changes, At: e[0].At})
+			out.History = append(out.History, historyJSON{Type: "event", ID: "e" + strconv.FormatInt(e[0].ID, 10), ActorID: e[0].ActorID, Kind: e[0].Kind, Changes: e[0].Changes, At: e[0].At,
+				ApproverID: e[0].ApproverID, ProposalID: e[0].ProposalID})
 			e = e[1:]
 		} else {
 			out.History = append(out.History, historyJSON{Type: "comment", ID: c[0].ID, ActorID: c[0].AuthorID, Text: c[0].Text, At: c[0].At})
@@ -222,7 +262,7 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request, a app.Actor)
 	for _, sec := range sections {
 		sj := sectionJSON{Status: string(sec.Status), Total: sec.Total, Issues: []issueRowJSON{}}
 		for _, row := range sec.Issues {
-			sj.Issues = append(sj.Issues, issueRow(row.Issue, row.BlockedBy))
+			sj.Issues = append(sj.Issues, issueRow(row.Issue, row.BlockedBy, row.ClaimedBy, row.Waiting))
 		}
 		out = append(out, sj)
 	}
@@ -378,5 +418,29 @@ func (s *Server) importJira(w http.ResponseWriter, r *http.Request, a app.Actor)
 		return err
 	}
 	writeJSON(w, http.StatusOK, res)
+	return nil
+}
+
+func (s *Server) takeBack(w http.ResponseWriter, r *http.Request, a app.Actor) error {
+	v, err := s.Service.TakeBack(r.Context(), a, r.PathValue("issue"))
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, issue(v))
+	return nil
+}
+
+func (s *Server) answer(w http.ResponseWriter, r *http.Request, a app.Actor) error {
+	var in struct {
+		Text string `json:"text"`
+	}
+	if err := readJSON(w, r, &in); err != nil {
+		return err
+	}
+	v, err := s.Service.Answer(r.Context(), a, r.PathValue("issue"), in.Text)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, issue(v))
 	return nil
 }

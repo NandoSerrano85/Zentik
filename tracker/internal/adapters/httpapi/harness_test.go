@@ -30,9 +30,17 @@ type harness struct {
 	t       *testing.T
 	handler http.Handler
 	svc     *app.Service
+	// mcpSecret is what the MCP server would present. Made afresh for each
+	// test, so no credential is written down anywhere.
+	mcpSecret string
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T) *harness { return harnessFor(t, true) }
+
+// newHarnessWithout is a tracker that was never given the MCP server's secret.
+func newHarnessWithout(t *testing.T) *harness { return harnessFor(t, false) }
+
+func harnessFor(t *testing.T, withMCP bool) *harness {
 	t.Helper()
 	url := testdb.URL(t)
 	ctx := context.Background()
@@ -49,8 +57,12 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	svc := app.New(store, nil)
+	mcpSecret := unique("mcp") + unique("-secret") + unique("-pad")
 	srv := &httpapi.Server{Service: svc, Verifier: v, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), ParseJiraCSV: jiracsv.Parse, Ready: store.Ping}
-	return &harness{t: t, handler: srv.Handler(), svc: svc}
+	if withMCP {
+		srv.MCPTokenHash = httpapi.HashMCPSecret(mcpSecret)
+	}
+	return &harness{t: t, handler: srv.Handler(), svc: svc, mcpSecret: mcpSecret}
 }
 
 func unique(prefix string) string {
@@ -64,6 +76,7 @@ type client struct {
 	h       *harness
 	subject string
 	token   string
+	headers map[string]string
 }
 
 func (h *harness) as(subject string) *client {
@@ -103,6 +116,9 @@ func (c *client) send(method, path, contentType string, body io.Reader) reply {
 	req := httptest.NewRequest(method, path, body)
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	for name, value := range c.headers {
+		req.Header.Set(name, value)
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -178,6 +194,43 @@ func (tm *team) patch(key string, fields map[string]any) reply {
 	return tm.do("PATCH", tm.base+"/issues/"+key, fields)
 }
 
+// agent adds an agent to the team and returns the MCP server acting for it:
+// the server's own secret, and the agent named in a header.
+func (tm *team) agent(name string) *client {
+	tm.h.t.Helper()
+	m := tm.addMember(domain.Agent, name, unique("agent"))
+	return tm.h.mcpFor(m.Subject)
+}
+
+// mcpFor is the MCP server acting for whoever has this subject.
+func (h *harness) mcpFor(subject string) *client {
+	return &client{h: h, subject: subject, token: h.mcpSecret, headers: map[string]string{httpapi.AgentHeader: subject}}
+}
+
+// approvedBy is the same caller, carrying a person's token as the approver.
+func (c *client) approvedBy(person *client) *client {
+	headers := map[string]string{httpapi.ApproverHeader: "Bearer " + person.token}
+	for k, v := range c.headers {
+		headers[k] = v
+	}
+	return &client{h: c.h, subject: c.subject, token: c.token, headers: headers}
+}
+
+// person adds a person to the team and signs them in.
+func (tm *team) person(name string, approver bool) *client {
+	tm.h.t.Helper()
+	c := tm.h.as(unique("sub"))
+	ctx := context.Background()
+	actor, err := tm.h.svc.ActorIn(ctx, domain.Identity{Subject: tm.subject}, tm.slug)
+	if err != nil {
+		tm.h.t.Fatal(err)
+	}
+	if _, err := tm.h.svc.AddMember(ctx, actor, domain.Person, name, c.subject, approver); err != nil {
+		tm.h.t.Fatal(err)
+	}
+	return c
+}
+
 // addMember adds someone through the service, as the command line does.
 func (tm *team) addMember(kind domain.MemberKind, name, subject string) domain.Member {
 	tm.h.t.Helper()
@@ -186,7 +239,7 @@ func (tm *team) addMember(kind domain.MemberKind, name, subject string) domain.M
 	if err != nil {
 		tm.h.t.Fatal(err)
 	}
-	m, err := tm.h.svc.AddMember(ctx, actor, kind, name, subject)
+	m, err := tm.h.svc.AddMember(ctx, actor, kind, name, subject, false)
 	if err != nil {
 		tm.h.t.Fatal(err)
 	}
