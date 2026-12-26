@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -42,18 +43,105 @@ func (t *txStore) DeleteClaim(issueID string) error {
 	return err
 }
 
-func (t *txStore) SetClaimPaused(issueID string, paused bool) error {
-	_, err := t.tx.Exec(t.ctx, `UPDATE claims SET paused = $3 WHERE workspace_id = $1 AND issue_id = $2`, t.ws, issueID, paused)
+func (t *txStore) PauseClaim(issueID string) error {
+	_, err := t.tx.Exec(t.ctx, `UPDATE claims SET paused = true WHERE workspace_id = $1 AND issue_id = $2`, t.ws, issueID)
 	return err
 }
 
-func (t *txStore) LinkPullRequest(issueID string, pr domain.PullRequest) (bool, error) {
+func (t *txStore) ResumeClaim(issueID string, until time.Time) error {
+	_, err := t.tx.Exec(t.ctx, `UPDATE claims SET paused = false, expires_at = $3 WHERE workspace_id = $1 AND issue_id = $2`, t.ws, issueID, until)
+	return err
+}
+
+func (t *txStore) RenewClaim(agentID string, now, until time.Time) error {
+	_, err := t.tx.Exec(t.ctx, `UPDATE claims SET expires_at = $4 WHERE workspace_id = $1 AND agent_id = $2 AND NOT paused AND expires_at > $3`,
+		t.ws, agentID, now, until)
+	return translate(err)
+}
+
+func (t *txStore) RunOutClaims(now time.Time) ([]ports.RunOut, error) {
+	rows, err := t.tx.Query(t.ctx, `
+		SELECT c.issue_id, c.agent_id, c.expires_at, p.key, i.number
+		FROM claims c JOIN issues i ON i.id = c.issue_id AND i.workspace_id = c.workspace_id
+		     JOIN projects p ON p.id = i.project_id AND p.workspace_id = c.workspace_id
+		WHERE c.workspace_id = $1 AND NOT c.paused AND c.expires_at <= $2
+		ORDER BY c.issue_id`, t.ws, now)
+	if err != nil {
+		return nil, translate(err)
+	}
+	defer rows.Close()
+	var out []ports.RunOut
+	for rows.Next() {
+		var r ports.RunOut
+		if err := rows.Scan(&r.Claim.IssueID, &r.Claim.AgentID, &r.Claim.ExpiresAt, &r.ProjectKey, &r.Number); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// EndClaimIfRunOut asks again as it deletes: a claim renewed since it was
+// listed has a later end, and stays.
+func (t *txStore) EndClaimIfRunOut(issueID string, now time.Time) (bool, error) {
+	tag, err := t.tx.Exec(t.ctx, `DELETE FROM claims WHERE workspace_id = $1 AND issue_id = $2 AND NOT paused AND expires_at <= $3`, t.ws, issueID, now)
+	return err == nil && tag.RowsAffected() == 1, translate(err)
+}
+
+func (t *txStore) LinkPullRequest(issueID string, pr domain.PullRequest, seen time.Time) (bool, error) {
 	var linked string
 	err := t.tx.QueryRow(t.ctx, `
-		INSERT INTO pull_requests (workspace_id, issue_id, repository, number, state) VALUES ($1, $2, $3, $4, 'open')
+		INSERT INTO pull_requests (workspace_id, issue_id, repository, number, state, github_updated_at) VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (workspace_id, repository, number) DO UPDATE SET updated_at = pull_requests.updated_at
-		RETURNING issue_id::text`, t.ws, issueID, pr.Repository, pr.Number).Scan(&linked)
-	return err == nil && linked == issueID, err
+		RETURNING issue_id::text`, t.ws, issueID, pr.Repository, pr.Number, pr.State, timeOrNull(seen)).Scan(&linked)
+	return err == nil && linked == issueID, translate(err)
+}
+
+func (t *txStore) PullRequestLink(repository string, number int) (*ports.PullLink, error) {
+	var l ports.PullLink
+	var seen *time.Time
+	err := t.tx.QueryRow(t.ctx, `
+		SELECT pr.issue_id, p.key, i.number, pr.state, pr.github_updated_at
+		FROM pull_requests pr JOIN issues i ON i.id = pr.issue_id AND i.workspace_id = pr.workspace_id
+		     JOIN projects p ON p.id = i.project_id AND p.workspace_id = pr.workspace_id
+		WHERE pr.workspace_id = $1 AND pr.repository = $2 AND pr.number = $3`, t.ws, repository, number).
+		Scan(&l.IssueID, &l.ProjectKey, &l.Number, &l.State, &seen)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, translate(err)
+	}
+	if seen != nil {
+		l.SeenAt = *seen
+	}
+	return &l, nil
+}
+
+func (t *txStore) SetPullRequestState(repository string, number int, state string, seen time.Time) error {
+	_, err := t.tx.Exec(t.ctx, `UPDATE pull_requests SET state = $4, github_updated_at = $5, updated_at = now() WHERE workspace_id = $1 AND repository = $2 AND number = $3`,
+		t.ws, repository, number, state, timeOrNull(seen))
+	return translate(err)
+}
+
+func timeOrNull(at time.Time) *time.Time {
+	if at.IsZero() {
+		return nil
+	}
+	return &at
+}
+
+func (t *txStore) WorkspaceExists() (bool, error) {
+	var found bool
+	err := t.tx.QueryRow(t.ctx, `SELECT EXISTS (SELECT 1 FROM workspaces WHERE id = $1)`, t.ws).Scan(&found)
+	return found, translate(err)
+}
+
+// RecordDelivery relies on the table's key: the same delivery a second time
+// inserts nothing, and that is the answer.
+func (t *txStore) RecordDelivery(id string) (bool, error) {
+	tag, err := t.tx.Exec(t.ctx, `INSERT INTO github_deliveries (workspace_id, delivery_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, t.ws, id)
+	return err == nil && tag.RowsAffected() == 1, translate(err)
 }
 
 func (t *txStore) PullRequests(issueID string) ([]domain.PullRequest, error) {
@@ -145,4 +233,55 @@ func (t *txStore) ProposalApplied(proposalID string) (*domain.Applied, error) {
 		return nil, translate(err)
 	}
 	return &a, nil
+}
+
+// GateReport asks history two questions. The second repeats, as a query
+// over what is stored, the rule the events trigger holds as each row is
+// written: the two are kept in step by a test that writes around the
+// trigger and expects to be found here.
+func (t *txStore) GateReport() (ports.GateReport, error) {
+	var r ports.GateReport
+	err := t.tx.QueryRow(t.ctx, `
+		SELECT coalesce(array_agg(p.key || '-' || i.number ORDER BY p.key, i.number), '{}')
+		FROM issues i JOIN projects p ON p.id = i.project_id AND p.workspace_id = i.workspace_id
+		WHERE i.workspace_id = $1 AND i.status = 'done'
+		  AND EXISTS (SELECT 1 FROM events e JOIN members m ON m.id = e.actor_id AND m.workspace_id = e.workspace_id
+		              WHERE e.workspace_id = $1 AND e.issue_id = i.id AND m.kind = 'agent' AND e.kind = 'claimed')
+		  AND EXISTS (SELECT 1 FROM events e
+		              WHERE e.workspace_id = $1 AND e.issue_id = i.id
+		                AND (e.kind = 'submitted' OR (e.kind = 'pull_request_merged'
+		                                              AND e.changes @> '[{"field":"holder","new":null}]')))`, t.ws).Scan(&r.Finished)
+	if err != nil {
+		return r, translate(err)
+	}
+	err = t.tx.QueryRow(t.ctx, `
+		SELECT count(*) FILTER (WHERE NOT bad), coalesce(array_agg(line ORDER BY id) FILTER (WHERE bad), '{}')
+		FROM (
+		  SELECT e.id, p.key || '-' || i.number || ': ' || e.kind || ' by ' || m.name || ' at ' || to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS line,
+		         (e.approver_id IS NULL OR a.id IS NULL OR a.kind <> 'person' OR NOT a.approver) AS bad
+		  FROM events e
+		  JOIN members m ON m.id = e.actor_id AND m.workspace_id = e.workspace_id
+		  JOIN issues i ON i.id = e.issue_id AND i.workspace_id = e.workspace_id
+		  JOIN projects p ON p.id = i.project_id AND p.workspace_id = e.workspace_id
+		  LEFT JOIN members a ON a.id = e.approver_id AND a.workspace_id = e.workspace_id
+		  WHERE e.workspace_id = $1 AND m.kind = 'agent'
+		    AND (e.approver_id IS NOT NULL
+		         OR e.kind NOT IN ('claimed', 'released', 'submitted', 'asked', 'expired')
+		         OR EXISTS (SELECT 1 FROM jsonb_array_elements(e.changes) c
+		                    WHERE jsonb_typeof(c) IS DISTINCT FROM 'object' OR c->>'field' IS NULL
+		                       OR c->>'field' NOT IN ('status', 'holder', 'question', 'pull_request')))
+		) risky`, t.ws).Scan(&r.Approved, &r.Unapproved)
+	if err != nil {
+		return r, translate(err)
+	}
+	// What GitHub's report of a merge finished. Nobody here approved these:
+	// the list is for checking against the repository's branch rules.
+	err = t.tx.QueryRow(t.ctx, `
+		SELECT coalesce(array_agg(p.key || '-' || i.number || ': merged by ' || coalesce(e.github_login, 'someone GitHub did not name') || ' at '
+		                          || to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') ORDER BY e.id), '{}')
+		FROM events e
+		JOIN issues i ON i.id = e.issue_id AND i.workspace_id = e.workspace_id
+		JOIN projects p ON p.id = i.project_id AND p.workspace_id = e.workspace_id
+		WHERE e.workspace_id = $1 AND e.kind = 'pull_request_merged' AND e.changes @> '[{"field":"status","new":"done"}]'`, t.ws).Scan(&r.Merged)
+	return r, translate(err)
 }

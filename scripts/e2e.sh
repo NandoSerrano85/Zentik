@@ -45,6 +45,10 @@ mkdir -m 700 "$work/mcp"
 ZENTIK_MCP_TOKEN_SHA256="$("$work/tracker" hash-secret < "$work/mcp/secret")"
 export ZENTIK_MCP_TOKEN_SHA256
 printf '[limits]\ncalls_per_minute = 600\nall_users_calls_per_minute = 6000\npending_change_minutes = 10\napproval_token_minutes = 5\nsearch_cursor_minutes = 10\n' > "$work/mcp/limits.toml"
+# The secret GitHub would sign its deliveries with, made here the same way.
+# The checks sign their own deliveries with it.
+(umask 077 && head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$work/mcp/github-secret")
+export ZENTIK_GITHUB_WEBHOOK_SECRET_FILE="$work/mcp/github-secret"
 export ZENTIK_APPROVALS_URL="http://127.0.0.1:$APPROVALS_PORT"
 # For the checks, which run agents of their own through the same server.
 export ZENTIK_E2E_MCP_BIN="$mcp" ZENTIK_E2E_MCP_DIR="$work/mcp" ZENTIK_E2E_TRACKER_BIN="$work/tracker"

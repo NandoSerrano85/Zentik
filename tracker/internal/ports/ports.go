@@ -4,6 +4,7 @@ package ports
 
 import (
 	"context"
+	"time"
 
 	"github.com/NandoSerrano85/Zentik/tracker/internal/domain"
 )
@@ -31,6 +32,41 @@ type Store interface {
 	// approved. approverID is that person's member id; the database checks
 	// it again and refuses a risky write by an agent without it.
 	InWorkspaceApproved(ctx context.Context, workspaceID, subject, approverID string, fn func(Tx) error) error
+	// InWorkspaceFromGitHub runs fn for a delivery from GitHub. No member is
+	// acting. The database lets such a transaction move an issue's status,
+	// change who holds it and record a pull request, and refuses anything
+	// else it tries to write.
+	InWorkspaceFromGitHub(ctx context.Context, workspaceID string, fn func(Tx) error) error
+}
+
+// GateReport is what a workspace's history says about the two things the
+// phase 3 gate asks of real use.
+type GateReport struct {
+	// Finished lists the issues an agent took from Ready and handed over
+	// for review, and that are Done now.
+	Finished []string
+	// Approved counts the changes agents made that needed an approver and
+	// name one.
+	Approved int
+	// Unapproved lists every change by an agent that needed an approver and
+	// names none, or names someone who may not approve. The database
+	// refuses to write one, so this is empty unless a rule was got around.
+	Unapproved []string
+	// Merged lists the issues a merge on GitHub moved to Done, with who
+	// merged. No approver is recorded for these here: whether a person
+	// stood behind each is the repository's branch rules.
+	Merged []string
+}
+
+// PullLink is a pull request already recorded, with the issue it is on.
+type PullLink struct {
+	IssueID    string
+	ProjectKey string
+	Number     int // the issue's number
+	State      string
+	// SeenAt is the time GitHub put on the pull request when its state was
+	// last read from a delivery. It is zero for one only an agent reported.
+	SeenAt time.Time
 }
 
 // IssueRow is an issue as a list shows it.
@@ -41,6 +77,13 @@ type IssueRow struct {
 	// that agent waits for a person to answer its question.
 	ClaimedBy string
 	Waiting   bool
+}
+
+// RunOut is a claim whose time has passed, with the key of its issue.
+type RunOut struct {
+	Claim      domain.Claim
+	ProjectKey string
+	Number     int
 }
 
 // BlockerRef is an issue another issue waits on.
@@ -105,7 +148,19 @@ type Tx interface {
 	// agent already holds another: the database allows one of each.
 	InsertClaim(c domain.Claim) (bool, error)
 	DeleteClaim(issueID string) error
-	SetClaimPaused(issueID string, paused bool) error
+	// PauseClaim stops a claim's time while its agent waits for an answer.
+	PauseClaim(issueID string) error
+	// ResumeClaim ends the pause and gives the claim a new end.
+	ResumeClaim(issueID string, until time.Time) error
+	// RenewClaim gives the claim an agent holds a new end. A claim that is
+	// paused, or whose time has already passed, is left as it is: running
+	// out is not undone by coming back.
+	RenewClaim(agentID string, now, until time.Time) error
+	// RunOutClaims lists the claims whose time has passed, in a fixed order.
+	RunOutClaims(now time.Time) ([]RunOut, error)
+	// EndClaimIfRunOut removes the claim on an issue if its time has still
+	// passed, and reports whether it did. Call it with the issue locked.
+	EndClaimIfRunOut(issueID string, now time.Time) (bool, error)
 
 	// LockProposal makes this transaction the only one applying this
 	// proposal until it ends. Taken before anything is read, so that the same
@@ -115,9 +170,26 @@ type Tx interface {
 	// ProposalApplied is the change already in history for this proposal:
 	// the issue it wrote and who approved it. Nil when there is none.
 	ProposalApplied(proposalID string) (*domain.Applied, error)
-	// LinkPullRequest records a pull request for an issue. It reports false
-	// when that pull request is already linked to another issue.
-	LinkPullRequest(issueID string, pr domain.PullRequest) (bool, error)
+	// LinkPullRequest records a pull request for an issue, in the state it
+	// names. seen is GitHub's time on it, or zero when an agent reported
+	// it. It reports false when that pull request is already linked to
+	// another issue.
+	LinkPullRequest(issueID string, pr domain.PullRequest, seen time.Time) (bool, error)
+	// PullRequestLink finds a recorded pull request, or nil.
+	PullRequestLink(repository string, number int) (*PullLink, error)
+	// SetPullRequestState records how a pull request stands as of seen.
+	SetPullRequestState(repository string, number int, state string, seen time.Time) error
+	// ProjectsLinkedTo lists the projects whose repository this is.
+	ProjectsLinkedTo(repository string) ([]domain.Project, error)
+	SetProjectRepository(projectID, repository string) error
+	// GateReport reads the whole workspace's history.
+	GateReport() (GateReport, error)
+	// WorkspaceExists reports whether the workspace this transaction names
+	// is there at all.
+	WorkspaceExists() (bool, error)
+	// RecordDelivery notes that a delivery from GitHub arrived. It reports
+	// false when the same delivery was recorded before.
+	RecordDelivery(id string) (first bool, err error)
 	PullRequests(issueID string) ([]domain.PullRequest, error)
 
 	// ReadyForAgents lists issues an agent may take: Ready, held by nobody,

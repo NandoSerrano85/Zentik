@@ -88,6 +88,7 @@ func fill(t *testing.T, s *Store) tenant {
 			`INSERT INTO comments (workspace_id, issue_id, author_id, body) VALUES ($1, $2, $4, 'A comment')`,
 			`INSERT INTO events (workspace_id, issue_id, actor_id, kind) VALUES ($1, $2, $4, 'created')`,
 			`INSERT INTO pull_requests (workspace_id, issue_id, repository, number, state) VALUES ($1, $2, 'acme/checkout', 88, 'open')`,
+			`INSERT INTO github_deliveries (workspace_id, delivery_id) VALUES ($1, 'a-delivery')`,
 		} {
 			q2, used := bind(q, tn.ws, tn.issue, tn.other, tn.person, tn.agent)
 			if _, err := tx.Exec(ctx, q2, used...); err != nil {
@@ -183,15 +184,16 @@ func TestAnotherWorkspacesRowsCannotBeReadOrChanged(t *testing.T) {
 	// workspace. A table missing from this map fails the test.
 	type probe struct{ wsCol, update, insert string }
 	probes := map[string]probe{
-		"workspaces":    {"id", `name = name`, `INSERT INTO workspaces (id, slug, name) VALUES (gen_random_uuid(), 'planted-' || left(md5(random()::text), 12), 'Planted')`},
-		"members":       {"workspace_id", `name = name`, `INSERT INTO members (workspace_id, kind, name) VALUES ($1, 'person', 'Planted')`},
-		"projects":      {"workspace_id", `name = name`, `INSERT INTO projects (workspace_id, key, name) VALUES ($1, 'PLANT', 'Planted')`},
-		"issues":        {"workspace_id", `title = title`, `INSERT INTO issues (workspace_id, project_id, number, title, status) VALUES ($1, $2, 99, 'Planted', 'ready')`},
-		"blockers":      {"workspace_id", `created_at = created_at`, `INSERT INTO blockers (workspace_id, issue_id, blocked_by_id) VALUES ($1, $4, $3)`},
-		"claims":        {"workspace_id", `paused = paused`, `INSERT INTO claims (workspace_id, issue_id, agent_id, expires_at) VALUES ($1, $4, $5, now())`},
-		"comments":      {"workspace_id", `body = body`, `INSERT INTO comments (workspace_id, issue_id, author_id, body) VALUES ($1, $3, $6, 'Planted')`},
-		"events":        {"workspace_id", `kind = kind`, `INSERT INTO events (workspace_id, issue_id, actor_id, kind) VALUES ($1, $3, $6, 'created')`},
-		"pull_requests": {"workspace_id", `state = state`, `INSERT INTO pull_requests (workspace_id, issue_id, repository, number, state) VALUES ($1, $3, 'acme/checkout', 99, 'open')`},
+		"workspaces":        {"id", `name = name`, `INSERT INTO workspaces (id, slug, name) VALUES (gen_random_uuid(), 'planted-' || left(md5(random()::text), 12), 'Planted')`},
+		"members":           {"workspace_id", `name = name`, `INSERT INTO members (workspace_id, kind, name) VALUES ($1, 'person', 'Planted')`},
+		"projects":          {"workspace_id", `name = name`, `INSERT INTO projects (workspace_id, key, name) VALUES ($1, 'PLANT', 'Planted')`},
+		"issues":            {"workspace_id", `title = title`, `INSERT INTO issues (workspace_id, project_id, number, title, status) VALUES ($1, $2, 99, 'Planted', 'ready')`},
+		"blockers":          {"workspace_id", `created_at = created_at`, `INSERT INTO blockers (workspace_id, issue_id, blocked_by_id) VALUES ($1, $4, $3)`},
+		"claims":            {"workspace_id", `paused = paused`, `INSERT INTO claims (workspace_id, issue_id, agent_id, expires_at) VALUES ($1, $4, $5, now())`},
+		"comments":          {"workspace_id", `body = body`, `INSERT INTO comments (workspace_id, issue_id, author_id, body) VALUES ($1, $3, $6, 'Planted')`},
+		"events":            {"workspace_id", `kind = kind`, `INSERT INTO events (workspace_id, issue_id, actor_id, kind) VALUES ($1, $3, $6, 'created')`},
+		"pull_requests":     {"workspace_id", `state = state`, `INSERT INTO pull_requests (workspace_id, issue_id, repository, number, state) VALUES ($1, $3, 'acme/checkout', 99, 'open')`},
+		"github_deliveries": {"workspace_id", `received_at = received_at`, `INSERT INTO github_deliveries (workspace_id, delivery_id) VALUES ($1, 'planted-delivery')`},
 	}
 	args := []any{theirs.ws, theirs.project, theirs.issue, theirs.other, theirs.agent, theirs.person}
 
@@ -317,7 +319,7 @@ func TestTheServersRoleIsNotPrivileged(t *testing.T) {
 	}
 	tn := fill(t, s)
 	// Nothing the product does deletes these, so the role cannot.
-	for _, table := range []string{"issues", "comments", "events", "projects", "members", "workspaces", "pull_requests"} {
+	for _, table := range []string{"issues", "comments", "events", "projects", "members", "workspaces", "pull_requests", "github_deliveries"} {
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 			if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
 				return err
@@ -802,5 +804,284 @@ func TestTheDatabaseRefusesAnAgentsUnapprovedChange(t *testing.T) {
 		if code(err) != insufficientPrivilege {
 			t.Fatalf("an approver from an earlier transaction was still in force: %v", err)
 		}
+	}
+}
+
+// A delivery from GitHub has no member behind it. Whatever the server's code
+// does while handling one, the database lets it move an issue's status,
+// change who holds it and record a pull request, and nothing else. And
+// history with no member as its actor is written at no other time.
+func TestTheDatabaseLimitsWhatADeliveryFromGitHubWrites(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	tn := fill(t, s)
+
+	// from runs one statement in a transaction marked as GitHub's, or, with
+	// via empty, in an ordinary one acting for subject.
+	from := func(via, subject, sql string, args ...any) error {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := s.scope(ctx, tx, tn.ws, subject); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `SELECT set_config('app.via', $1, true)`, via); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, sql, args...)
+			return err
+		})
+	}
+	refused := map[string]struct {
+		sql  string
+		args []any
+	}{
+		"create an issue":                      {`INSERT INTO issues (workspace_id, project_id, number, title, status) VALUES ($1, $2, 71, 'From GitHub', 'backlog')`, []any{tn.ws, tn.project}},
+		"change the title":                     {`UPDATE issues SET title = 'Renamed' WHERE id = $1`, []any{tn.other}},
+		"change the description":               {`UPDATE issues SET description = 'Rewritten' WHERE id = $1`, []any{tn.other}},
+		"change the criteria":                  {`UPDATE issues SET criteria = '[{"text":"x","done":true}]' WHERE id = $1`, []any{tn.other}},
+		"change the priority":                  {`UPDATE issues SET priority = 'urgent' WHERE id = $1`, []any{tn.other}},
+		"change the assignee":                  {`UPDATE issues SET assignee_id = $2 WHERE id = $1`, []any{tn.other, tn.person}},
+		"move it to another project's numbers": {`UPDATE issues SET number = 500 WHERE id = $1`, []any{tn.other}},
+		"add a comment":                        {`INSERT INTO comments (workspace_id, issue_id, author_id, body) VALUES ($1, $2, $3, 'From GitHub')`, []any{tn.ws, tn.other, tn.person}},
+		"add a blocker":                        {`INSERT INTO blockers (workspace_id, issue_id, blocked_by_id) VALUES ($1, $3, $2)`, []any{tn.ws, tn.issue, tn.other}},
+		"remove a blocker":                     {`DELETE FROM blockers WHERE workspace_id = $1`, []any{tn.ws}},
+		"add a member":                         {`INSERT INTO members (workspace_id, kind, name, subject, approver) VALUES ($1::uuid, 'person', 'From GitHub', 'github:' || $1::text, true)`, []any{tn.ws}},
+		"make a member an approver":            {`UPDATE members SET approver = true WHERE id = $1`, []any{tn.plain}},
+		"add a project":                        {`INSERT INTO projects (workspace_id, key, name) VALUES ($1, 'GH', 'From GitHub')`, []any{tn.ws}},
+		"link another repository":              {`UPDATE projects SET repository = 'stranger/checkout' WHERE id = $1`, []any{tn.project}},
+		"rename the workspace":                 {`UPDATE workspaces SET name = 'From GitHub' WHERE id = $1`, []any{tn.ws}},
+		"write history as a member":            {`INSERT INTO events (workspace_id, issue_id, actor_id, kind) VALUES ($1, $2, $3, 'changed')`, []any{tn.ws, tn.other, tn.person}},
+		"write history as an agent":            {`INSERT INTO events (workspace_id, issue_id, actor_id, kind) VALUES ($1, $2, $3, 'claimed')`, []any{tn.ws, tn.other, tn.agent}},
+		"name an approver":                     {`INSERT INTO events (workspace_id, issue_id, kind, approver_id, proposal_id) VALUES ($1, $2, 'pull_request_merged', $3, 'chg_forged')`, []any{tn.ws, tn.other, tn.person}},
+		"record a change to a title":           {`INSERT INTO events (workspace_id, issue_id, kind, changes) VALUES ($1, $2, 'pull_request_opened', '[{"field":"title","old":"a","new":"b"}]')`, []any{tn.ws, tn.other}},
+		"record a change to an assignee":       {`INSERT INTO events (workspace_id, issue_id, kind, changes) VALUES ($1, $2, 'pull_request_opened', '[{"field":"status","old":"ready","new":"done"},{"field":"assignee_id","old":null,"new":"x"}]')`, []any{tn.ws, tn.other}},
+		"record a change that names no field":  {`INSERT INTO events (workspace_id, issue_id, kind, changes) VALUES ($1, $2, 'pull_request_opened', '[{"old":"a title","new":"another"}]')`, []any{tn.ws, tn.other}},
+		"record a change with a null field":    {`INSERT INTO events (workspace_id, issue_id, kind, changes) VALUES ($1, $2, 'pull_request_opened', '[{"field":null,"old":"a","new":"b"}]')`, []any{tn.ws, tn.other}},
+		"record a change that is not an entry": {`INSERT INTO events (workspace_id, issue_id, kind, changes) VALUES ($1, $2, 'pull_request_opened', '[{"field":"status","old":"ready","new":"done"},"title: a to b"]')`, []any{tn.ws, tn.other}},
+		"record changes that are not a list":   {`INSERT INTO events (workspace_id, issue_id, kind, changes) VALUES ($1, $2, 'pull_request_opened', '{"field":"title","old":"a","new":"b"}')`, []any{tn.ws, tn.other}},
+		"give an agent a claim":                {`INSERT INTO claims (workspace_id, issue_id, agent_id, expires_at) VALUES ($1, $2, $3, now() + interval '30 minutes')`, []any{tn.ws, tn.other, tn.spare}},
+		"renew a claim":                        {`UPDATE claims SET expires_at = now() + interval '1 day' WHERE workspace_id = $1`, []any{tn.ws}},
+		"pause a claim":                        {`UPDATE claims SET paused = true WHERE workspace_id = $1`, []any{tn.ws}},
+		"give a claim to another agent":        {`UPDATE claims SET agent_id = $2 WHERE workspace_id = $1`, []any{tn.ws, tn.spare}},
+		"write a kind that is a member's":      {`INSERT INTO events (workspace_id, issue_id, kind) VALUES ($1, $2, 'changed')`, []any{tn.ws, tn.other}},
+		"name a login that is not one":         {`INSERT INTO events (workspace_id, issue_id, kind, github_login) VALUES ($1, $2, 'pull_request_opened', '<script>')`, []any{tn.ws, tn.other}},
+		"delete the record of a delivery":      {`DELETE FROM github_deliveries WHERE workspace_id = $1`, []any{tn.ws}},
+		"delete a pull request":                {`DELETE FROM pull_requests WHERE workspace_id = $1`, []any{tn.ws}},
+		"delete history":                       {`DELETE FROM events WHERE workspace_id = $1`, []any{tn.ws}},
+	}
+	for what, c := range refused {
+		if err := from("github", "", c.sql, c.args...); code(err) != insufficientPrivilege && code(err) != checkViolation {
+			t.Errorf("a delivery from GitHub tried to %s: %v, want a refusal", what, err)
+		}
+	}
+	// Outside a delivery, nobody writes history without a member, and
+	// nobody uses GitHub's kinds or names a GitHub login.
+	for what, c := range map[string]struct {
+		subject, sql string
+		args         []any
+	}{
+		"a person, with no actor":         {"rls:" + tn.ws, `INSERT INTO events (workspace_id, issue_id, kind) VALUES ($1, $2, 'pull_request_merged')`, []any{tn.ws, tn.other}},
+		"an agent, with no actor":         {tn.agentSubject, `INSERT INTO events (workspace_id, issue_id, kind) VALUES ($1, $2, 'pull_request_merged')`, []any{tn.ws, tn.other}},
+		"nobody, with no actor":           {"", `INSERT INTO events (workspace_id, issue_id, kind) VALUES ($1, $2, 'changes_requested')`, []any{tn.ws, tn.other}},
+		"a person, under GitHub's kind":   {"rls:" + tn.ws, `INSERT INTO events (workspace_id, issue_id, actor_id, kind) VALUES ($1, $2, $3, 'pull_request_merged')`, []any{tn.ws, tn.other, tn.person}},
+		"an agent, under GitHub's kind":   {tn.agentSubject, `INSERT INTO events (workspace_id, issue_id, actor_id, kind) VALUES ($1, $2, $3, 'pull_request_merged')`, []any{tn.ws, tn.other, tn.agent}},
+		"a person, naming a GitHub login": {"rls:" + tn.ws, `INSERT INTO events (workspace_id, issue_id, actor_id, kind, github_login) VALUES ($1, $2, $3, 'changed', 'octocat')`, []any{tn.ws, tn.other, tn.person}},
+	} {
+		if err := from("", c.subject, c.sql, c.args...); code(err) != insufficientPrivilege && code(err) != checkViolation {
+			t.Errorf("%s: %v, want a refusal", what, err)
+		}
+	}
+	// Any other word in the setting is not GitHub.
+	if err := from("GitHub", "", `INSERT INTO events (workspace_id, issue_id, kind) VALUES ($1, $2, 'pull_request_merged')`, tn.ws, tn.other); code(err) != insufficientPrivilege {
+		t.Errorf("a transaction marked with another word wrote history with no actor: %v", err)
+	}
+
+	// An agent's own routine entry is held to the same shape: each change
+	// names its field, and the field is one an agent may record.
+	for what, changes := range map[string]string{
+		"names no field":   `[{"old":"a title","new":"another"}]`,
+		"has a null field": `[{"field":null,"old":"a","new":"b"}]`,
+		"is not an entry":  `[{"field":"status","old":"ready","new":"in_progress"},"title: a to b"]`,
+		"is not a list":    `{"field":"title","old":"a","new":"b"}`,
+	} {
+		err := from("", tn.agentSubject, `INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes) VALUES ($1, $2, $3, 'claimed', $4::jsonb)`, tn.ws, tn.other, tn.agent, changes)
+		if code(err) != insufficientPrivilege && code(err) != checkViolation {
+			t.Errorf("an agent's routine entry whose change %s: %v, want a refusal", what, err)
+		}
+	}
+
+	// Nothing above was written.
+	var title, status string
+	var events, comments, members, projects int
+	var holder string
+	held := func() string {
+		t.Helper()
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `SELECT string_agg(issue_id::text || ' ' || agent_id::text || ' ' || (NOT paused)::text || ' ' || (expires_at < now() + interval '31 minutes')::text, ',') FROM claims`).Scan(&holder)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return holder
+	}
+	if got, want := held(), tn.issue+" "+tn.agent+" true true"; got != want {
+		t.Errorf("after the refusals the claims read %q, want %q", got, want)
+	}
+	read := func() {
+		t.Helper()
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `SELECT title, status, (SELECT count(*) FROM events), (SELECT count(*) FROM comments), (SELECT count(*) FROM members), (SELECT count(*) FROM projects) FROM issues WHERE id = $1`, tn.other).
+				Scan(&title, &status, &events, &comments, &members, &projects)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if read(); title != "An issue" || status != "ready" || events != 1 || comments != 1 || members != 4 || projects != 1 {
+		t.Errorf("after the refusals: title %q, status %q, %d events, %d comments, %d members, %d projects", title, status, events, comments, members, projects)
+	}
+
+	// What a delivery may write, it can.
+	for what, c := range map[string]struct {
+		sql  string
+		args []any
+	}{
+		"move a status":         {`UPDATE issues SET status = 'in_review', version = version + 1 WHERE id = $1`, []any{tn.other}},
+		"end a claim":           {`DELETE FROM claims WHERE workspace_id = $1 AND issue_id = $2`, []any{tn.ws, tn.issue}},
+		"record a pull request": {`INSERT INTO pull_requests (workspace_id, issue_id, repository, number, state) VALUES ($1, $2, 'acme/checkout', 89, 'open')`, []any{tn.ws, tn.other}},
+		"record the delivery":   {`INSERT INTO github_deliveries (workspace_id, delivery_id) VALUES ($1, 'another-delivery')`, []any{tn.ws}},
+		"write its own history": {`INSERT INTO events (workspace_id, issue_id, kind, github_login, changes) VALUES ($1, $2, 'pull_request_opened', 'octocat', '[{"field":"status","old":"ready","new":"in_review"},{"field":"holder","old":"x","new":null},{"field":"pull_request","old":null,"new":"acme/checkout#89"}]')`, []any{tn.ws, tn.other}},
+	} {
+		if err := from("github", "", c.sql, c.args...); err != nil {
+			t.Errorf("a delivery from GitHub could not %s: %v", what, err)
+		}
+	}
+	if read(); status != "in_review" || events != 2 {
+		t.Errorf("after what a delivery may write: status %q, %d events", status, events)
+	}
+}
+
+// The gate report finds a risky change with no approver if one is ever
+// stored. The database refuses to store one, so this test writes around the
+// trigger, as only a superuser can, and expects the report to say so. That
+// keeps the report's query in step with the trigger's rule.
+func TestTheGateReportFindsAChangeWithNoApprover(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	tn := fill(t, s)
+	report := func() ports.GateReport {
+		t.Helper()
+		var r ports.GateReport
+		err := s.InWorkspace(ctx, tn.ws, "rls:"+tn.ws, func(tx ports.Tx) (err error) {
+			r, err = tx.GateReport()
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	// What agents may do by themselves, and an approved change, are fine.
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := s.scope(ctx, tx, tn.ws, tn.agentSubject); err != nil {
+			return err
+		}
+		for _, kind := range []string{"claimed", "asked", "submitted", "released", "expired"} {
+			if _, err := tx.Exec(ctx, `INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes) VALUES ($1, $2, $3, $4, '[{"field":"status","old":"ready","new":"in_progress"}]')`, tn.ws, tn.issue, tn.agent, kind); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.approver_id', $1, true)`, tn.person); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes, approver_id, proposal_id) VALUES ($1, $2, $3, 'changed', '[{"field":"priority","old":null,"new":"low"}]', $4, 'chg_fine')`, tn.ws, tn.issue, tn.agent, tn.person)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := report(); r.Approved != 1 || len(r.Unapproved) != 0 {
+		t.Fatalf("with nothing wrong: %d approved, unapproved %v", r.Approved, r.Unapproved)
+	}
+
+	owner, err := pgx.Connect(ctx, testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close(ctx)
+	around := []string{
+		// A risky kind with no approver.
+		`INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes) VALUES ($1, $2, $3, 'changed', '[{"field":"priority","old":null,"new":"urgent"}]')`,
+		// A routine kind that hides a risky field.
+		`INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes) VALUES ($1, $2, $3, 'claimed', '[{"field":"title","old":"a","new":"b"}]')`,
+		// An approver who is an agent.
+		`INSERT INTO events (workspace_id, issue_id, actor_id, kind, approver_id, proposal_id) VALUES ($1, $2, $3, 'changed', $3, 'chg_self')`,
+		// An approver who is a person, but not one who may approve.
+		`INSERT INTO events (workspace_id, issue_id, actor_id, kind, approver_id, proposal_id) SELECT $1, $2, $3, 'changed', m.id, 'chg_plain' FROM members m WHERE m.workspace_id = $1 AND m.name = 'Plain'`,
+		// A routine kind whose change names no field, and so says nothing
+		// of what it changed.
+		`INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes) VALUES ($1, $2, $3, 'claimed', '[{"old":"a title","new":"another"}]')`,
+		// One whose change is not an entry at all.
+		`INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes) VALUES ($1, $2, $3, 'released', '["title: a to b"]')`,
+	}
+	for n, sql := range around {
+		tx, err := owner.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.workspace_id', $1, true), set_config('session_replication_role', 'replica', true)`, tn.ws); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, sql, tn.ws, tn.other, tn.agent); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if r := report(); len(r.Unapproved) != n+1 || r.Approved != 1 {
+			t.Fatalf("after writing %d around the trigger: %d approved, unapproved %v", n+1, r.Approved, r.Unapproved)
+		}
+	}
+	if r := report(); !strings.HasPrefix(r.Unapproved[0], "CHK-2: changed by builder at 20") {
+		t.Errorf("the first is reported as %q", r.Unapproved[0])
+	}
+	// What a merge on GitHub finished is listed with who merged, so it can
+	// be checked against the repository's branch rules. A merge that moved
+	// nothing is not listed.
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.via', 'github', true)`); err != nil {
+			return err
+		}
+		for _, q := range []string{
+			`INSERT INTO events (workspace_id, issue_id, kind, github_login, changes) VALUES ($1, $2, 'pull_request_merged', 'octocat', '[{"field":"pull_request","old":"acme/checkout#88, open","new":"acme/checkout#88, merged"},{"field":"status","old":"in_review","new":"done"}]')`,
+			`INSERT INTO events (workspace_id, issue_id, kind, changes) VALUES ($1, $2, 'pull_request_merged', '[{"field":"status","old":"ready","new":"done"}]')`,
+			`INSERT INTO events (workspace_id, issue_id, kind, github_login, changes) VALUES ($1, $2, 'pull_request_merged', 'octocat', '[{"field":"pull_request","old":"acme/checkout#90, open","new":"acme/checkout#90, merged"}]')`,
+			`INSERT INTO events (workspace_id, issue_id, kind, github_login, changes) VALUES ($1, $2, 'pull_request_opened', 'octocat', '[{"field":"status","old":"in_progress","new":"in_review"}]')`,
+		} {
+			if _, err := tx.Exec(ctx, q, tn.ws, tn.other); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := report(); len(r.Merged) != 2 || !strings.HasPrefix(r.Merged[0], "CHK-2: merged by octocat at 20") || !strings.HasPrefix(r.Merged[1], "CHK-2: merged by someone GitHub did not name at 20") {
+		t.Errorf("merges that finished an issue are reported as %q", r.Merged)
+	}
+	// Another workspace's report holds none of it.
+	other := fill(t, s)
+	var r ports.GateReport
+	if err := s.InWorkspace(ctx, other.ws, "rls:"+other.ws, func(tx ports.Tx) (err error) { r, err = tx.GateReport(); return err }); err != nil || len(r.Unapproved) != 0 || r.Approved != 0 || len(r.Merged) != 0 {
+		t.Errorf("another workspace's report: %+v, %v", r, err)
 	}
 }

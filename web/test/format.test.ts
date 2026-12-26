@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { dayPhrase, initials, parseCriteria, priorityAction, rowState, statusAction, suggestKey, whenPhrase } from "../lib/format.ts";
+import { claimLeft, dayPhrase, initials, parseCriteria, priorityAction, pullRequestPhrase, rowState, statusAction, suggestKey, whenPhrase } from "../lib/format.ts";
 
 test("marks: two letters for a person, letter and number for an agent", () => {
   assert.equal(initials("Ana R.", "person"), "AR");
@@ -65,4 +65,25 @@ test("a project key is suggested from its name", () => {
   assert.equal(suggestKey("Payments API"), "PA");
   assert.equal(suggestKey("9 lives"), "");
   assert.equal(suggestKey(""), "");
+});
+
+test("the claim meter: minutes left, and the share of thirty", () => {
+  const now = new Date("2026-12-25T10:00:00Z");
+  const at = (minutes: number) => new Date(now.getTime() + minutes * 60000).toISOString();
+  assert.deepEqual(claimLeft(at(30), now), { text: "30 min left", share: 1 });
+  assert.deepEqual(claimLeft(at(18), now), { text: "18 min left", share: 0.6 });
+  assert.equal(claimLeft(at(17.2), now).text, "18 min left");
+  assert.equal(claimLeft(at(0.2), now).text, "1 min left");
+  assert.deepEqual(claimLeft(at(0), now), { text: "Out of time", share: 0 });
+  assert.deepEqual(claimLeft(at(-5), now), { text: "Out of time", share: 0 });
+  // A clock ahead of the server's never shows more than the whole claim.
+  assert.deepEqual(claimLeft(at(45), now), { text: "30 min left", share: 1 });
+  assert.deepEqual(claimLeft("not a time", now), { text: "Out of time", share: 0 });
+});
+
+test("a pull request says where it is and how it stands", () => {
+  assert.equal(pullRequestPhrase({ repository: "acme/checkout", number: 12, state: "open" }), "acme/checkout#12, open");
+  assert.equal(pullRequestPhrase({ repository: "acme/checkout", number: 12, state: "merged" }), "acme/checkout#12, merged");
+  assert.equal(pullRequestPhrase({ repository: "acme/checkout", number: 12, state: "closed" }), "acme/checkout#12, closed without merging");
+  assert.equal(pullRequestPhrase({ repository: "acme/checkout", number: 12 }), "acme/checkout#12");
 });

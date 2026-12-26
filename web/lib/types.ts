@@ -40,7 +40,10 @@ export interface Change {
 export interface HistoryEntry {
   type: "event" | "comment";
   id: string;
-  actor_id: string;
+  // The member who acted. Null on what GitHub reported; github_login then
+  // names who acted there, when GitHub said.
+  actor_id: string | null;
+  github_login?: string;
   kind?: string;
   changes?: Change[];
   text?: string;
@@ -54,11 +57,15 @@ export interface Claim {
   agent_id: string;
   question: string | null; // what the agent waits to hear about
   asked_at: string | null;
+  // When the claim runs out unless its agent does something. Null while it
+  // is paused for a person's answer.
+  expires_at?: string | null;
 }
 
 export interface PullRequest {
   repository: string;
   number: number;
+  state?: "open" | "merged" | "closed";
 }
 
 export interface Blocker {

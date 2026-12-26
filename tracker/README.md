@@ -109,6 +109,7 @@ and the message is written to be shown to a person.
 | `POST /v1/workspaces/{workspace}/issues/{issue}/comments` | Adds a comment |
 | `DELETE /v1/workspaces/{workspace}/issues/{issue}/claim` | Takes an issue back from the agent holding it, at once |
 | `POST /v1/workspaces/{workspace}/issues/{issue}/answer` | Answers the question an agent is waiting on; its claim runs again |
+| `POST /v1/github/{workspace id}` | Takes one delivery from GitHub. See "GitHub" below |
 
 There is no route that deletes an issue.
 
@@ -198,8 +199,201 @@ rolled back, nothing is written, and the answer is 503 with code `busy` and
 what takes one lock for the workspace's blockers first, always in that
 order, and PostgreSQL ending a deadlock is reported the same way.
 
-Not built: a claim does not end by itself (phase 3), and nothing reads the
-state of a linked pull request (phase 3).
+### Claims
+
+An agent holds an issue for 30 minutes. Every request the MCP server makes
+for that agent, a read included, starts the 30 minutes again, for the issue
+that agent holds and no other. A person's answer to its question starts them
+again too. While a question is open the claim is paused and cannot run out;
+`claim.expires_at` is null then.
+
+A claim that ran out is ended the next time anyone, person or agent, makes a
+request in that workspace: the issue returns to Ready, and history gains an
+`expired` entry in the agent's name, dated when the time ran out. There is
+no background job. A workspace nobody is using has nobody waiting on its
+queue either, and a job that reads every workspace would need a database
+role that row-level security does not confine. So an issue may still read
+"In progress" in the database after its time is up, and never in an answer
+from this API.
+
+Of any number of requests that notice at once, one ends the claim and writes
+the entry. An agent whose claim has ended is refused on that issue as any
+other agent would be, and is told the three ways a claim ends.
+
+One lock order: everything that touches an issue and its claim locks the
+issue first. An agent's claim is therefore renewed as the last step of its
+request, after the request has locked whatever issue it works on. Renewing
+first would hold the claim while reaching for the issue, the other way
+round from a person taking the issue back or a merge finishing it, and the
+two would deadlock. A test races them and wants neither told `busy`.
+
+### GitHub
+
+A pull request that names an issue key links itself. Opening it moves the
+issue to In review, and merging it moves the issue to Done. The tracker
+never calls GitHub and never merges: it reads what GitHub delivers.
+
+Set-up, once per server and then per project:
+
+```bash
+(umask 077 && head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > github-secret)
+```
+
+```bash
+ZENTIK_GITHUB_WEBHOOK_SECRET_FILE=github-secret tracker serve
+```
+
+```bash
+tracker link-repository --workspace checkout-team --as <your subject> --project CHK --repository acme/checkout
+```
+
+```bash
+ZENTIK_GITHUB_WEBHOOK_SECRET_FILE=github-secret tracker webhook-secret --workspace checkout-team --as <your subject>
+```
+
+`link-repository` prints the address to give GitHub, which ends in the
+workspace's id. `webhook-secret` prints the secret to give GitHub for that
+workspace. In the repository's settings add a webhook with that address,
+content type `application/json`, that secret, and the events "Pull requests"
+and "Pull request reviews". `link-repository` with an empty `--repository`
+unlinks the project.
+
+Who is believed:
+
+- The file holds the server's secret, 32 characters or more. GitHub is never
+  given it. Each workspace's webhook secret is derived from it and the
+  workspace's id (HMAC-SHA256), so nothing is stored, and the administrators
+  of one team's repository, who can read their webhook's secret, hold
+  nothing that signs a delivery to another team's workspace.
+- A delivery is taken only if its `X-Hub-Signature-256` is the HMAC-SHA256
+  of the body under the secret of the workspace in the address. The
+  comparison takes constant time. Until it passes, nothing in the request is
+  acted on, and every refusal reads the same (401), whether or not the
+  workspace exists.
+- Without `ZENTIK_GITHUB_WEBHOOK_SECRET_FILE` the address refuses everyone.
+  A file that cannot be read, a file that any other account on the machine
+  can read (any mode wider than `600`), or a secret shorter than 32
+  characters, stops the server. Whoever reads that file can sign for every
+  workspace.
+- A body over 1 MiB is refused (413).
+
+What a delivery can do, and all it can do:
+
+| GitHub says | The tracker does |
+| --- | --- |
+| A pull request was opened, reopened, made ready, or edited while open | Links it to the first issue key it names: in its title, then its branch. The description is not read. One pull request links one issue, for good |
+| It is open and not a draft, its issue is In progress, and no agent holds the issue | Moves the issue to In review |
+| The same, and an agent holds the issue | Links it and nothing more. The agent keeps its claim and hands over with `submit_for_review` |
+| It was merged | Moves its issue to Done, from any status, and ends a claim on it. This happens once, on the delivery from which the tracker learns of the merge. A pull request first seen as it is merged still counts |
+| Anything later about a merged pull request | Nothing. Merged is final, and an issue a person reopened stays open |
+| It was closed without merging | Records that. The issue stays where it is, for a person to decide |
+| A review asked for changes, its author is the repository's owner, a member or a collaborator, and the issue is In review | Moves it to In progress if a person holds it, otherwise to Ready |
+| Anything older than what is already known of that pull request | Nothing. GitHub's own time on the pull request is kept, and deliveries may arrive late or out of order |
+
+What it cannot do:
+
+- Touch an issue of a project that is not linked to the repository the
+  delivery names, or of another workspace. Two workspaces may link the same
+  repository; each acts only on deliveries sent to its own address.
+- Link a pull request whose branch is in another repository (a fork).
+  Anyone can open one.
+- Take an issue from the agent that holds it. An agent acts on its own
+  issue only, and writing another issue's key in a pull request is no way
+  round that: the pull request links, and the holder carries on. Only the
+  merge ends a claim.
+- Give an agent an issue. No delivery makes, renews or pauses a claim. An
+  issue a review sends back goes to a person or to the queue.
+- Write a title, a description, a priority, an assignee, a comment, a
+  blocker, a member or a project, create an issue, or make or change a
+  claim. The database refuses each of these in a transaction that handles a
+  delivery, whatever the code does (`0003_github_and_expiry.sql`). It also
+  refuses a history entry whose recorded change does not name its field.
+- Put its own text anywhere. A pull request's title and branch are searched
+  for issue keys (the first 10,000 bytes of each, 20 keys at most) and then
+  dropped, and its description is not read: none of it is stored or shown.
+  Only the repository, the number, the state, GitHub's time on the pull
+  request and a GitHub login are kept, each checked against the shape
+  GitHub gives it.
+
+History shows these as GitHub's: `actor_id` is null. `github_login` names
+whoever did what the entry says (opened the pull request, merged or closed
+it, asked for changes) and is left out where the tracker cannot say who that
+was: a pull request retitled so that it links, reopened or made ready, or a
+merge it heard of late from some other delivery. That login is no member of
+the workspace. Entries of these
+kinds (`pull_request_opened`, `pull_request_merged`, `pull_request_closed`,
+`changes_requested`) can be written at no other time, and nobody else can
+write an entry without a member.
+
+The same delivery twice changes nothing the second time. Its
+`X-GitHub-Delivery` id is recorded in the transaction that acts on it, and a
+delivery that says what is already so writes nothing either. The answer is
+`{"changed": true}` or `{"changed": false}`.
+
+GitHub often reports a pull request before the agent that opened it calls
+`submit_for_review`. The report links the pull request and leaves the issue
+with its agent; the agent's call then moves it to In review, once. Where a
+project names its repository, an agent cannot hand over a pull request from
+any other.
+
+What this trusts, said plainly:
+
+- **Merging closes an issue with no approver in the tracker.** That is the
+  design ("merging stays in GitHub"). Who may merge is decided by the
+  repository's branch rules, so "an agent cannot close an issue without a
+  person" holds only if those rules require a person's review and stop an
+  agent's GitHub account from merging its own pull request. The tracker
+  cannot check this. Set the rules before linking a repository.
+- Anyone who can open a pull request from a branch in the linked repository
+  can link it to an issue of that project by naming its key in the title or
+  branch, and the link is permanent. If the issue is In progress and no
+  agent holds it, it moves to In review. A review from the repository's
+  owner, a member or a collaborator can send an In review issue back. Both
+  are ordinary moves a person can undo; neither can reach Done. Merging
+  that pull request finishes the issue it names, which is the point above.
+- Who counts as a reviewer is GitHub's `author_association` on the review,
+  which GitHub fills in and signs with the rest of the body.
+- GitHub signs the body, not the delivery id. Someone who captured a
+  delivery in transit could send it again under a new id. An old one is not
+  acted on once anything newer is known of its pull request, and nothing
+  about a merged pull request is acted on twice. What remains: the newest
+  delivery about a pull request, sent again before anything newer arrives,
+  can repeat the one ordinary move it first made if a person has moved the
+  issue back meanwhile. It cannot finish an issue, end a claim or undo a
+  merge.
+- A delivery that finds the tracker busy for five seconds is answered 503
+  and written nowhere. GitHub does not send it again by itself; "Redeliver"
+  in the repository's webhook settings does, and it is then acted on. The
+  lock order above removes the one way this was known to happen.
+- To change the server's secret, every linked repository's webhook must be
+  given its new secret. Deliveries signed with the old one are refused from
+  the restart on; GitHub's "Redeliver" sends them again.
+
+Not built: the `checks` of a pull request are never updated. GitHub reports
+checks per commit and per app, several to a pull request, and telling
+"passing" from "one of three passed" needs either a record of each or a
+call to GitHub, which this server does not make. The column stays `none`.
+
+### The phase 3 gate, from history
+
+```bash
+tracker gate-report --workspace checkout-team --as <your subject>
+```
+
+It prints the issues agents took from Ready, handed over, and that are Done
+now; how many changes by agents needed an approver and name one; every
+change by an agent that needed one and names none, or names someone who may
+not approve; and every issue a merge on GitHub moved to Done, with the login
+that merged. It exits 1 if there is a change with no approver. The database
+refuses to store one, so that list is empty unless a rule was got around; a
+test writes several around the trigger, as only a superuser can, and
+expects this report to find each. The report and the trigger read history
+the same way: a recorded change that does not name its field counts as
+risky in both.
+
+The merges are listed because nobody approved them here. "No risky change
+without an approver" holds for them only through the repository's branch
+rules, and the list is what to check against those rules. It reads only.
 
 ### Import limits
 
@@ -253,6 +447,21 @@ The tests that matter most:
   MCP server. It needs `ZENTIK_MCP_BIN` (`make test-tracker` builds the
   server and sets it); without it these tests are skipped, and with
   `ZENTIK_REQUIRE_MCP=1` a missing server is a failure.
+- `internal/adapters/httpapi/github_test.go`: the phase 3 gate "receiving
+  the same webhook twice changes nothing the second time", for every
+  delivery acted on: the same delivery again, the same news under a new id,
+  an old delivery after the issue moved on, and twenty copies at once. Also
+  here: a delivery must be signed with its own workspace's secret; what a
+  pull request's text, a fork, an unlinked repository and a late delivery
+  cannot do; where a review that asks for changes sends an issue.
+  `rls_test.go` holds the database's half: what a transaction that handles a
+  delivery is refused, and that nobody else writes history with no member.
+- `agents_test.go` also holds claims: one runs out after 30 idle minutes and
+  is renewed by its own agent's requests and nobody else's; a paused one
+  does not run out; of many requests that notice, one ends it.
+- `mcp_test.go`, phase 3: an agent killed mid-task loses its claim, and
+  another agent, through the real MCP server, finds the issue with what the
+  first one wrote, takes it, hands it over, and the merge finishes it.
 - `internal/adapters/httpapi/issues_test.go`: the life of an issue, refused
   input, and many people changing one issue at once.
 - `internal/adapters/httpapi/import_test.go`: a 1,000-row Jira export.

@@ -8,8 +8,9 @@ import (
 	"unicode/utf8"
 )
 
-// ClaimLength is how long a claim lasts. Nothing ends a claim on its own
-// yet: expiry and renewal arrive with phase 3.
+// ClaimLength is how long a claim lasts without its agent doing anything.
+// Anything the agent does through the MCP server starts the time again. A
+// claim whose time has passed ends, and its issue returns to Ready.
 const ClaimLength = 30 * time.Minute
 
 // Claim is an agent holding an issue. One per issue, one per agent.
@@ -72,7 +73,8 @@ func ParsePullRequest(s string) (PullRequest, error) {
 	if err != nil {
 		return PullRequest{}, Invalidf("pull_request", "Give the pull request as https://github.com/owner/name/pull/12 or owner/name#12.")
 	}
-	return PullRequest{Repository: m[1] + "/" + strings.TrimSuffix(m[2], ".git"), Number: n, State: "open", Checks: "none"}, nil
+	// GitHub does not tell names apart by case; one spelling is kept.
+	return PullRequest{Repository: strings.ToLower(m[1] + "/" + strings.TrimSuffix(m[2], ".git")), Number: n, State: "open", Checks: "none"}, nil
 }
 
 // ValidProposalID reports whether s can name a proposal in history.

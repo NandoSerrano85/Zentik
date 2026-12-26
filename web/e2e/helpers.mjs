@@ -2,6 +2,8 @@
 // running web app and tracker (see scripts/e2e.sh), signed in through the
 // development sign-in, and each makes its own workspace.
 
+import assert from "node:assert/strict";
+import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
@@ -215,4 +217,35 @@ export async function startApprovals() {
   child.unref();
   write(approvalsPid(), String(child.pid));
   await until(true, "the approval service did not start again");
+}
+
+// Links the team's project to a repository the way an operator does, and
+// returns the address GitHub would deliver to, as the command prints it.
+export function linkRepository(team, repository) {
+  const project = team.base.split("/")[3];
+  const said = execFileSync(need("ZENTIK_E2E_TRACKER_BIN"), ["link-repository", "--workspace", team.slug, "--as", team.subject, "--project", project, "--repository", repository], { encoding: "utf8" });
+  const address = /(\/v1\/github\/[0-9a-f-]{36})/.exec(said);
+  assert.ok(address, `link-repository printed no address: ${said}`);
+  // Each workspace has a webhook secret of its own, which the operator
+  // gives GitHub. It is read here as they would read it.
+  const secret = execFileSync(need("ZENTIK_E2E_TRACKER_BIN"), ["webhook-secret", "--workspace", team.slug, "--as", team.subject], { encoding: "utf8" }).trim();
+  return { url: need("ZENTIK_TRACKER_URL") + address[1], secret };
+}
+
+// Sends one delivery as GitHub would: signed with the workspace's secret.
+export async function deliver(address, event, payload) {
+  const body = JSON.stringify(payload);
+  const response = await fetch(address.url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-GitHub-Event": event,
+      "X-GitHub-Delivery": randomUUID(),
+      "X-Hub-Signature-256": "sha256=" + createHmac("sha256", address.secret).update(body).digest("hex"),
+    },
+    body,
+  });
+  const said = await response.text();
+  assert.equal(response.status, 200, `the delivery was refused: ${said}`);
+  return JSON.parse(said).changed;
 }

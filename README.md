@@ -226,12 +226,20 @@ in [the design doc](docs/design-doc.md#data-the-tracker-stores).
 - [ ] Logins for agents from a sign-in provider. Until one is chosen, an
   agent is a name in the MCP server's settings and the MCP server shows the
   tracker a shared secret
-- [ ] A claim that ends by itself. A claim lasts until the agent releases
-  it, hands the issue over, or a person takes it back; expiry is phase 3
+- [x] Claims that end by themselves (phase 3): an agent holds an issue for
+  30 minutes from its last request, and a stopped agent's issue returns to
+  Ready with its history. The issue page shows the time left
 - [ ] Telling an approver that something waits when the app is closed. A
   proposal still expires after 72 hours
-- [ ] GitHub (phase 3): a linked pull request is recorded, and nothing reads
-  its state
+- [x] GitHub (phase 3): a pull request that names an issue key in its title
+  or branch links itself, opening it moves the issue to In review unless an
+  agent holds it, merging it moves the issue to Done, and a review that
+  asks for changes sends it back to a person or to the queue. The tracker
+  reads signed deliveries and never calls GitHub
+- [ ] A pull request's checks. The state is read; whether its checks pass is
+  not ([why](tracker/README.md#github))
+- [ ] A screen for linking a project to its repository. It is a command
+  today (`tracker link-repository`)
 
 What people can do today: write an issue, move it between the five statuses,
 set its priority and who holds it, mark it blocked by another issue, tick its
@@ -297,6 +305,42 @@ under "Needs you", and nothing is written until you press the button.
 Running it properly, with your own agents: [tracker/README.md](tracker/README.md#agents)
 and the MCP server's README, section "In front of the Zentik tracker".
 
+### Run it with the swarm
+
+What the phase 3 gate asks for is real use, so this is a list for whoever
+runs the swarm, not something a test does.
+
+1. **Branch rules first.** In the repository on GitHub, require a pull
+   request and a person's approving review before merging, and do not let
+   the agents' GitHub account bypass it. Merging moves an issue to Done with
+   no approver in the tracker, so this rule is what keeps an agent from
+   finishing work nobody reviewed.
+2. Add each agent of the swarm as a member, with a subject of its own
+   (`tracker add-member --kind agent`), and give the same subject to the MCP
+   server that runs for it. One agent holds one issue; a swarm of five needs
+   five members.
+3. Link the project to its repository and add the webhook
+   ([tracker/README.md](tracker/README.md#github)): `tracker link-repository`,
+   then `tracker webhook-secret`.
+4. **Check the first real deliveries before trusting the rest.** No test
+   here has received one from GitHub; the payloads in the tests follow its
+   documentation. Open a pull request that names a test issue and have a
+   collaborator ask for changes on it. In the repository's webhook
+   settings, "Recent Deliveries" should show each answered 200 with
+   `{"changed":true}`, and the issue's history should say what happened. A
+   delivery answered 503 was not written; "Redeliver" sends it again.
+5. Have each agent name the issue key in its pull request's title or branch
+   (`CHK-12: retry with backoff`, `chk-12-retry`). That is what links it.
+   The agent still hands over with `submit_for_review`.
+6. An agent that works for more than 30 minutes without a call to the
+   tracker loses its issue. Any call the tracker answers renews it;
+   `get_issue` on its own issue is enough. The MCP server's tool
+   descriptions tell the agent so.
+7. When 20 issues are through, run `tracker gate-report`. It lists the
+   issues agents took from Ready to Done, any change by an agent that
+   needed an approver and has none, and every issue a merge finished with
+   the GitHub login that merged, to check against the branch rules.
+
 ## Build plan
 
 Four phases. None starts until the gate before it passes. Inside a phase, the
@@ -352,8 +396,61 @@ swarm.
 **Gate**
 - [ ] Our own swarm finishes 20 real issues from Ready to Done.
 - [ ] The audit log shows no risky change without an approver.
-- [ ] An agent stopped mid-task loses its claim, and another agent finishes the issue.
-- [ ] Receiving the same webhook twice changes nothing the second time.
+- [x] An agent stopped mid-task loses its claim, and another agent finishes the issue.
+- [x] Receiving the same webhook twice changes nothing the second time.
+
+The first two boxes are about real use and stay open until the swarm has
+run. What is built for them, and what each ticked box rests on. Each test
+was seen to fail with its rule broken:
+
+| Gate | Proof, or what is missing |
+| --- | --- |
+| 20 real issues | **Not run.** Nothing here can stand in for it. `tracker gate-report` counts them from history when it has been done; "Run it with the swarm" above is the list to work through |
+| No risky change without an approver | **Open until real use.** The rule itself is held twice, as in phase 2: the API refuses an agent's risky change without an approver's own token, and the database refuses to store one (`rls_test.go`). `tracker gate-report` reads a workspace's history and exits 1 if it finds one; a test writes one around the database's trigger and expects the report to find it. One thing to know before ticking: a merge closes an issue with no approver in the tracker, by design, and history shows it as GitHub's with the login that merged. Whether a person stood behind that merge is the repository's branch rules, which the tracker cannot see |
+| A stopped agent | `mcp_test.go`, `TestThroughTheMCPServerAStoppedAgentLosesItsClaimAndAnotherFinishesTheIssue`: two agents through the real MCP server. The first claims, comments and is killed. One minute before its 30 are up a second agent is refused the issue; after them it finds the issue in Ready with the first one's comment, takes it and hands it over, and a merge reported by GitHub finishes it. The first agent, started again, can do nothing to the issue. `agents_test.go` holds the rules one by one: renewal by the agent's own requests only, no expiry while a question is open, one history entry however many requests notice |
+| The same webhook twice | `github_test.go`, `TestTheSameDeliveryTwiceChangesNothing`: for every delivery the tracker acts on, the same delivery again, the same news under a new id, and every earlier delivery again after the issue has moved on (under its old id and under a new one) each leave what is stored byte for byte as it was; of twenty copies sent at one moment, one is acted on. `TestMergingFinishesTheIssueFromAnyStatusOnce`: after a person reopens a finished issue, no later delivery about its merged pull request closes it again |
+
+An independent review of this phase found one way to lose a delivery and
+four places where a delivery could do more than it should. Each is fixed,
+with a test that was seen to fail first:
+
+| What the review found | What holds now, and its test |
+| --- | --- |
+| An agent's request and whatever ended its claim took locks in opposite orders and deadlocked; a delivery that lost was gone | One lock order: the claim is renewed last. `agents_test.go`, `TestAnAgentsRequestAndTheEndOfItsClaimDoNotDeadlock` races 24 pairs and wants no `busy` |
+| A merged pull request closed its issue again on every later delivery | The merge acts once. `TestMergingFinishesTheIssueFromAnyStatusOnce` |
+| A pull request that mentioned a key took the issue from the agent holding it | No delivery ends a claim but the merge; the description is not read for keys. `TestNamingAnIssueInAPullRequestTakesNothingFromItsAgent`, with a row in the MCP server's threat model |
+| A review from any GitHub account sent an issue back, and could hand it to an agent a person had taken it from | A review counts from the repository's owner, a member or a collaborator, and returns the issue to a person or the queue. The database refuses a claim made by a delivery. `TestChangesRequestedReturnsTheIssueToAPersonOrTheQueue`, `rls_test.go` |
+| An old "opened" under a new id reopened a closed pull request | GitHub's time on each pull request is kept; older news is not acted on. `TestWhatAPullRequestCannotDo` |
+| The database's check on recorded changes passed an entry that named no field; the gate report read history the same way | Both refuse or flag it. `rls_test.go` |
+| The secret file's permissions were not checked | The tracker does not start if another account can read it. `main_test.go`, `TestGitHubSecret` |
+
+Choices made while building it that the docs do not settle. **These
+readings are ours; say if you meant otherwise:**
+
+- A claim that ran out is ended at the next request anyone makes in that
+  workspace, not by a background job.
+- A review that asks for changes sends the issue to In progress when a
+  person holds it, and otherwise to Ready, for any agent to claim with its
+  history. It is never handed straight back to the agent that submitted it.
+  The design's diagram draws the arrow to In progress and does not say who
+  holds the issue after it; "an issue always returns to a person or to the
+  queue" does. The other reading, giving it back to the agent that handed
+  it over, is friendlier to that agent and means a review on GitHub can
+  give an agent a claim. We chose the one the database can enforce.
+- A pull request that names an issue an agent holds links itself and does
+  not move the issue: the agent hands over itself. "Opening it moves the
+  issue to In review" is kept for an issue no agent holds. Otherwise naming
+  an issue in a pull request would take it from its agent.
+- An issue key is read from a pull request's title and branch, not from its
+  description.
+- Only a review from the repository's owner, a member of its organization
+  or a collaborator sends an issue back.
+- A pull request closed without merging leaves its issue where it is.
+- A merge moves the issue to Done from any status, including one no agent
+  ever held.
+- A pull request from a fork links nothing.
+- Each workspace has its own webhook secret, derived from one the server
+  holds.
 
 ### Phase 4: one outside team
 
@@ -492,7 +589,8 @@ Node 18 or newer, no install step. See [prototype/README.md](prototype/README.md
 | How is text removed when it must be, such as a leaked secret or a person's private details? | One operator command that blanks the text of a named issue or comment in place, in history too, and records who ran it and when. No delete button | History keeps every old value and nothing can be deleted. Without this, a privacy request cannot be met without editing the database by hand |
 | How does an approver learn something is waiting when the app is closed? | One email per proposal, with a link to it. **Not built; waiting for your word** | A proposal expires after 72 hours |
 | Cedar policies in the Go MCP server | Ship without, add back when the Go validator is stable. **Shipped without** | The Go library's schema validator is still experimental |
-| How long a claim lasts | 30 minutes. The tracker records that time on each claim and nothing acts on it until phase 3 | Too short interrupts long test runs; too long leaves crashed work stuck |
+| How long a claim lasts | 30 minutes. **Built this way:** any request by the agent renews it, and a person's answer to its question starts it again | Too short interrupts long test runs; too long leaves crashed work stuck |
+| How are a pull request's checks read? | Not built. Either let the tracker call GitHub for the combined status of a commit, with a token of its own, or record every check GitHub reports and combine them here. The first is simpler and gives the tracker a GitHub credential it does not have today | The design shows green for passing checks. Without this the issue page says whether a pull request is open or merged, and nothing about its checks |
 | Logo | Before phase 4 | Until then the name is set as plain text |
 | License | Not chosen | Until one is added, the default is all rights reserved |
 

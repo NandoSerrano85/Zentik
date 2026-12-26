@@ -120,8 +120,10 @@ func (s *Store) scope(ctx context.Context, tx pgx.Tx, workspaceID, subject strin
 		}
 		return strconv.FormatInt(max(d.Milliseconds(), 1), 10)
 	}
+	// app.via is always set, to nothing: only InWorkspaceFromGitHub names a
+	// source, and nothing a pooled connection carried is read.
 	_, err := tx.Exec(ctx, `SELECT set_config('app.workspace_id', $1, true), set_config('app.subject', $2, true),
-		set_config('lock_timeout', $3, true), set_config('statement_timeout', $4, true)`,
+		set_config('lock_timeout', $3, true), set_config('statement_timeout', $4, true), set_config('app.via', '', true)`,
 		workspaceID, subject, ms(s.LockWait, defaultLockWait), ms(s.StatementTime, defaultStatementTime))
 	return err
 }
@@ -194,6 +196,21 @@ func (s *Store) InWorkspaceApproved(ctx context.Context, workspaceID, subject, a
 	})
 }
 
+// InWorkspaceFromGitHub names GitHub as the source of everything the
+// transaction writes, and no subject. The database then refuses any write
+// but the few a delivery may make.
+func (s *Store) InWorkspaceFromGitHub(ctx context.Context, workspaceID string, fn func(ports.Tx) error) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := s.scope(ctx, tx, workspaceID, ""); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.approver_id', '', true), set_config('app.via', 'github', true)`); err != nil {
+			return err
+		}
+		return translate(fn(&txStore{ctx: ctx, tx: tx, ws: workspaceID}))
+	})
+}
+
 // translate turns the database's own refusal of an agent's unapproved
 // change into one the API can report. It should never be reached: the
 // application checks first. If it is, the write still did not happen.
@@ -255,7 +272,20 @@ func (t *txStore) InsertMember(m domain.Member) (domain.Member, error) {
 }
 
 func (t *txStore) Projects() ([]domain.Project, error) {
-	rows, err := t.tx.Query(t.ctx, `SELECT id, key, name FROM projects WHERE workspace_id = $1 ORDER BY created_at, key`, t.ws)
+	return t.projects(`SELECT id, key, name, coalesce(repository, '') FROM projects WHERE workspace_id = $1 ORDER BY created_at, key`, t.ws)
+}
+
+func (t *txStore) ProjectsLinkedTo(repository string) ([]domain.Project, error) {
+	return t.projects(`SELECT id, key, name, coalesce(repository, '') FROM projects WHERE workspace_id = $1 AND repository = $2 ORDER BY created_at, key`, t.ws, repository)
+}
+
+func (t *txStore) SetProjectRepository(projectID, repository string) error {
+	_, err := t.tx.Exec(t.ctx, `UPDATE projects SET repository = $3 WHERE workspace_id = $1 AND id = $2`, t.ws, projectID, nullable(repository))
+	return translate(err)
+}
+
+func (t *txStore) projects(sql string, args ...any) ([]domain.Project, error) {
+	rows, err := t.tx.Query(t.ctx, sql, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +293,7 @@ func (t *txStore) Projects() ([]domain.Project, error) {
 	out := []domain.Project{}
 	for rows.Next() {
 		p := domain.Project{WorkspaceID: t.ws}
-		if err := rows.Scan(&p.ID, &p.Key, &p.Name); err != nil {
+		if err := rows.Scan(&p.ID, &p.Key, &p.Name, &p.Repository); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -273,7 +303,7 @@ func (t *txStore) Projects() ([]domain.Project, error) {
 
 func (t *txStore) ProjectByKey(key string) (domain.Project, error) {
 	p := domain.Project{WorkspaceID: t.ws}
-	err := t.tx.QueryRow(t.ctx, `SELECT id, key, name FROM projects WHERE workspace_id = $1 AND key = $2`, t.ws, key).Scan(&p.ID, &p.Key, &p.Name)
+	err := t.tx.QueryRow(t.ctx, `SELECT id, key, name, coalesce(repository, '') FROM projects WHERE workspace_id = $1 AND key = $2`, t.ws, key).Scan(&p.ID, &p.Key, &p.Name, &p.Repository)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, domain.NotFoundf("There is no project with that key in this workspace.")
 	}
@@ -522,8 +552,8 @@ func (t *txStore) InsertEvent(e domain.Event) error {
 	if err != nil {
 		return err
 	}
-	_, err = t.tx.Exec(t.ctx, `INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes, created_at, approver_id, proposal_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		t.ws, e.IssueID, e.ActorID, e.Kind, changes, e.At, nullable(e.ApproverID), nullable(e.ProposalID))
+	_, err = t.tx.Exec(t.ctx, `INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes, created_at, approver_id, proposal_id, github_login) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		t.ws, e.IssueID, nullable(e.ActorID), e.Kind, changes, e.At, nullable(e.ApproverID), nullable(e.ProposalID), nullable(e.GitHubLogin))
 	if isUnique(err) {
 		return domain.Conflictf("proposal_id", "That proposal has already been applied. Nothing was written this time.")
 	}
@@ -531,7 +561,7 @@ func (t *txStore) InsertEvent(e domain.Event) error {
 }
 
 func (t *txStore) Events(issueID string) ([]domain.Event, error) {
-	rows, err := t.tx.Query(t.ctx, `SELECT id, actor_id, kind, changes, created_at, coalesce(approver_id::text, ''), coalesce(proposal_id, '') FROM events WHERE workspace_id = $1 AND issue_id = $2 ORDER BY id`, t.ws, issueID)
+	rows, err := t.tx.Query(t.ctx, `SELECT id, coalesce(actor_id::text, ''), kind, changes, created_at, coalesce(approver_id::text, ''), coalesce(proposal_id, ''), coalesce(github_login, '') FROM events WHERE workspace_id = $1 AND issue_id = $2 ORDER BY id`, t.ws, issueID)
 	if err != nil {
 		return nil, err
 	}
@@ -540,7 +570,7 @@ func (t *txStore) Events(issueID string) ([]domain.Event, error) {
 	for rows.Next() {
 		e := domain.Event{IssueID: issueID}
 		var changes []byte
-		if err := rows.Scan(&e.ID, &e.ActorID, &e.Kind, &changes, &e.At, &e.ApproverID, &e.ProposalID); err != nil {
+		if err := rows.Scan(&e.ID, &e.ActorID, &e.Kind, &changes, &e.At, &e.ApproverID, &e.ProposalID, &e.GitHubLogin); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(changes, &e.Changes); err != nil {
