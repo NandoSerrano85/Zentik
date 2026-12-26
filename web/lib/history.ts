@@ -141,8 +141,11 @@ export function tell(e: HistoryEntry, t: Tellers): Told {
   const actor = e.actor_id ? t.members.get(e.actor_id) : undefined;
   const name = e.actor_id === t.me ? "You" : actor ? actor.name : "Someone who has left";
   // What GitHub reported has no member behind it. The login is GitHub's
-  // name for whoever acted there, and nobody in this workspace.
-  const onGitHub = e.github_login ? `${e.github_login}, on GitHub,` : "Someone on GitHub";
+  // name for whoever did the thing there, and nobody in this workspace.
+  // The tracker keeps it only where it knows who that was. Where it does
+  // not (a pull request retitled or reopened, or news it heard late) the
+  // line says what GitHub reported and names nobody.
+  const by = e.github_login ? `${e.github_login}, on GitHub,` : null;
   if (e.type === "comment") return { who: `${name} commented`, lines: [], text: e.text ?? "" };
   const changes = e.changes ?? [];
   const lines = changes.flatMap((c) => linesFor(c, t));
@@ -166,13 +169,13 @@ export function tell(e: HistoryEntry, t: Tellers): Told {
     case "expired":
       return { who: `${name}\u2019s claim ran out`, lines, text: "" };
     case "pull_request_opened":
-      return { who: `${onGitHub} opened a pull request`, lines, text: "" };
+      return { who: by ? `${by} opened a pull request` : "GitHub reported a pull request", lines, text: "" };
     case "pull_request_merged":
-      return { who: `${onGitHub} merged the pull request`, lines, text: "" };
+      return { who: by ? `${by} merged the pull request` : "GitHub reported the pull request merged", lines, text: "" };
     case "pull_request_closed":
-      return { who: `${onGitHub} closed the pull request without merging it`, lines, text: "" };
+      return { who: by ? `${by} closed the pull request without merging it` : "GitHub reported the pull request closed, not merged", lines, text: "" };
     case "changes_requested":
-      return { who: `${onGitHub} asked for changes`, lines, text: "" };
+      return { who: by ? `${by} asked for changes` : "A reviewer on GitHub asked for changes", lines, text: "" };
     case "asked":
       return { who: `${name} asked a question`, lines: [], text: String(changes[0]?.new ?? "") };
     case "answered":

@@ -99,6 +99,10 @@ test("what GitHub reported names GitHub, and nobody in the workspace", () => {
   assert.equal(tell(from("pull_request_closed", "octocat"), t).who, "octocat, on GitHub, closed the pull request without merging it");
   assert.equal(tell(from("changes_requested", "dependabot[bot]"), t).who, "dependabot[bot], on GitHub, asked for changes");
   // GitHub did not say who, or a member happens to share the login: it is still not a member.
-  assert.equal(tell(from("pull_request_merged", undefined), t).who, "Someone on GitHub merged the pull request");
+  // Where the tracker does not know who did it, nobody is named.
+  assert.equal(tell(from("pull_request_opened", undefined), t).who, "GitHub reported a pull request");
+  assert.equal(tell(from("pull_request_merged", undefined), t).who, "GitHub reported the pull request merged");
+  assert.equal(tell(from("pull_request_closed", undefined), t).who, "GitHub reported the pull request closed, not merged");
+  assert.equal(tell(from("changes_requested", undefined), t).who, "A reviewer on GitHub asked for changes");
   assert.equal(tell(from("pull_request_merged", "me"), t).who, "me, on GitHub, merged the pull request");
 });

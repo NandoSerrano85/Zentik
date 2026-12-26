@@ -85,8 +85,10 @@ no time is running. The words carry it, the bar is hidden from a screen
 reader, and it is not a live region.
 
 History tells what GitHub reported as GitHub's: "octocat, on GitHub, merged
-the pull request". The login is GitHub's name for whoever acted, not a
-member, so such an entry has no member's mark. A claim that ran out reads
+the pull request". The login is GitHub's name for whoever did that, not a
+member, so such an entry has no member's mark. Where the tracker does not
+know who did it (a pull request retitled or reopened, or news heard late)
+the line names nobody: "GitHub reported a pull request". A claim that ran out reads
 "builder-1's claim ran out". A linked pull request shows its state: open,
 merged, or closed without merging.
 

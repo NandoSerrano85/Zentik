@@ -268,9 +268,12 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["ph
     const issue = await writeIssue(page, "Retry failed webhooks with backoff", { ready: true });
     const address = linkRepository(team, "acme/checkout");
     const builder = await startAgent(team, "builder-1");
+    // Each delivery is a second newer than the last, by GitHub's own time
+    // on the pull request: the tracker does not act on old news.
+    let seen = Date.UTC(2026, 11, 25, 10, 0, 0);
     const pull = (action, over = {}) => ({
       action,
-      pull_request: { number: 12, state: "open", merged: false, draft: false, title: `${issue}: retry with backoff`, body: null, head: { ref: "retry", repo: { full_name: "acme/checkout" } }, ...over },
+      pull_request: { number: 12, state: "open", merged: false, draft: false, title: `${issue}: retry with backoff`, body: null, updated_at: new Date((seen += 1000)).toISOString().replace(".000Z", "Z"), head: { ref: "retry", repo: { full_name: "acme/checkout" } }, ...over },
       repository: { full_name: "acme/checkout" },
       sender: { login: "octocat" },
     });
@@ -281,23 +284,33 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["ph
       assert.match(await page.locator(".claim-meter .left").innerText(), /^(30|29) min left$/);
       await clean(page, "an issue an agent holds, with its claim meter");
 
+      // The pull request links itself. The issue stays with its agent, who
+      // hands it over itself.
       assert.equal(await deliver(address, "pull_request", pull("opened")), true);
       await page.reload();
       await page.getByText("octocat, on GitHub, opened a pull request").waitFor();
       await page.getByText("acme/checkout#12, open", { exact: true }).waitFor();
-      assert.equal(await page.locator(".claim-meter").count(), 0, "nobody holds it, and a claim meter is shown");
-      await clean(page, "an issue GitHub moved to In review");
-
-      assert.equal(await deliver(address, "pull_request_review", { ...pull("submitted"), review: { state: "changes_requested" } }), true);
-      await page.reload();
-      await page.getByText("octocat, on GitHub, asked for changes").waitFor();
       assert.match(await page.locator(".claim-meter .left").innerText(), /^(30|29) min left$/);
-      await clean(page, "an issue sent back by a review");
+      await clean(page, "an issue whose pull request GitHub reported");
 
       await builder.ok("submit_for_review", { issue, pull_request: "acme/checkout#12" });
-      assert.equal(await deliver(address, "pull_request", pull("closed", { state: "closed", merged: true })), true);
-      // The same delivery's news again changes nothing.
-      assert.equal(await deliver(address, "pull_request", pull("closed", { state: "closed", merged: true })), false);
+      await page.reload();
+      await page.getByText("builder-1 handed it over for review").waitFor();
+      assert.equal(await page.locator(".claim-meter").count(), 0, "nobody holds it, and a claim meter is shown");
+
+      // A review from someone with no say in the repository moves nothing.
+      assert.equal(await deliver(address, "pull_request_review", { ...pull("submitted"), review: { state: "changes_requested", author_association: "NONE" } }), false);
+      // One from a member sends the issue to the queue, and to no agent.
+      assert.equal(await deliver(address, "pull_request_review", { ...pull("submitted"), review: { state: "changes_requested", author_association: "MEMBER" } }), true);
+      await page.reload();
+      await page.getByText("octocat, on GitHub, asked for changes").waitFor();
+      assert.equal(await page.locator(".claim-meter").count(), 0, "a review gave an agent the issue");
+      await clean(page, "an issue sent back by a review");
+
+      const merged = pull("closed", { state: "closed", merged: true });
+      assert.equal(await deliver(address, "pull_request", merged), true);
+      // The same news again changes nothing.
+      assert.equal(await deliver(address, "pull_request", merged), false);
       await page.reload();
       await page.getByText("octocat, on GitHub, merged the pull request").waitFor();
       await page.getByText("acme/checkout#12, merged", { exact: true }).first().waitFor();
