@@ -288,13 +288,32 @@ func addMember(ctx context.Context, args []string) error {
 // githubSecret reads the secret GitHub signs with from a file, so that it is
 // in no environment listing and no process list. No setting means no
 // secret, and the address for GitHub refuses everyone. A file that cannot
-// be read, or a secret too short to trust, stops the server: a mistake here
-// must not quietly leave that address open or shut.
+// be read, a file that other accounts on the machine can read, or a secret
+// too short to trust, stops the server: a mistake here must not quietly
+// leave that address open or shut. Every workspace's secret is derived from
+// this one, so whoever reads the file can sign for all of them.
 func githubSecret(path string) ([]byte, error) {
 	if path == "" {
 		return nil, nil
 	}
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("ZENTIK_GITHUB_WEBHOOK_SECRET_FILE: the file could not be read: %w", errors.Unwrap(err))
+	}
+	defer f.Close()
+	// The file that was opened is the one checked, not whatever the path
+	// names a moment later.
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("ZENTIK_GITHUB_WEBHOOK_SECRET_FILE: the file could not be read: %w", errors.Unwrap(err))
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("ZENTIK_GITHUB_WEBHOOK_SECRET_FILE: this is not a file")
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("ZENTIK_GITHUB_WEBHOOK_SECRET_FILE: the file can be read by other accounts on this machine (its mode is %04o); run: chmod 600 on it", info.Mode().Perm())
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 4096))
 	if err != nil {
 		return nil, fmt.Errorf("ZENTIK_GITHUB_WEBHOOK_SECRET_FILE: the file could not be read: %w", errors.Unwrap(err))
 	}
@@ -415,6 +434,13 @@ func gateReport(ctx context.Context, args []string) error {
 	fmt.Printf("Changes by agents that needed an approver and name none: %d\n", len(r.Unapproved))
 	for _, line := range r.Unapproved {
 		fmt.Printf("  %s\n", line)
+	}
+	fmt.Printf("Issues a merge on GitHub moved to Done: %d\n", len(r.Merged))
+	for _, line := range r.Merged {
+		fmt.Printf("  %s\n", line)
+	}
+	if len(r.Merged) > 0 {
+		fmt.Println("  Nobody approved these here. Whether a person stood behind each merge is the repository's branch rules: check them against this list.")
 	}
 	if len(r.Unapproved) > 0 {
 		return errors.New("history holds a risky change with no approver")

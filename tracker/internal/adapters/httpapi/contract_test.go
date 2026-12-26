@@ -113,7 +113,7 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 
 	tm.link("CHK", repo)
 	delivered := tm.h.send(delivery{workspace: tm.id(), id: unique("delivery"), event: "pull_request",
-		body: []byte(`{"action":"closed","pull_request":{"number":3,"state":"closed","merged":true,"title":"x","head":{"ref":"x","repo":{"full_name":"acme/checkout"}}},"repository":{"full_name":"acme/checkout"},"sender":{"login":"octocat"}}`)}).json(t)
+		body: []byte(`{"action":"closed","pull_request":{"number":3,"state":"closed","merged":true,"title":"x","updated_at":"2026-12-25T10:00:00Z","head":{"ref":"x","repo":{"full_name":"acme/checkout"}}},"repository":{"full_name":"acme/checkout"},"sender":{"login":"octocat"}}`)}).json(t)
 	fromGitHub := lastEvent(t, tm, "CHK-3")
 
 	issue := tm.issue("CHK-2")

@@ -49,9 +49,13 @@ type GateReport struct {
 	// name one.
 	Approved int
 	// Unapproved lists every change by an agent that needed an approver and
-	// names none, or names someone who is not a person. The database
+	// names none, or names someone who may not approve. The database
 	// refuses to write one, so this is empty unless a rule was got around.
 	Unapproved []string
+	// Merged lists the issues a merge on GitHub moved to Done, with who
+	// merged. No approver is recorded for these here: whether a person
+	// stood behind each is the repository's branch rules.
+	Merged []string
 }
 
 // PullLink is a pull request already recorded, with the issue it is on.
@@ -60,6 +64,9 @@ type PullLink struct {
 	ProjectKey string
 	Number     int // the issue's number
 	State      string
+	// SeenAt is the time GitHub put on the pull request when its state was
+	// last read from a delivery. It is zero for one only an agent reported.
+	SeenAt time.Time
 }
 
 // IssueRow is an issue as a list shows it.
@@ -164,12 +171,14 @@ type Tx interface {
 	// the issue it wrote and who approved it. Nil when there is none.
 	ProposalApplied(proposalID string) (*domain.Applied, error)
 	// LinkPullRequest records a pull request for an issue, in the state it
-	// names. It reports false when that pull request is already linked to
+	// names. seen is GitHub's time on it, or zero when an agent reported
+	// it. It reports false when that pull request is already linked to
 	// another issue.
-	LinkPullRequest(issueID string, pr domain.PullRequest) (bool, error)
+	LinkPullRequest(issueID string, pr domain.PullRequest, seen time.Time) (bool, error)
 	// PullRequestLink finds a recorded pull request, or nil.
 	PullRequestLink(repository string, number int) (*PullLink, error)
-	SetPullRequestState(repository string, number int, state string) error
+	// SetPullRequestState records how a pull request stands as of seen.
+	SetPullRequestState(repository string, number int, state string, seen time.Time) error
 	// ProjectsLinkedTo lists the projects whose repository this is.
 	ProjectsLinkedTo(repository string) ([]domain.Project, error)
 	SetProjectRepository(projectID, repository string) error

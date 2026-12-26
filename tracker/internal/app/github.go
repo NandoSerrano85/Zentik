@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"time"
 
 	"github.com/NandoSerrano85/Zentik/tracker/internal/domain"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/ports"
@@ -35,26 +34,33 @@ func (s *Service) LinkRepository(ctx context.Context, a Actor, projectKey, repos
 // What a delivery can do is small, and all of it is here:
 //
 //   - A pull request links itself to the first issue key it names, in its
-//     title, then its branch, then its description. One pull request, one
-//     issue. The issue's project must be linked to the repository the
+//     title, then its branch. One pull request, one issue. It links when it
+//     is opened or edited while open, or when it is first seen as it is
+//     merged. The issue's project must be linked to the repository the
 //     delivery names, and the branch must be in that same repository: a
 //     pull request from a fork links nothing, because anyone can open one.
-//   - Opening it moves an In progress issue to In review, and the agent's
-//     claim ends, as when the agent hands it over itself. A draft waits
-//     until it is made ready. An issue whose agent is waiting on a person's
-//     answer is not moved.
-//   - Merging it moves the issue to Done, from any status.
-//   - A review that asks for changes moves an In review issue back: to In
-//     progress when a person holds it, or when the agent that handed it
-//     over is free to take it again; otherwise to Ready.
+//   - Opening it moves an In progress issue that no agent holds to In
+//     review. A draft waits until it is made ready. An issue an agent holds
+//     is linked and left alone: its agent hands it over itself. So no
+//     delivery of this kind ends a claim, and naming another agent's issue
+//     in a pull request takes nothing from that agent.
+//   - The delivery that says it was merged moves the issue to Done, from
+//     any status, and ends a claim on it. That happens once: later news of
+//     the same merged pull request moves nothing, so an issue a person
+//     reopened stays open.
+//   - A review that asks for changes, from someone with a say in the
+//     repository, moves an In review issue back: to In progress when a
+//     person holds it, otherwise to Ready. An issue always returns to a
+//     person or to the queue; no delivery gives an agent a claim.
 //
-// It never writes a title, a description, a priority, a holder who is a
-// person, a comment or a blocker, and never creates an issue. The database
-// refuses each of those for a delivery, whatever this code does.
+// It never writes a title, a description, a priority, a holder, a comment
+// or a blocker, never creates an issue or a claim. The database refuses
+// each of those for a delivery, whatever this code does.
 //
 // The same delivery a second time changes nothing: its id is recorded in
 // the same transaction as what it did. A different delivery that says what
-// is already so changes nothing either.
+// is already so changes nothing either, and one older than what is already
+// known about its pull request is not acted on.
 func (s *Service) GitHubDelivery(ctx context.Context, workspaceID, deliveryID string, ev *domain.PullRequestEvent) (changed bool, err error) {
 	err = s.store.InWorkspaceFromGitHub(ctx, workspaceID, func(tx ports.Tx) error {
 		changed = false
@@ -94,21 +100,27 @@ func (s *Service) pullRequest(tx ports.Tx, ev *domain.PullRequestEvent) (bool, e
 	}
 	var issue domain.Issue
 	var changes []domain.Change
-	newly := false
+	// newly: this delivery linked the pull request. merged: this delivery
+	// is how the tracker learned of the merge.
+	newly, merged := false, false
 	if link == nil {
-		// A pull request that is closed and was never linked has nothing to
-		// say, and a review does not link what its pull request did not.
-		if ev.State == "closed" || ev.Action == domain.PullChangesRequested {
+		// A pull request links itself while it is open, when it is opened
+		// or its text is edited, or as it is merged if it was never seen
+		// before. Not from a review, not once it is closed, and not from
+		// an edit to one that is already merged.
+		opening := ev.State == "open" && (ev.Action == domain.PullOpened || ev.Action == domain.PullEdited)
+		merging := ev.State == "merged" && ev.Action == domain.PullClosed
+		if !opening && !merging {
 			return false, nil
 		}
 		found := false
 		if issue, found, err = issueNamed(tx, ev.Texts, counts); err != nil || !found {
 			return false, err
 		}
-		if ok, err := tx.LinkPullRequest(issue.ID, pr); err != nil || !ok {
+		if ok, err := tx.LinkPullRequest(issue.ID, pr, ev.UpdatedAt); err != nil || !ok {
 			return false, err
 		}
-		newly = true
+		newly, merged = true, merging
 		changes = append(changes, domain.Change{Field: "pull_request", Old: nil, New: pr.String()})
 	} else {
 		if issue, err = tx.IssueByKey(link.ProjectKey, link.Number, true); err != nil {
@@ -119,15 +131,19 @@ func (s *Service) pullRequest(tx ports.Tx, ev *domain.PullRequestEvent) (bool, e
 		if !counts[issue.ProjectKey] {
 			return false, nil
 		}
-		// Merged is final. A late delivery that says otherwise is out of order.
-		if link.State == "merged" && ev.State != "merged" {
+		// GitHub does not promise order. News older than what is known is
+		// not news, and merged is final whatever a delivery says.
+		if ev.UpdatedAt.Before(link.SeenAt) || (link.State == "merged" && ev.State != "merged") {
 			return false, nil
 		}
 		if link.State != ev.State {
-			if err := tx.SetPullRequestState(ev.Repository, ev.Number, ev.State); err != nil {
+			changes = append(changes, domain.Change{Field: "pull_request", Old: pr.String() + ", " + link.State, New: pr.String() + ", " + ev.State})
+			merged = ev.State == "merged"
+		}
+		if link.State != ev.State || ev.UpdatedAt.After(link.SeenAt) {
+			if err := tx.SetPullRequestState(ev.Repository, ev.Number, ev.State, ev.UpdatedAt); err != nil {
 				return false, err
 			}
-			changes = append(changes, domain.Change{Field: "pull_request", Old: pr.String() + ", " + link.State, New: pr.String() + ", " + ev.State})
 		}
 	}
 
@@ -145,46 +161,38 @@ func (s *Service) pullRequest(tx ports.Tx, ev *domain.PullRequestEvent) (bool, e
 	if err != nil {
 		return false, err
 	}
-	endClaim := func() error {
-		if claim == nil {
-			return nil
-		}
-		changes = append(changes, domain.Change{Field: "holder", Old: claim.AgentID, New: nil})
-		return tx.DeleteClaim(issue.ID)
-	}
 	switch {
-	case ev.State == "merged":
+	case merged:
 		kind = domain.EventPullMerged
 		if issue.Status != domain.Done {
 			if err := move(domain.Done); err != nil {
 				return false, err
 			}
-			if err := endClaim(); err != nil {
-				return false, err
+			if claim != nil {
+				changes = append(changes, domain.Change{Field: "holder", Old: claim.AgentID, New: nil})
+				if err := tx.DeleteClaim(issue.ID); err != nil {
+					return false, err
+				}
 			}
 		}
+	case ev.State == "merged":
+		// Merged, and known to be: nothing follows from hearing it again.
 	case ev.State == "closed":
 		kind = domain.EventPullClosed
 	case ev.Action == domain.PullChangesRequested:
 		if issue.Status == domain.InReview {
 			kind = domain.EventChangesRequested
-			to, holder, err := s.backFromReview(tx, issue, now)
-			if err != nil {
-				return false, err
+			to := domain.Ready
+			if issue.AssigneeID != "" {
+				to = domain.InProgress
 			}
 			if err := move(to); err != nil {
 				return false, err
 			}
-			if holder != "" {
-				changes = append(changes, domain.Change{Field: "holder", Old: nil, New: holder})
-			}
 		}
 	case (ev.Action == domain.PullOpened || newly) && !ev.Draft:
-		if issue.Status == domain.InProgress && (claim == nil || !claim.Paused) {
+		if issue.Status == domain.InProgress && claim == nil {
 			if err := move(domain.InReview); err != nil {
-				return false, err
-			}
-			if err := endClaim(); err != nil {
 				return false, err
 			}
 		}
@@ -192,7 +200,23 @@ func (s *Service) pullRequest(tx ports.Tx, ev *domain.PullRequestEvent) (bool, e
 	if len(changes) == 0 {
 		return false, nil
 	}
-	return true, tx.InsertEvent(domain.Event{IssueID: issue.ID, GitHubLogin: ev.Login, Kind: kind, Changes: changes, At: now})
+	// The login is kept only where the delivery's sender did what the
+	// entry says: it is not whoever happened to touch the pull request
+	// when the tracker caught up.
+	login := ""
+	switch kind {
+	case domain.EventPullMerged, domain.EventPullClosed:
+		if ev.Action == domain.PullClosed {
+			login = ev.Login
+		}
+	case domain.EventChangesRequested:
+		login = ev.Login
+	default:
+		if ev.Action == domain.PullOpened || ev.Action == domain.PullEdited {
+			login = ev.Login
+		}
+	}
+	return true, tx.InsertEvent(domain.Event{IssueID: issue.ID, GitHubLogin: login, Kind: kind, Changes: changes, At: now})
 }
 
 // issueNamed finds the first issue a pull request names, among the projects
@@ -212,46 +236,6 @@ func issueNamed(tx ports.Tx, texts []string, counts map[string]bool) (domain.Iss
 		}
 	}
 	return domain.Issue{}, false, nil
-}
-
-// backFromReview decides where an In review issue goes when a review asks
-// for changes. An issue always returns to a person or to the queue: to the
-// person who holds it; or to the agent that handed it over, on a new claim,
-// if that agent holds nothing else; or, failing both, to Ready, where the
-// next agent finds it with its history and its pull request.
-func (s *Service) backFromReview(tx ports.Tx, issue domain.Issue, now time.Time) (to domain.Status, holder string, err error) {
-	if issue.AssigneeID != "" {
-		return domain.InProgress, "", nil
-	}
-	events, err := tx.Events(issue.ID)
-	if err != nil {
-		return "", "", err
-	}
-	agent := lastHolder(events)
-	if agent == "" {
-		return domain.Ready, "", nil
-	}
-	taken, err := tx.InsertClaim(domain.Claim{IssueID: issue.ID, AgentID: agent, ExpiresAt: now.Add(domain.ClaimLength)})
-	if err != nil {
-		return "", "", err
-	}
-	if !taken {
-		return domain.Ready, "", nil
-	}
-	return domain.InProgress, agent, nil
-}
-
-// lastHolder is the agent that most recently stopped holding an issue, by
-// its history, or "".
-func lastHolder(events []domain.Event) string {
-	for k := len(events) - 1; k >= 0; k-- {
-		for _, c := range events[k].Changes {
-			if was, ok := c.Old.(string); ok && c.Field == "holder" && was != "" {
-				return was
-			}
-		}
-	}
-	return ""
 }
 
 // GateReport reads what the workspace's history says about real use: which

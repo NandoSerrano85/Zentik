@@ -111,7 +111,9 @@ func (s *Service) endRunOutClaims(tx ports.Tx) error {
 			continue
 		}
 		// History says when the claim ran out, not when somebody next looked.
-		// It is never earlier than the issue's last change.
+		// A request that began just before that moment may have changed the
+		// issue just after it; the entry is never dated before that change,
+		// so the issue's own last-changed time never runs backwards.
 		at := g.Claim.ExpiresAt
 		if at.Before(issue.UpdatedAt) {
 			at = issue.UpdatedAt

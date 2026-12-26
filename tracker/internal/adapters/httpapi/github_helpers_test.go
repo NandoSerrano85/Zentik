@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
+	"time"
 
 	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/github"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/domain"
@@ -65,11 +67,20 @@ func (h *harness) send(d delivery) reply {
 	return reply{status: rec.Code, body: rec.Body.Bytes()}
 }
 
+// githubClock stands for the time GitHub puts on a pull request: each
+// payload made here is one second newer than the last, as successive news
+// of a pull request is.
+var githubClock atomic.Int64
+
+func githubTime() string {
+	return time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC).Add(time.Duration(githubClock.Add(1)) * time.Second).Format(time.RFC3339)
+}
+
 // pull is a pull_request payload for acme/checkout, with a branch in that
 // same repository. over replaces fields of the pull request itself.
 func pull(action string, number int, title string, over map[string]any) map[string]any {
 	pr := map[string]any{
-		"number": number, "state": "open", "merged": false, "draft": false, "title": title, "body": nil,
+		"number": number, "state": "open", "merged": false, "draft": false, "title": title, "body": nil, "updated_at": githubTime(),
 		"head": map[string]any{"ref": "work", "repo": map[string]any{"full_name": repo}},
 	}
 	for k, v := range over {
@@ -79,11 +90,28 @@ func pull(action string, number int, title string, over map[string]any) map[stri
 		"repository": map[string]any{"full_name": repo}, "sender": map[string]any{"login": "octocat"}}
 }
 
-// review is a pull_request_review payload.
+// review is a pull_request_review payload, from a member of the
+// organization that owns the repository.
 func review(state string, number int, title string) map[string]any {
+	return reviewBy("MEMBER", state, number, title)
+}
+
+// reviewBy is a review from someone GitHub describes with association.
+func reviewBy(association, state string, number int, title string) map[string]any {
 	p := pull("submitted", number, title, nil)
-	p["review"] = map[string]any{"state": state}
+	p["review"] = map[string]any{"state": state, "author_association": association}
 	return p
+}
+
+// merged is the delivery that says a pull request was merged.
+func merged(number int, title string) map[string]any {
+	return pull("closed", number, title, map[string]any{"state": "closed", "merged": true})
+}
+
+// held is a new issue In progress in a person's hands, the team owner's.
+func (tm *team) held(title string) string {
+	tm.h.t.Helper()
+	return tm.newIssue(title, map[string]any{"status": "in_progress", "assignee_id": tm.me})["key"].(string)
 }
 
 // deliver signs and sends a payload under a new delivery id, and wants 200.

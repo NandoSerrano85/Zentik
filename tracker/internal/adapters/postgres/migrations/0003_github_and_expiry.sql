@@ -53,6 +53,10 @@ ALTER TABLE pull_requests NO FORCE ROW LEVEL SECURITY;
 UPDATE pull_requests SET repository = lower(repository) WHERE repository <> lower(repository);
 ALTER TABLE pull_requests FORCE ROW LEVEL SECURITY;
 ALTER TABLE pull_requests ADD CONSTRAINT repository_in_lower_case CHECK (repository = lower(repository));
+-- The time GitHub put on a pull request when its state was last read from
+-- a delivery. Deliveries arrive late and out of order; one older than this
+-- is not acted on. Null for a pull request only an agent has reported.
+ALTER TABLE pull_requests ADD COLUMN github_updated_at timestamptz;
 
 -- Run-out claims are found by their time.
 CREATE INDEX claims_by_expiry ON claims (workspace_id, expires_at) WHERE NOT paused;
@@ -84,6 +88,19 @@ END $$;
 CREATE TRIGGER github_moves_status_only BEFORE INSERT OR UPDATE ON issues
   FOR EACH ROW EXECUTE FUNCTION github_moves_status_only();
 
+-- It can end a claim, when a merge finishes the issue. It cannot make one,
+-- renew one or pause one: no delivery gives an agent an issue.
+CREATE FUNCTION github_only_ends_claims() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF app_via() = 'github' THEN
+    RAISE EXCEPTION 'a delivery from GitHub cannot make or change a claim'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER github_only_ends_claims BEFORE INSERT OR UPDATE ON claims
+  FOR EACH ROW EXECUTE FUNCTION github_only_ends_claims();
+
 -- And what it may not touch at all.
 CREATE FUNCTION nothing_from_github() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -108,6 +125,13 @@ END $$;
 -- such a transaction writes no other kind. It records only the three things
 -- a delivery may change. An agent's own events gain one routine kind: its
 -- claim ran out.
+--
+-- "Records only" is checked entry by entry: each recorded change must be an
+-- object that names its field, and the field must be on the list. An entry
+-- with no field, or one that is not an object, is refused, for a delivery
+-- and for an agent's routine action alike. (Before this migration the
+-- agent's check let such an entry through: NOT IN is null, not true, when
+-- the field is missing.)
 CREATE OR REPLACE FUNCTION events_name_their_approver() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE actor_kind text;
 BEGIN
@@ -120,8 +144,13 @@ BEGIN
       RAISE EXCEPTION 'a delivery from GitHub has no approver'
         USING ERRCODE = 'insufficient_privilege';
     END IF;
+    IF jsonb_typeof(NEW.changes) IS DISTINCT FROM 'array' THEN
+      RAISE EXCEPTION 'recorded changes must be a list'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
     IF EXISTS (SELECT 1 FROM jsonb_array_elements(NEW.changes) c
-               WHERE c->>'field' NOT IN ('status', 'holder', 'pull_request')) THEN
+               WHERE jsonb_typeof(c) IS DISTINCT FROM 'object' OR c->>'field' IS NULL
+                  OR c->>'field' NOT IN ('status', 'holder', 'pull_request')) THEN
       RAISE EXCEPTION 'a delivery from GitHub cannot record a change to this field'
         USING ERRCODE = 'insufficient_privilege';
     END IF;
@@ -141,8 +170,13 @@ BEGIN
       RAISE EXCEPTION 'an agent''s change needs an approver on record'
         USING ERRCODE = 'insufficient_privilege';
     END IF;
+    IF jsonb_typeof(NEW.changes) IS DISTINCT FROM 'array' THEN
+      RAISE EXCEPTION 'recorded changes must be a list'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
     IF EXISTS (SELECT 1 FROM jsonb_array_elements(NEW.changes) c
-               WHERE c->>'field' NOT IN ('status', 'holder', 'question', 'pull_request')) THEN
+               WHERE jsonb_typeof(c) IS DISTINCT FROM 'object' OR c->>'field' IS NULL
+                  OR c->>'field' NOT IN ('status', 'holder', 'question', 'pull_request')) THEN
       RAISE EXCEPTION 'an agent''s routine action cannot record a change to this field'
         USING ERRCODE = 'insufficient_privilege';
     END IF;

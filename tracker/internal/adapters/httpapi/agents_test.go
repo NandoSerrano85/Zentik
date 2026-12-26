@@ -978,3 +978,84 @@ func TestARunOutClaimIsEndedOnceHoweverManyNotice(t *testing.T) {
 		t.Fatalf("%d agents took the issue and history holds %d run-out lines; want 1 and 1", won, expired)
 	}
 }
+
+// An agent's request and whatever ends its claim take their locks in the
+// same order, so neither is made to wait out the other and be refused. Each
+// pair here races an agent's write against a person taking the issue back,
+// or against GitHub reporting a merge. Whichever comes second may be
+// refused for what it asks; neither may be told the tracker is busy.
+func TestAnAgentsRequestAndTheEndOfItsClaimDoNotDeadlock(t *testing.T) {
+	h := newHarness(t)
+	tm := h.team("Checkout")
+	tm.link("CHK", repo)
+	agent := tm.agent("builder-1")
+	const pairs = 24
+	for n := 1; n <= pairs; n++ {
+		key := fmt.Sprintf("CHK-%d", n)
+		tm.newIssue("An issue", map[string]any{"status": "ready"})
+		agent.must(http.StatusOK, "PUT", "/v1/agent/issues/"+key+"/claim", nil)
+		var mine, theirs reply
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			mine = agent.do("POST", "/v1/agent/issues/"+key+"/comments", map[string]any{"text": "Working on it."})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			if n%2 == 0 {
+				theirs = tm.do("DELETE", tm.base+"/issues/"+key+"/claim", nil)
+				return
+			}
+			body, _ := json.Marshal(pull("closed", 500+n, key+": done", map[string]any{"state": "closed", "merged": true}))
+			theirs = h.send(delivery{workspace: tm.id(), id: unique("delivery"), event: "pull_request", body: body})
+		}()
+		close(start)
+		wg.Wait()
+		for who, r := range map[string]reply{"the agent": mine, "what ended its claim": theirs} {
+			if r.status == http.StatusServiceUnavailable || r.status >= 500 {
+				t.Fatalf("pair %d, %s: %d %s", n, who, r.status, r.body)
+			}
+		}
+		if mine.status != http.StatusCreated && mine.status != http.StatusForbidden {
+			t.Fatalf("pair %d: the agent's comment answered %d %s", n, mine.status, mine.body)
+		}
+		if theirs.status != http.StatusOK {
+			t.Fatalf("pair %d: ending the claim answered %d %s", n, theirs.status, theirs.body)
+		}
+		if got := tm.issue(key); got["claimed_by"] != nil {
+			t.Fatalf("pair %d: the claim is still there", n)
+		}
+	}
+}
+
+// A person's approval arrives after the agent's claim ran out. The claim is
+// ended before the approved change is weighed, so the change is checked
+// against the issue as it now stands, back in Ready, and history keeps the
+// order things happened in. The approval renews nothing: it is the person's
+// act, not the agent's.
+func TestAnApprovedChangeFindsARunOutClaimAlreadyEnded(t *testing.T) {
+	h := newHarness(t)
+	tm := h.team("Checkout")
+	tm.newIssue("Retry failed webhooks", map[string]any{"status": "ready"})
+	agent := tm.agent("builder-1")
+	agent.must(http.StatusOK, "PUT", "/v1/agent/issues/CHK-1/claim", nil)
+	h.later(31 * time.Minute)
+	// The proposal expects the issue to be Ready, which it is only once the
+	// run-out claim has been ended.
+	got := agent.approvedBy(tm.client).must(http.StatusOK, "POST", "/v1/agent/changes", map[string]any{
+		"proposal_id": "chg_after_expiry", "kind": "close", "issue": "CHK-1", "expect": map[string]any{"status": "ready"}})
+	if got["status"] != "done" || got["claimed_by"] != nil {
+		t.Fatalf("after the approved change: %v held by %v", got["status"], got["claimed_by"])
+	}
+	var kinds []string
+	for _, e := range history(got) {
+		kinds = append(kinds, e["kind"].(string))
+	}
+	if order := strings.Join(kinds, " "); !strings.HasSuffix(order, "claimed expired changed") {
+		t.Errorf("history reads %q; the claim's end comes before the change", order)
+	}
+}

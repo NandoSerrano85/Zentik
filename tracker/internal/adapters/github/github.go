@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/NandoSerrano85/Zentik/tracker/internal/domain"
 )
@@ -68,19 +69,20 @@ type repository struct {
 type payload struct {
 	Action      string `json:"action"`
 	PullRequest *struct {
-		Number int     `json:"number"`
-		State  string  `json:"state"`
-		Merged bool    `json:"merged"`
-		Draft  bool    `json:"draft"`
-		Title  string  `json:"title"`
-		Body   *string `json:"body"`
-		Head   struct {
+		Number    int    `json:"number"`
+		State     string `json:"state"`
+		Merged    bool   `json:"merged"`
+		Draft     bool   `json:"draft"`
+		Title     string `json:"title"`
+		UpdatedAt string `json:"updated_at"`
+		Head      struct {
 			Ref  string      `json:"ref"`
 			Repo *repository `json:"repo"`
 		} `json:"head"`
 	} `json:"pull_request"`
 	Review *struct {
-		State string `json:"state"`
+		State             string `json:"state"`
+		AuthorAssociation string `json:"author_association"`
 	} `json:"review"`
 	Repository repository `json:"repository"`
 	Sender     struct {
@@ -88,10 +90,17 @@ type payload struct {
 	} `json:"sender"`
 }
 
+// hasASay is how GitHub describes a reviewer who belongs to the repository:
+// its owner, a member of the organization that owns it, or someone invited
+// to it. Anyone else's review is not acted on.
+var hasASay = map[string]bool{"OWNER": true, "MEMBER": true, "COLLABORATOR": true}
+
 // Parse reads one delivery. event is GitHub's name for it, from the
-// X-GitHub-Event header. A delivery the tracker does not act on (a ping, a
-// push, a comment, an action it has no rule for) gives nil and no error. A
-// body that is not what GitHub sends for that event is an error.
+// X-GitHub-Event header. A delivery that is not about a pull request (a
+// ping, a push, a comment) gives nil and no error. Every delivery about one
+// says how it stands, and that much is read even where the tracker has no
+// rule for what happened. A body that is not what GitHub sends for that
+// event is an error.
 func Parse(event string, body []byte) (*domain.PullRequestEvent, error) {
 	if event != "pull_request" && event != "pull_request_review" {
 		return nil, nil
@@ -108,7 +117,11 @@ func Parse(event string, body []byte) (*domain.PullRequestEvent, error) {
 		return nil, domain.Invalidf("", "The delivery names no repository.")
 	}
 	pr := p.PullRequest
-	ev := &domain.PullRequestEvent{Repository: repo, Number: pr.Number, State: "open", Draft: pr.Draft, Login: domain.GitHubLogin(p.Sender.Login)}
+	updated, err := time.Parse(time.RFC3339, pr.UpdatedAt)
+	if err != nil {
+		return nil, domain.Invalidf("", "The delivery does not say when the pull request last changed.")
+	}
+	ev := &domain.PullRequestEvent{Repository: repo, Number: pr.Number, State: "open", UpdatedAt: updated, Draft: pr.Draft, Login: domain.GitHubLogin(p.Sender.Login)}
 	switch {
 	case pr.Merged:
 		ev.State = "merged"
@@ -118,23 +131,21 @@ func Parse(event string, body []byte) (*domain.PullRequestEvent, error) {
 	// A branch in another repository, or in one that is gone, is a fork's.
 	ev.FromFork = pr.Head.Repo == nil || !strings.EqualFold(pr.Head.Repo.FullName, p.Repository.FullName)
 	ev.Texts = []string{pr.Title, pr.Head.Ref}
-	if pr.Body != nil {
-		ev.Texts = append(ev.Texts, *pr.Body)
-	}
+	ev.Action = domain.PullOther
 	switch event + "/" + p.Action {
 	case "pull_request/opened", "pull_request/reopened", "pull_request/ready_for_review":
 		ev.Action = domain.PullOpened
 	case "pull_request/edited":
-		ev.Action = domain.PullSeen
+		ev.Action = domain.PullEdited
 	case "pull_request/closed":
 		ev.Action = domain.PullClosed
 	case "pull_request_review/submitted":
-		if p.Review == nil || !strings.EqualFold(p.Review.State, "changes_requested") {
-			return nil, nil
+		// On a public repository anyone with a GitHub account can submit a
+		// review that asks for changes. Only one from somebody with a say
+		// in the repository sends an issue back.
+		if p.Review != nil && strings.EqualFold(p.Review.State, "changes_requested") && hasASay[p.Review.AuthorAssociation] {
+			ev.Action = domain.PullChangesRequested
 		}
-		ev.Action = domain.PullChangesRequested
-	default:
-		return nil, nil
 	}
 	return ev, nil
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -111,6 +112,30 @@ func TestGitHubSecret(t *testing.T) {
 		if secret, err := githubSecret(path); err == nil || secret != nil {
 			t.Errorf("%s: taken as %q", what, secret)
 		}
+	}
+	// A good secret in a file that other accounts can read is refused,
+	// whichever of them can: the group, or everyone.
+	for _, mode := range []os.FileMode{0o640, 0o604, 0o644, 0o660, 0o606, 0o666} {
+		path := write(fmt.Sprintf("open-%o", mode), long)
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		if secret, err := githubSecret(path); err == nil || secret != nil || !strings.Contains(err.Error(), "chmod 600") || strings.Contains(err.Error(), long) {
+			t.Errorf("a file with mode %o: %v", mode, err)
+		}
+	}
+	for _, mode := range []os.FileMode{0o600, 0o400} {
+		path := write(fmt.Sprintf("closed-%o", mode), long)
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		if secret, err := githubSecret(path); err != nil || string(secret) != long {
+			t.Errorf("a file with mode %o: %v", mode, err)
+		}
+	}
+	// A directory is not a file, however private.
+	if secret, err := githubSecret(dir); err == nil || secret != nil {
+		t.Errorf("a directory: taken as %q", secret)
 	}
 	// The refusal names the setting and never repeats the file's contents.
 	_, err := githubSecret(write("short", long[:31]))

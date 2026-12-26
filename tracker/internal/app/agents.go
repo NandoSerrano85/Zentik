@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/NandoSerrano85/Zentik/tracker/internal/domain"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/ports"
@@ -38,18 +39,25 @@ func (s *Service) AgentBySubject(ctx context.Context, subject string) (AgentActo
 
 // inAgent is a transaction for something an agent does. Claims that have
 // run out are ended first, this agent's own among them: an agent that comes
-// back late has lost its issue. Then whatever it still holds is renewed,
-// because anything an agent does through the MCP server counts as activity.
+// back late has lost its issue. Whatever it still holds when its request
+// is done is renewed, because anything an agent does through the MCP
+// server counts as activity.
+//
+// The renewal is the last thing the transaction does, and that is a rule
+// about locks. Everything that ends a claim locks the issue and then the
+// claim. Renewing locks the claim; done first, it would hold the claim
+// while the request went on to lock the issue, the other way round, and
+// the two would deadlock. Done last, nothing is asked for after it.
 func (s *Service) inAgent(ctx context.Context, a AgentActor, fn func(ports.Tx) error) error {
 	return s.store.InWorkspace(ctx, a.Workspace.ID, a.Member.Subject, func(tx ports.Tx) error {
 		if err := s.endRunOutClaims(tx); err != nil {
 			return err
 		}
-		now := s.now()
-		if err := tx.RenewClaim(a.Member.ID, now, now.Add(domain.ClaimLength)); err != nil {
+		if err := fn(tx); err != nil {
 			return err
 		}
-		return fn(tx)
+		now := s.now()
+		return tx.RenewClaim(a.Member.ID, now, now.Add(domain.ClaimLength))
 	})
 }
 
@@ -214,7 +222,7 @@ func own(tx ports.Tx, a AgentActor, key string) (domain.Issue, *domain.Claim, er
 		return issue, nil, err
 	}
 	if claim == nil || claim.AgentID != a.Member.ID {
-		return issue, nil, domain.Forbiddenf("You do not hold %s. An agent can do this on the issue it has claimed, and on no other. A claim ends after %d minutes in which its agent does nothing.", issue.Key(), int(domain.ClaimLength.Minutes()))
+		return issue, nil, domain.Forbiddenf("You do not hold %s. An agent can do this on the issue it has claimed, and on no other. A claim ends when %d minutes pass with no call from its agent, when a person takes the issue back, or when its pull request is merged. Read the issue to see which.", issue.Key(), int(domain.ClaimLength.Minutes()))
 	}
 	return issue, claim, nil
 }
@@ -284,25 +292,6 @@ func (s *Service) SubmitForReview(ctx context.Context, a AgentActor, key, pullRe
 	err = s.inAgent(ctx, a, func(tx ports.Tx) error {
 		issue, claim, err := own(tx, a, key)
 		if err != nil {
-			// GitHub may have reported the pull request before the agent
-			// did: the issue is already In review with this pull request on
-			// it, and this agent was the last to hold it. That is what the
-			// agent is asking for, so it is told so and nothing is written.
-			if issue.ID == "" || !domain.IsKind(err, domain.Forbidden) || issue.Status != domain.InReview {
-				return err
-			}
-			link, lerr := tx.PullRequestLink(pr.Repository, pr.Number)
-			if lerr != nil {
-				return lerr
-			}
-			events, lerr := tx.Events(issue.ID)
-			if lerr != nil {
-				return lerr
-			}
-			if link == nil || link.IssueID != issue.ID || lastHolder(events) != a.Member.ID {
-				return err
-			}
-			view, err = loadView(tx, issue)
 			return err
 		}
 		if claim.Paused {
@@ -320,7 +309,7 @@ func (s *Service) SubmitForReview(ctx context.Context, a AgentActor, key, pullRe
 		if issue.Status != domain.InProgress {
 			return domain.Conflictf("", "%s is %s, not In progress, so it cannot be handed over for review.", issue.Key(), issue.Status.Label())
 		}
-		linked, err := tx.LinkPullRequest(issue.ID, pr)
+		linked, err := tx.LinkPullRequest(issue.ID, pr, time.Time{})
 		if err != nil {
 			return err
 		}

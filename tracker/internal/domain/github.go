@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // What GitHub reported, as the kinds history records. An event of one of
@@ -18,9 +19,10 @@ const (
 // What a delivery says happened to a pull request.
 const (
 	PullOpened           = "opened"            // opened, reopened, or made ready for review
-	PullSeen             = "seen"              // edited: it may link itself
+	PullEdited           = "edited"            // its title or description changed: it may link itself
 	PullClosed           = "closed"            // closed, merged or not: State says which
-	PullChangesRequested = "changes_requested" // a review asked for changes
+	PullChangesRequested = "changes_requested" // a review by someone with a say in the repository asked for changes
+	PullOther            = "other"             // anything else about it: only how it stands is read
 )
 
 // PullRequestEvent is one delivery from GitHub, reduced to what the tracker
@@ -32,13 +34,18 @@ type PullRequestEvent struct {
 	Repository string // "owner/name" of the repository the pull request is in
 	Number     int
 	State      string // open, merged or closed: what the pull request is now
+	// UpdatedAt is the time GitHub put on the pull request. Deliveries can
+	// arrive late and out of order; one older than what is already known
+	// is not news.
+	UpdatedAt time.Time
 	// Draft is set while the pull request is not yet offered for review.
 	Draft bool
 	// FromFork is set when the branch lives in another repository. Anyone
 	// can open such a pull request, so it links nothing and moves nothing.
 	FromFork bool
 	// Texts are where an issue key may be named, most telling first: the
-	// title, the branch, the description.
+	// title, then the branch. The description is not read: it is where
+	// other issues are mentioned in passing.
 	Texts []string
 	Login string // who acted on GitHub, or ""
 }
