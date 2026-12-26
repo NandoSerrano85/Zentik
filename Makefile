@@ -7,10 +7,11 @@ test: test-tracker test-web
 
 # ZENTIK_REQUIRE_DB makes a missing database a failure, not a skip, and
 # ZENTIK_REQUIRE_MCP does the same for the MCP server: the phase 2 gate runs
-# the real one (scripts/mcp-server.sh) in front of the tracker.
+# the real one (scripts/mcp-server.sh) in front of the tracker. The tests run
+# under Go's race detector: several of them send many requests at one moment.
 test-tracker:
 	export ZENTIK_MCP_BIN="$$(./scripts/mcp-server.sh)" && cd tracker && go vet ./... && \
-		ZENTIK_REQUIRE_DB=1 ZENTIK_REQUIRE_MCP=1 go test -count=1 ./...
+		ZENTIK_REQUIRE_DB=1 ZENTIK_REQUIRE_MCP=1 go test -race -count=1 ./...
 
 test-web:
 	cd web && npm run typecheck && npm test
