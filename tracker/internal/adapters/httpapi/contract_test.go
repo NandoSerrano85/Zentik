@@ -56,9 +56,35 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 		"PUT /v1/workspaces/{workspace}/issues/{issue}/blockers/{blocker}",
 		"DELETE /v1/workspaces/{workspace}/issues/{issue}/blockers/{blocker}",
 		"POST /v1/workspaces/{workspace}/issues/{issue}/comments",
+		"DELETE /v1/workspaces/{workspace}/issues/{issue}/claim",
+		"POST /v1/workspaces/{workspace}/issues/{issue}/answer",
 	}
 	if got, want := strings.Join(routes, "\n"), strings.Join(wantRoutes, "\n"); got != want {
 		t.Errorf("the routes changed.\ngot:\n%s\nwant:\n%s", got, want)
+	}
+	// The routes the MCP server's tracker adapter calls. Its copy of this
+	// list is in the other repository, internal/adapters/tracker.
+	var agentRoutes []string
+	for _, r := range httpapi.AgentRoutes() {
+		agentRoutes = append(agentRoutes, r.Method+" "+r.Pattern)
+	}
+	wantAgentRoutes := []string{
+		"GET /v1/agent/me",
+		"GET /v1/agent/ready",
+		"GET /v1/agent/issues",
+		"GET /v1/agent/issues/{issue}",
+		"PUT /v1/agent/issues/{issue}/claim",
+		"DELETE /v1/agent/issues/{issue}/claim",
+		"POST /v1/agent/issues/{issue}/comments",
+		"POST /v1/agent/issues/{issue}/review",
+		"POST /v1/agent/issues/{issue}/question",
+		"POST /v1/agent/changes",
+	}
+	if got, want := strings.Join(agentRoutes, "\n"), strings.Join(wantAgentRoutes, "\n"); got != want {
+		t.Errorf("the routes for agents changed.\ngot:\n%s\nwant:\n%s", got, want)
+	}
+	if httpapi.AgentHeader != "Zentik-Agent" || httpapi.ApproverHeader != "Zentik-Approver" {
+		t.Errorf("the headers the MCP server sends were renamed: %s, %s", httpapi.AgentHeader, httpapi.ApproverHeader)
 	}
 
 	h := newHarness(t)
@@ -68,6 +94,22 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 	tm.must(http.StatusOK, "PUT", tm.base+"/issues/CHK-2/blockers/CHK-1", nil)
 	tm.must(http.StatusCreated, "POST", tm.base+"/issues/CHK-2/comments", map[string]any{"text": "A comment"})
 	tm.must(http.StatusOK, "PATCH", tm.base+"/issues/CHK-2", map[string]any{"version": 1, "status": "ready"})
+	tm.newIssue("Claimed", map[string]any{"status": "ready"})
+	builder := tm.agent("builder-1")
+	builder.must(http.StatusOK, "PUT", "/v1/agent/issues/CHK-3/claim", nil)
+	claimed := builder.must(http.StatusOK, "POST", "/v1/agent/issues/CHK-3/question", map[string]any{"question": "Which one?"})
+	approved := builder.approvedBy(tm.client).must(http.StatusOK, "POST", "/v1/agent/changes", map[string]any{
+		"proposal_id": "chg_contract", "kind": "update", "issue": "CHK-1", "set": map[string]any{"priority": "low"}, "expect": map[string]any{"priority": nil}})
+	approvedEvent := history(approved)[len(history(approved))-1]
+	tm.must(http.StatusOK, "POST", tm.base+"/issues/CHK-3/answer", map[string]any{"text": "The first."})
+	submitted := builder.must(http.StatusOK, "POST", "/v1/agent/issues/CHK-3/review", map[string]any{"pull_request": "acme/checkout#3"})
+	agentMe := builder.must(http.StatusOK, "GET", "/v1/agent/me", nil)
+	agentReady := builder.must(http.StatusOK, "GET", "/v1/agent/ready", nil)
+	agentFound := builder.must(http.StatusOK, "GET", "/v1/agent/issues?q=blocker", nil)
+	void := builder.approvedBy(tm.client).do("POST", "/v1/agent/changes", map[string]any{
+		"proposal_id": "chg_contract_void", "kind": "close", "issue": "CHK-1", "expect": map[string]any{"status": "done"}}).json(t)
+	twice := builder.approvedBy(tm.client).do("POST", "/v1/agent/changes", map[string]any{
+		"proposal_id": "chg_contract", "kind": "update", "issue": "CHK-1", "set": map[string]any{"priority": "low"}, "expect": map[string]any{"priority": nil}}).json(t)
 
 	issue := tm.issue("CHK-2")
 	var event, comment any
@@ -85,23 +127,31 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 	refused := tm.patch("CHK-2", map[string]any{"version": 1, "status": "done"}).json(t)
 	invalid := tm.patch("CHK-2", map[string]any{"version": issue["version"], "status": "blocked"}).json(t)
 
-	const row = "assignee_id blocked_by created_at key number priority status status_changed_at title updated_at version"
+	const row = "assignee_id blocked_by claimed_by created_at key number priority status status_changed_at title updated_at version waiting"
 	for name, c := range map[string]struct {
 		got  any
 		want string
 	}{
-		"an issue":                {issue, row + " blockers criteria description history imported_from"},
+		"an issue":                {issue, row + " blockers claim criteria description history imported_from pull_requests"},
+		"a claim":                 {claimed["claim"], "agent_id asked_at question"},
+		"a pull request":          {first(submitted["pull_requests"]), "checks number repository state"},
+		"an approved change":      {approvedEvent, "actor_id approver_id at changes id kind proposal_id type"},
+		"an agent's workspace":    {agentMe, "me members projects workspace"},
+		"ready for agents":        {agentReady, "issues"},
+		"found by an agent":       {first(agentFound["issues"]), row},
+		"a void proposal":         {void["error"], "code field message"},
+		"a proposal sent twice":   {twice["error"], "approved_by code field issue message"},
 		"a criterion":             {first(issue["criteria"]), "done text"},
 		"a blocker":               {first(issue["blockers"]), "key status title"},
 		"a change in history":     {event, "actor_id at changes id kind type"},
 		"one changed field":       {first(event.(map[string]any)["changes"]), "field new old"},
 		"a comment in history":    {comment, "actor_id at id text type"},
-		"the list":                {list, "sections"},
+		"the list":                {list, "sections waiting"},
 		"a section of the list":   {first(list["sections"]), "issues status total"},
 		"a row of the list":       {first(first(list["sections"]).(map[string]any)["issues"]), row},
 		"a workspace":             {workspace, "me members projects workspace"},
 		"its name and address":    {workspace["workspace"], "name slug"},
-		"a member":                {first(workspace["members"]), "id kind name"},
+		"a member":                {first(workspace["members"]), "approver id kind name"},
 		"a project":               {first(workspace["projects"]), "key name"},
 		"who I am":                {me, "name workspaces"},
 		"one of my workspaces":    {first(me["workspaces"]), "member workspace"},
@@ -124,6 +174,9 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 	}
 	if e := invalid["error"].(map[string]any); e["code"] != "invalid" || e["field"] != "status" {
 		t.Errorf("a status that is not one of the five is refused with %v", e)
+	}
+	if code := void["error"].(map[string]any)["code"]; code != "void" {
+		t.Errorf("a proposal whose field changed is refused with code %v, want void", code)
 	}
 	if got := fmt.Sprintf("%v %v %v", issue["status"], issue["priority"], first(workspace["members"]).(map[string]any)["kind"]); got != "ready high person" {
 		t.Errorf("status, priority and member kind read %q", got)

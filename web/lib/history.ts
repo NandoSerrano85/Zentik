@@ -5,7 +5,9 @@ import { PRIORITY_LABEL, STATUS_LABEL, priorityRank } from "./format.ts";
 import type { Change, Criterion, HistoryEntry, Member, Priority, Status } from "./types.ts";
 
 export interface Line {
-  kind: "ctx" | "del" | "add";
+  // "pend" is a value an agent proposed and nobody has decided on yet;
+  // "note" is words attached to the line above, such as an agent's reason.
+  kind: "ctx" | "del" | "add" | "pend" | "note";
   label: string;
   value: string;
 }
@@ -21,7 +23,7 @@ export interface Tellers {
   members: Map<string, Member>;
 }
 
-function nameOf(id: unknown, t: Tellers): string {
+export function nameOf(id: unknown, t: Tellers): string {
   if (typeof id !== "string" || !id) return "Nobody";
   const m = t.members.get(id);
   if (!m) return "Someone who has left";
@@ -41,14 +43,20 @@ const pair = (label: string, old: string, next: string): Line[] => [
   { kind: "add", label, value: next },
 ];
 
-function linesFor(c: Change, t: Tellers): Line[] {
+export function linesFor(c: Change, t: Tellers): Line[] {
   switch (c.field) {
     case "status":
       return pair("Status", STATUS_LABEL[c.old as Status] ?? String(c.old), STATUS_LABEL[c.new as Status] ?? String(c.new));
     case "priority":
       return pair("Priority", c.old ? PRIORITY_LABEL[c.old as Priority] ?? String(c.old) : "Not set", c.new ? PRIORITY_LABEL[c.new as Priority] ?? String(c.new) : "Not set");
     case "assignee":
+    case "holder":
       return pair("Held by", nameOf(c.old, t), nameOf(c.new, t));
+    case "pull_request":
+      return [{ kind: "add", label: "Pull request", value: String(c.new) }];
+    case "question":
+    case "answer":
+      return []; // told as words, not as a change
     case "title":
       return pair("Title", String(c.old ?? ""), String(c.new ?? ""));
     case "description":
@@ -141,9 +149,23 @@ export function tell(e: HistoryEntry, t: Tellers): Told {
     case "imported":
       return { who: `${name} imported this from Jira`, lines, text: "" };
     case "blocker_added":
-      return { who: `${name} marked it blocked`, lines, text: "" };
+      return { who: `${name} marked it blocked${e.approver_id ? `, approved by ${e.approver_id === t.me ? "you" : nameOf(e.approver_id, t)}` : ""}`, lines, text: "" };
     case "blocker_removed":
       return { who: `${name} removed a blocker`, lines, text: "" };
+    case "claimed":
+      return { who: `${name} claimed it`, lines, text: "" };
+    case "released":
+      return { who: `${name} let it go`, lines, text: "" };
+    case "taken_back":
+      return { who: `${name} took it back`, lines, text: "" };
+    case "submitted":
+      return { who: `${name} handed it over for review`, lines, text: "" };
+    case "asked":
+      return { who: `${name} asked a question`, lines: [], text: String(changes[0]?.new ?? "") };
+    case "answered":
+      return { who: `${name} answered`, lines: [], text: String(changes[0]?.new ?? "") };
   }
-  return { who: `${name} ${verb(changes, e.actor_id, t)}`, lines, text: "" };
+  // A change an agent proposed names the person who approved it.
+  const approved = e.approver_id ? `, approved by ${e.approver_id === t.me ? "you" : nameOf(e.approver_id, t)}` : "";
+  return { who: `${name} ${verb(changes, e.actor_id, t)}${approved}`, lines, text: "" };
 }

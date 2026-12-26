@@ -94,6 +94,9 @@ type Member struct {
 	Kind        MemberKind
 	Name        string
 	Subject     string
+	// Approver says this person may decide on an agent's proposal. Always
+	// false for an agent.
+	Approver bool
 }
 
 type Project struct {
@@ -295,6 +298,12 @@ const (
 	EventChanged        = "changed"
 	EventBlockerAdded   = "blocker_added"
 	EventBlockerRemoved = "blocker_removed"
+	EventClaimed        = "claimed"
+	EventReleased       = "released"
+	EventTakenBack      = "taken_back"
+	EventSubmitted      = "submitted"
+	EventAsked          = "asked"
+	EventAnswered       = "answered"
 )
 
 type Event struct {
@@ -304,6 +313,10 @@ type Event struct {
 	Kind    string
 	Changes []Change
 	At      time.Time
+	// ApproverID and ProposalID are set together, on a change an agent
+	// proposed and a person approved.
+	ApproverID string
+	ProposalID string
 }
 
 type Comment struct {

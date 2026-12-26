@@ -37,6 +37,28 @@ test("text is 4.5:1 or more on both sheets", () => {
   }
 });
 
+// Amber carries ink text: the count, a chip, a proposed line and a question.
+test("text on amber and on the amber wash is 4.5:1 or more", () => {
+  for (const band of ["amber", "amber-wash", "band"]) {
+    assert.ok(contrast("ink", band) >= 4.5, `ink on ${band} is ${contrast("ink", band).toFixed(2)}:1`);
+  }
+  assert.ok(contrast("ink-2", "band") >= 4.5, `ink-2 on band is ${contrast("ink-2", "band").toFixed(2)}:1`);
+  // Nothing sets a lighter ink on amber: every rule with an amber ground names ink, or no colour at all.
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector: m[1]!.trim(), body: m[2]! }));
+  const amber = rules.filter((r) => /background:\s*var\(--amber(-wash)?\)/.test(r.body));
+  assert.ok(amber.length >= 4, "found no amber grounds to check");
+  for (const r of amber) assert.doesNotMatch(r.body, /(^|[;\s])color:\s*var\(--(?!ink\))/, `${r.selector} sets a colour other than ink on amber`);
+});
+
+// The Amber Rule: amber is only for what waits on a person.
+test("amber appears only on what waits on a person", () => {
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector: m[1]!.trim().split("\n").pop()!.trim(), body: m[2]! }));
+  const allowed = /^(\.needs \.count|\.qr \.what \.nx|\.chip|\.ln\.pend|\.ln\.pend \.g|\.ask|from)$/;
+  for (const r of rules.filter((x) => /--amber/.test(x.body) && !x.selector.startsWith(":root"))) {
+    assert.match(r.selector, allowed, `${r.selector} uses amber`);
+  }
+});
+
 test("the edge of a field and the focus ring are 3:1 or more on both sheets", () => {
   for (const edge of ["rule-control", "focus", "ink"]) {
     for (const sheet of ["paper", "ground"]) {

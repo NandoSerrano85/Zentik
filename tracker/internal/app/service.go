@@ -111,7 +111,7 @@ func (s *Service) CreateWorkspace(ctx context.Context, id domain.Identity, in Ne
 		return ports.Membership{}, err
 	}
 	ws := domain.Workspace{ID: newUUID(), Slug: slug, Name: name}
-	first, err := s.store.CreateWorkspace(ctx, ws, domain.Member{WorkspaceID: ws.ID, Kind: domain.Person, Name: memberName, Subject: id.Subject})
+	first, err := s.store.CreateWorkspace(ctx, ws, domain.Member{WorkspaceID: ws.ID, Kind: domain.Person, Name: memberName, Subject: id.Subject, Approver: true})
 	if err != nil {
 		return ports.Membership{}, err
 	}
@@ -138,10 +138,17 @@ func (s *Service) Workspace(ctx context.Context, a Actor) (WorkspaceView, error)
 }
 
 // AddMember adds a person or an agent to the actor's workspace. There is no
-// screen for this yet; the command line calls it.
-func (s *Service) AddMember(ctx context.Context, a Actor, kind domain.MemberKind, name, subject string) (domain.Member, error) {
+// screen for this yet; the command line calls it. approver names a person
+// who may decide on agents' proposals.
+func (s *Service) AddMember(ctx context.Context, a Actor, kind domain.MemberKind, name, subject string, approver bool) (domain.Member, error) {
 	if kind != domain.Person && kind != domain.Agent {
 		return domain.Member{}, domain.Invalidf("kind", "Choose person or agent.")
+	}
+	if approver && kind != domain.Person {
+		return domain.Member{}, domain.Invalidf("approver", "Only a person can approve. An agent never can.")
+	}
+	if kind == domain.Agent && strings.TrimSpace(subject) == "" {
+		return domain.Member{}, domain.Invalidf("subject", "Give the agent's sign-in subject. The MCP server names the agent by it.")
 	}
 	name, err := domain.CleanName("name", "the member", name)
 	if err != nil {
@@ -149,7 +156,7 @@ func (s *Service) AddMember(ctx context.Context, a Actor, kind domain.MemberKind
 	}
 	var out domain.Member
 	err = s.in(ctx, a, func(tx ports.Tx) (err error) {
-		out, err = tx.InsertMember(domain.Member{WorkspaceID: a.Workspace.ID, Kind: kind, Name: name, Subject: strings.TrimSpace(subject)})
+		out, err = tx.InsertMember(domain.Member{WorkspaceID: a.Workspace.ID, Kind: kind, Name: name, Subject: strings.TrimSpace(subject), Approver: approver})
 		return err
 	})
 	return out, err
@@ -206,22 +213,32 @@ func defaultLimit(st domain.Status, searching bool) int {
 	return liveRows
 }
 
-func (s *Service) ListIssues(ctx context.Context, a Actor, projectKey string, q ListQuery) ([]Section, error) {
+// ListIssues returns the list by status, a page of each, and beside it every
+// issue whose agent waits on a person's answer. Those are not paged and not
+// narrowed by a search: a question must not go unseen because its issue is
+// further down a section than the page shown. An agent holds one issue, so
+// there are at most as many as the workspace has agents; the list still
+// stops at maxListLimit.
+func (s *Service) ListIssues(ctx context.Context, a Actor, projectKey string, q ListQuery) ([]Section, []ports.IssueRow, error) {
 	q.Query = strings.TrimSpace(q.Query)
 	if len(q.Query) > 100 {
-		return nil, domain.Invalidf("q", "Shorten the search to 100 characters or fewer.")
+		return nil, nil, domain.Invalidf("q", "Shorten the search to 100 characters or fewer.")
 	}
 	if q.Offset < 0 || q.Limit < 0 || q.Limit > maxListLimit {
-		return nil, domain.Invalidf("limit", "Use an offset of 0 or more and a limit from 1 to %d.", maxListLimit)
+		return nil, nil, domain.Invalidf("limit", "Use an offset of 0 or more and a limit from 1 to %d.", maxListLimit)
 	}
 	statuses := domain.Statuses
 	if q.Status != "" {
 		statuses = []domain.Status{q.Status}
 	}
 	var out []Section
+	var asked []ports.IssueRow
 	err := s.in(ctx, a, func(tx ports.Tx) error {
 		p, err := tx.ProjectByKey(strings.ToUpper(projectKey))
 		if err != nil {
+			return err
+		}
+		if asked, err = tx.ListIssues(p.ID, ports.ListFilter{Asked: true, Limit: maxListLimit}); err != nil {
 			return err
 		}
 		counts, err := tx.CountIssues(p.ID, q.Query)
@@ -241,7 +258,7 @@ func (s *Service) ListIssues(ctx context.Context, a Actor, projectKey string, q 
 		}
 		return nil
 	})
-	return out, err
+	return out, asked, err
 }
 
 type NewIssue struct {
@@ -258,6 +275,24 @@ type IssueView struct {
 	Blockers []ports.BlockerRef
 	Events   []domain.Event
 	Comments []domain.Comment
+	// Claim is the agent holding the issue, or nil.
+	Claim        *domain.Claim
+	PullRequests []domain.PullRequest
+}
+
+// Question is what the agent holding the issue is waiting to hear about,
+// or "" when it is not waiting.
+func (v IssueView) Question() (text string, at time.Time) {
+	if v.Claim == nil || !v.Claim.Paused {
+		return "", time.Time{}
+	}
+	for k := len(v.Events) - 1; k >= 0; k-- {
+		if e := v.Events[k]; e.Kind == domain.EventAsked && len(e.Changes) > 0 {
+			text, _ = e.Changes[0].New.(string)
+			return text, e.At
+		}
+	}
+	return "", time.Time{}
 }
 
 // OpenBlockers lists the keys of the blockers that are not Done.
@@ -355,7 +390,13 @@ func loadView(tx ports.Tx, issue domain.Issue) (IssueView, error) {
 	if v.Events, err = tx.Events(issue.ID); err != nil {
 		return v, err
 	}
-	v.Comments, err = tx.Comments(issue.ID)
+	if v.Comments, err = tx.Comments(issue.ID); err != nil {
+		return v, err
+	}
+	if v.Claim, err = tx.ClaimOn(issue.ID); err != nil {
+		return v, err
+	}
+	v.PullRequests, err = tx.PullRequests(issue.ID)
 	return v, err
 }
 
@@ -411,12 +452,110 @@ func (s *Service) UpdateIssue(ctx context.Context, a Actor, key string, version 
 			return err
 		}
 		if len(changes) > 0 {
+			if changes, err = endClaimIfTaken(tx, issue, changes); err != nil {
+				return err
+			}
 			if err := tx.UpdateIssue(issue); err != nil {
 				return err
 			}
 			if err := tx.InsertEvent(domain.Event{IssueID: issue.ID, ActorID: a.Member.ID, Kind: domain.EventChanged, Changes: changes, At: now}); err != nil {
 				return err
 			}
+		}
+		view, err = loadView(tx, issue)
+		return err
+	})
+	return view, err
+}
+
+// endClaimIfTaken ends an agent's claim when a change takes the issue out of
+// its hands: the status moved, or a person now holds it. The history entry
+// for the change says so too.
+func endClaimIfTaken(tx ports.Tx, issue domain.Issue, changes []domain.Change) ([]domain.Change, error) {
+	taken := false
+	for _, c := range changes {
+		if c.Field == "status" || (c.Field == "assignee" && c.New != nil) {
+			taken = true
+		}
+	}
+	if !taken {
+		return changes, nil
+	}
+	claim, err := tx.ClaimOn(issue.ID)
+	if err != nil || claim == nil {
+		return changes, err
+	}
+	if err := tx.DeleteClaim(issue.ID); err != nil {
+		return changes, err
+	}
+	return append(changes, domain.Change{Field: "holder", Old: claim.AgentID, New: nil}), nil
+}
+
+// TakeBack ends an agent's claim at once and returns the issue to Ready.
+func (s *Service) TakeBack(ctx context.Context, a Actor, key string) (IssueView, error) {
+	var view IssueView
+	err := s.in(ctx, a, func(tx ports.Tx) error {
+		issue, err := issueByKey(tx, key, true)
+		if err != nil {
+			return err
+		}
+		claim, err := tx.ClaimOn(issue.ID)
+		if err != nil {
+			return err
+		}
+		if claim == nil {
+			return domain.Conflictf("", "No agent holds %s, so there is nothing to take back.", issue.Key())
+		}
+		now := s.now()
+		changes := []domain.Change{}
+		if issue.Status == domain.InProgress {
+			st := domain.Ready
+			if changes, err = issue.Apply(domain.Patch{Status: &st}, now); err != nil {
+				return err
+			}
+			if err := tx.UpdateIssue(issue); err != nil {
+				return err
+			}
+		}
+		if err := tx.DeleteClaim(issue.ID); err != nil {
+			return err
+		}
+		changes = append(changes, domain.Change{Field: "holder", Old: claim.AgentID, New: nil})
+		if err := tx.InsertEvent(domain.Event{IssueID: issue.ID, ActorID: a.Member.ID, Kind: domain.EventTakenBack, Changes: changes, At: now}); err != nil {
+			return err
+		}
+		view, err = loadView(tx, issue)
+		return err
+	})
+	return view, err
+}
+
+// Answer replies to the question an agent is waiting on, and lets its claim
+// run again.
+func (s *Service) Answer(ctx context.Context, a Actor, key, text string) (IssueView, error) {
+	text, err := domain.CleanQuestion("answer", text, domain.MaxAnswer)
+	if err != nil {
+		return IssueView{}, err
+	}
+	var view IssueView
+	err = s.in(ctx, a, func(tx ports.Tx) error {
+		issue, err := issueByKey(tx, key, true)
+		if err != nil {
+			return err
+		}
+		claim, err := tx.ClaimOn(issue.ID)
+		if err != nil {
+			return err
+		}
+		if claim == nil || !claim.Paused {
+			return domain.Conflictf("", "Nobody is waiting on an answer for %s. It may have been answered already.", issue.Key())
+		}
+		if err := tx.SetClaimPaused(issue.ID, false); err != nil {
+			return err
+		}
+		if err := tx.InsertEvent(domain.Event{IssueID: issue.ID, ActorID: a.Member.ID, Kind: domain.EventAnswered,
+			Changes: []domain.Change{{Field: "answer", Old: nil, New: text}}, At: s.now()}); err != nil {
+			return err
 		}
 		view, err = loadView(tx, issue)
 		return err

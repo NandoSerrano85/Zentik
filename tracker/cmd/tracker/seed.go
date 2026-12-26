@@ -34,11 +34,18 @@ func seedSample(ctx context.Context) error {
 	a := app.Actor{Subject: ana.Subject, Workspace: m.Workspace, Member: m.Member}
 	people := map[string]string{"Ana R.": m.Member.ID}
 	for _, p := range []struct{ name, subject string }{{"Marcus T.", "dev:marcus"}, {"Priya N.", "dev:priya"}} {
-		pm, err := svc.AddMember(ctx, a, domain.Person, p.name, p.subject)
+		pm, err := svc.AddMember(ctx, a, domain.Person, p.name, p.subject, false)
 		if err != nil {
 			return err
 		}
 		people[p.name] = pm.ID
+	}
+	// Two invented agents. They do nothing until an MCP server is run for
+	// them; see the README's "Run it with an agent".
+	for _, g := range []struct{ name, subject string }{{"builder-1", "dev:builder-1"}, {"planner", "dev:planner"}} {
+		if _, err := svc.AddMember(ctx, a, domain.Agent, g.name, g.subject, false); err != nil {
+			return err
+		}
 	}
 	if _, err := svc.CreateProject(ctx, a, "CHK", "Checkout"); err != nil {
 		return err

@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
-import { BASE, launch, newPage, unique } from "./helpers.mjs";
+import { BASE, freshTeamAs, launch, newPage, startAgent, unique, writeIssue } from "./helpers.mjs";
 
 let browser;
 before(async () => (browser = await launch()));
@@ -277,5 +277,173 @@ test("on a phone: one pane at a time, and the back button returns to the row", a
   // keyboard lands on the first thing in the list instead.
   await waitFor(page, async () => (await focused(page)).name, /^In review/, "the keyboard lands in the list");
   assert.deepEqual(errors, []);
+  await context.close();
+});
+
+// Phase 2: the approval inbox from the keyboard. The team, its issues and
+// what the agents did are set up by script; every decision below is a key
+// press, and the checks only read the page.
+
+// How long after a key goes down the page shows `done()` to be true.
+async function timeKey(page, key, done, arg) {
+  await page.evaluate(
+    ([key, done, arg]) => {
+      window.__took = new Promise((resolve, reject) => {
+        let down = 0;
+        addEventListener("keydown", (e) => e.key === key && (down = performance.now()), { capture: true, once: true });
+        const check = new Function("arg", `return (${done})(arg)`);
+        const seen = new MutationObserver(() => {
+          if (!down || !check(arg)) return;
+          seen.disconnect();
+          requestAnimationFrame(() => resolve(performance.now() - down));
+        });
+        seen.observe(document.querySelector(".detail"), { subtree: true, childList: true, characterData: true, attributes: true });
+        setTimeout(() => reject(new Error("nothing showed within 5 s")), 5000);
+      });
+      window.__took.catch(() => {});
+    },
+    [key, done.toString(), arg],
+  );
+  await page.keyboard.press(key);
+  return page.evaluate(() => window.__took);
+}
+
+async function inboxTeam(page) {
+  const team = await freshTeamAs(page, unique("Lead"));
+  const narrow = page.viewportSize().width < 760;
+  const back = async () => narrow && (await page.getByRole("button", { name: "Back to the list" }).click());
+  const first = await writeIssue(page, "Retry failed webhooks with backoff", { priority: "High", ready: true });
+  await back();
+  const second = await writeIssue(page, "Log the reason for each refund", { priority: "Medium", ready: true });
+  await back();
+  const planner = await startAgent(team, "planner");
+  const builder = await startAgent(team, "builder-1");
+  const raise = await planner.ok("propose_change", { kind: "update", issue: first, priority: "urgent", reason: "Three open issues are blocked by this one." });
+  const lower = await planner.ok("propose_change", { kind: "update", issue: second, priority: "low", reason: "Nobody asked for it." });
+  await builder.ok("claim_issue", { issue: second });
+  await builder.ok("ask_person", { issue: second, question: "Can customers see this reason?" });
+  return { team, first, second, planner, builder, raise: raise.change_id, lower: lower.change_id, stop: () => (planner.stop(), builder.stop()) };
+}
+
+test("approve, reject with a note, answer and take back with the keyboard alone", async () => {
+  const { page, context, errors } = await newPage(browser);
+  const t = await inboxTeam(page);
+  try {
+    await page.goto(`${BASE}${t.team.base}`);
+    assert.equal(await text(page, ".needs"), "Needs you3 items");
+
+    // Open the first waiting change. Arrow keys walk the queue like any rows.
+    await tabTo(page, new RegExp(`planner wants to change ${t.first}`));
+    await page.keyboard.press("ArrowDown");
+    assert.match((await focused(page)).name, new RegExp(`planner wants to change ${t.second}`));
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Enter");
+    await waitFor(page, async () => (await focused(page)).name, `planner wants to raise the priority of ${t.first}`, "the keyboard is on the change's heading");
+    assert.deepEqual(
+      await page.evaluate(() => [...document.querySelectorAll(".detail .block .ln")].map((ln) => ln.textContent.replace(/\s+/g, " ").trim())),
+      ["\u2212PriorityOld value: High", "+PriorityProposed value: Urgent", "planner\u2019s reason, not checked\u201cThree open issues are blocked by this one.\u201d"],
+      "the change is shown as the stored old and new values, with the reason marked as unchecked",
+    );
+    assert.equal(await rowState(page, t.first), "Change waiting");
+
+    // There is one decision to make here, and no way to make several.
+    assert.equal(await page.getByRole("button", { name: /approve/i }).count(), 0, "no button is a bare Approve, and none approves all");
+
+    // Approve. Something shows within 100 ms; the result is the server's.
+    await tabTo(page, "Raise to Urgent");
+    const took = await timeKey(page, "Enter", () => /Sending your decision|Applied\./.test(document.querySelector(".detail").textContent));
+    console.log(`the decision showed as sent ${took.toFixed(1)} ms after the key press`);
+    assert.ok(took < 100, `the decision took ${took.toFixed(1)} ms to show`);
+    await waitFor(page, async () => (await focused(page)).name, new RegExp(`^Applied\\. ${t.first} is now Urgent`), "the keyboard is on the result");
+    await waitFor(page, () => rowState(page, t.first), "Open to agents", "the row lost its chip");
+    assert.equal(await text(page, `[data-key="${t.first}"] .p`), "Urgent");
+
+    // The next item is one Tab away: the other change. Reject it.
+    await page.keyboard.press("Tab");
+    assert.equal((await focused(page)).name, "Next: planner\u2019s change");
+    await page.keyboard.press("Enter");
+    await waitFor(page, async () => (await focused(page)).name, `planner wants to lower the priority of ${t.second}`, "the keyboard is on the next change");
+    await tabTo(page, "Reject with a note");
+    await page.keyboard.press("Enter");
+    await waitFor(page, async () => (await focused(page)).name, "What should planner do instead?", "the keyboard is in the note");
+    await page.keyboard.press("Enter"); // a new line, not a send
+    await tabTo(page, "Reject and send");
+    await page.keyboard.press("Enter");
+    await waitFor(page, () => text(page, "#note-err"), "Write a note first, so planner knows what to do instead.", "an empty note is refused, with the reason");
+    assert.equal((await focused(page)).name, "What should planner do instead?", "the keyboard is back in the note");
+    assert.equal((await t.planner.ok("check_change", { change_id: t.lower })).status, "waiting", "a rejection without a note did not count");
+    await page.keyboard.type("Leave it until the audit is done.");
+    await tabTo(page, "Reject and send");
+    await page.keyboard.press("Enter");
+    await waitFor(page, async () => (await focused(page)).name, new RegExp(`^Rejected\\. ${t.second} stays as it was`), "the keyboard is on the result");
+    const told = await t.planner.ok("check_change", { change_id: t.lower });
+    assert.equal(told.status, "rejected");
+    assert.equal(told.note, "Leave it until the audit is done.", "the agent reads the note");
+
+    // Next: the question. Answer it.
+    await page.keyboard.press("Tab");
+    assert.equal((await focused(page)).name, "Next: builder-1\u2019s question");
+    await page.keyboard.press("Enter");
+    await waitFor(page, async () => (await focused(page)).name, "Log the reason for each refund", "the keyboard is on the issue's heading");
+    assert.equal(await field(page, "Status"), "In progress, paused");
+    assert.equal(await field(page, "Held by"), "builder-1, agent");
+    await tabTo(page, "Your answer");
+    await page.keyboard.type("No. Only support staff see it.");
+    await tabTo(page, "Answer");
+    const answered = await timeKey(page, "Enter", () => !document.querySelector(".detail .ask"));
+    assert.ok(answered < 100, `the answer took ${answered.toFixed(1)} ms to show`);
+    await waitFor(page, async () => (await focused(page)).name, /^Answered\./, "the keyboard is on the result");
+    await waitFor(page, () => text(page, ".needs"), "Nothing needs you", "nothing is left waiting");
+    assert.match((await t.builder.ok("get_issue", { issue: t.second })).said.at(-1).text, /Only support staff/, "the agent reads the answer");
+
+    // Take it back: the agent's claim ends at once.
+    await tabTo(page, "Take it back");
+    const taken = await timeKey(page, "Enter", () => ![...document.querySelectorAll(".detail button")].some((b) => b.textContent === "Take it back"));
+    assert.ok(taken < 100, `taking it back took ${taken.toFixed(1)} ms to show`);
+    await waitFor(page, () => field(page, "Held by"), "Nobody, open to agents", "nobody holds it");
+    await waitFor(page, () => field(page, "Status"), "Ready", "it is Ready again");
+    await waitFor(page, async () => (await t.builder.call("add_comment", { issue: t.second, text: "Still here?" })).refused, true, "the agent can no longer write to it");
+    assert.deepEqual(errors.filter((e) => !/422/.test(e)), [], "the browser reported errors");
+  } finally {
+    t.stop();
+  }
+  await context.close();
+});
+
+test("on a phone: every control of the inbox is 44 px or more", async () => {
+  const { page, context } = await newPage(browser, { width: 390, height: 844 });
+  const t = await inboxTeam(page);
+  try {
+    await page.goto(`${BASE}${t.team.base}`);
+    const small = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll(".qr, .detail button, .detail a, .detail textarea, .detail input")]
+          .filter((el) => el.offsetParent)
+          .map((el) => ({ what: el.textContent.trim().slice(0, 40) || el.id, h: Math.round(el.getBoundingClientRect().height) }))
+          .filter((x) => x.h < 44),
+      );
+    assert.deepEqual(await small(), [], "the queue has a target under 44 px");
+    await tabTo(page, new RegExp(`planner wants to change ${t.first}`));
+    await page.keyboard.press("Enter");
+    await waitFor(page, async () => (await focused(page)).name, `planner wants to raise the priority of ${t.first}`, "the change replaces the list");
+    assert.deepEqual(await small(), [], "a waiting change has a target under 44 px");
+    await tabTo(page, "Reject with a note");
+    await page.keyboard.press("Enter");
+    await waitFor(page, async () => (await focused(page)).name, "What should planner do instead?", "the keyboard is in the note");
+    assert.deepEqual(await small(), [], "the rejection form has a target under 44 px");
+    await tabTo(page, "Go back");
+    await page.keyboard.press("Enter");
+    await tabTo(page, "Raise to Urgent");
+    await page.keyboard.press("Enter");
+    await waitFor(page, async () => (await focused(page)).name, /^Applied\./, "the keyboard is on the result");
+    assert.deepEqual(await small(), [], "the result has a target under 44 px");
+
+    // The question's issue page, with its answer form and Take it back.
+    await page.goto(`${BASE}${t.team.base}/${t.second}`);
+    await page.locator(".ask").waitFor();
+    assert.deepEqual(await small(), [], "an issue with a question has a target under 44 px");
+  } finally {
+    t.stop();
+  }
   await context.close();
 });

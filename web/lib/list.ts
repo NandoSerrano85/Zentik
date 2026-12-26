@@ -31,6 +31,6 @@ export function placeRow(sections: Section[], row: IssueRow, opts: { showNew: bo
 }
 
 export function rowOf(issue: IssueRow): IssueRow {
-  const { key, number, title, status, priority, assignee_id, blocked_by, version, created_at, updated_at, status_changed_at } = issue;
-  return { key, number, title, status, priority, assignee_id, blocked_by, version, created_at, updated_at, status_changed_at };
+  const { key, number, title, status, priority, assignee_id, blocked_by, claimed_by, waiting, version, created_at, updated_at, status_changed_at } = issue;
+  return { key, number, title, status, priority, assignee_id, blocked_by, claimed_by, waiting, version, created_at, updated_at, status_changed_at };
 }

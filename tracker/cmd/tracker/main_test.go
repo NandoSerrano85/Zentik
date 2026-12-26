@@ -1,8 +1,10 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/httpapi"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/postgres"
 )
 
@@ -48,6 +50,33 @@ func TestAPrivilegedDatabaseLoginIsRefusedOutsideDevelopment(t *testing.T) {
 	for _, auth := range []string{"oidc", "dev"} {
 		if warning, err := checkLogin(auth, plain); warning != "" || err != nil {
 			t.Errorf("a plain login with %s sign-in: warning %q, error %v", auth, warning, err)
+		}
+	}
+}
+
+func TestTheMCPSecretSettingIsAHashOrNothing(t *testing.T) {
+	var out strings.Builder
+	secret := strings.Repeat("s", 40)
+	if err := hashSecret(strings.NewReader(secret+"\n"), &out); err != nil {
+		t.Fatal(err)
+	}
+	hash := strings.TrimSpace(out.String())
+	if got, err := mcpTokenHash(hash); err != nil || string(got) != string(httpapi.HashMCPSecret(secret)) {
+		t.Errorf("the printed hash does not read back: %v", err)
+	}
+	if got, err := mcpTokenHash(""); got != nil || err != nil {
+		t.Errorf("no setting: %v, %v; want nothing and no error", got, err)
+	}
+	// Anything else stops the server: a mistyped value must not quietly
+	// leave the routes for agents shut, and never open.
+	for _, bad := range []string{"yes", secret, hash[:63], hash + "0", "zz" + hash[2:], " " + hash} {
+		if _, err := mcpTokenHash(bad); err == nil {
+			t.Errorf("the setting %q was accepted", bad)
+		}
+	}
+	for _, short := range []string{"", "short", strings.Repeat("s", 31)} {
+		if err := hashSecret(strings.NewReader(short), &strings.Builder{}); err == nil {
+			t.Errorf("a secret of %d characters was accepted", len(short))
 		}
 	}
 }

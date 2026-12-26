@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { fromThisMachine } from "../lib/local.ts";
+import { fromThisMachine, tokenSafeURL } from "../lib/local.ts";
 
 const req = (h: Record<string, string>) => (name: string) => h[name] ?? null;
 
@@ -43,5 +43,15 @@ test("and nobody else", () => {
   ];
   for (const h of others) {
     assert.equal(fromThisMachine(req(h)), false, JSON.stringify(h));
+  }
+});
+
+test("a person's token goes only to https, or to http on this machine", () => {
+  assert.equal(tokenSafeURL("https://approvals.example.com/"), "https://approvals.example.com");
+  assert.equal(tokenSafeURL("http://127.0.0.1:8001"), "http://127.0.0.1:8001");
+  assert.equal(tokenSafeURL("http://localhost:8001/"), "http://localhost:8001");
+  assert.equal(tokenSafeURL("http://[::1]:8001"), "http://[::1]:8001");
+  for (const bad of ["http://approvals.example.com", "http://10.0.0.5:8001", "http://127.0.0.1.example.com", "http://localhost.example.com:8001", "ftp://127.0.0.1", "//127.0.0.1", "127.0.0.1:8001", "https://user:pw@example.com", "https://example.com/?next=x", "", "not an address"]) {
+    assert.equal(tokenSafeURL(bad), null, bad);
   }
 });

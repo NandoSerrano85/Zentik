@@ -3,15 +3,19 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -29,6 +33,7 @@ const usage = `Usage: tracker <command>
   migrate      Apply database migrations. Connects as the role that owns the schema.
   serve        Serve the API.
   add-member   Add a person or an agent to a workspace.
+  hash-secret  Read the MCP server's secret on standard input and print its SHA-256.
   seed-sample  Create the invented "Checkout" sample workspace, for development.
 
 Settings come from the environment:
@@ -40,6 +45,9 @@ Settings come from the environment:
   ZENTIK_OIDC_ISSUER           The provider's issuer address (oidc)
   ZENTIK_OIDC_AUDIENCE         The audience tokens must carry (oidc)
   ZENTIK_DEV_AUTH_SECRET       Secret shared with the web app, 32 characters or more (dev)
+  ZENTIK_MCP_TOKEN_SHA256      SHA-256 of the secret the MCP server presents, as 64 hex
+                               digits (serve). Make it with "tracker hash-secret". Without
+                               it the routes for agents refuse everyone.
 `
 
 func main() {
@@ -60,6 +68,8 @@ func main() {
 		err = addMember(ctx, os.Args[2:])
 	case "seed-sample":
 		err = seedSample(ctx)
+	case "hash-secret":
+		err = hashSecret(os.Stdin, os.Stdout)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
@@ -183,7 +193,14 @@ func serve(ctx context.Context) error {
 		}
 		log.Warn("dev sign-in is on: anyone holding the shared secret can act as anyone. Never use it outside development.")
 	}
-	api := &httpapi.Server{Service: app.New(store, nil), Verifier: v, Log: log, ParseJiraCSV: jiracsv.Parse, Ready: store.Ping}
+	mcpHash, err := mcpTokenHash(os.Getenv("ZENTIK_MCP_TOKEN_SHA256"))
+	if err != nil {
+		return err
+	}
+	if mcpHash == nil {
+		log.Info("ZENTIK_MCP_TOKEN_SHA256 is not set: the routes for agents refuse everyone")
+	}
+	api := &httpapi.Server{Service: app.New(store, nil), Verifier: v, Log: log, ParseJiraCSV: jiracsv.Parse, Ready: store.Ping, MCPTokenHash: mcpHash}
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           api.Handler(),
@@ -214,7 +231,8 @@ func addMember(ctx context.Context, args []string) error {
 	as := fs.String("as", "", "the sign-in subject of a person already in the workspace")
 	name := fs.String("name", "", "the new member's name")
 	kind := fs.String("kind", "person", "person or agent")
-	subject := fs.String("subject", "", "the new member's sign-in subject (optional)")
+	subject := fs.String("subject", "", "the new member's sign-in subject (optional for a person)")
+	approver := fs.Bool("approver", false, "this person may approve or reject what agents propose")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -231,10 +249,40 @@ func addMember(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	m, err := svc.AddMember(ctx, actor, domain.MemberKind(*kind), *name, *subject)
+	m, err := svc.AddMember(ctx, actor, domain.MemberKind(*kind), *name, *subject, *approver)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("added %s %s to %s\n", m.Kind, m.Name, actor.Workspace.Slug)
+	return nil
+}
+
+// mcpTokenHash reads the setting that holds the MCP server's secret as a
+// hash. Anything but nothing or 64 hex digits stops the server: a mistyped
+// value must not quietly leave the routes for agents open or shut.
+func mcpTokenHash(setting string) ([]byte, error) {
+	if setting == "" {
+		return nil, nil
+	}
+	sum, err := hex.DecodeString(setting)
+	if err != nil || len(sum) != 32 {
+		return nil, errors.New(`ZENTIK_MCP_TOKEN_SHA256 must be 64 hex digits: the output of "tracker hash-secret"`)
+	}
+	return sum, nil
+}
+
+// hashSecret turns the MCP server's secret into the value the tracker is
+// configured with. The secret comes on standard input, so it is not left in
+// the shell's history or the process list.
+func hashSecret(in io.Reader, out io.Writer) error {
+	line, err := bufio.NewReader(io.LimitReader(in, 4096)).ReadString('\n')
+	if err != nil && err != io.EOF {
+		return err
+	}
+	secret := strings.TrimRight(line, "\r\n")
+	if len(secret) < httpapi.MinMCPSecret {
+		return fmt.Errorf("the secret must be at least %d characters; make one with: openssl rand -hex 32", httpapi.MinMCPSecret)
+	}
+	fmt.Fprintln(out, hex.EncodeToString(httpapi.HashMCPSecret(secret)))
 	return nil
 }

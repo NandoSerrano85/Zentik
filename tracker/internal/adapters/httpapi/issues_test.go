@@ -145,7 +145,7 @@ func TestRefusedInputSaysWhatToDo(t *testing.T) {
 	h := newHarness(t)
 	tm := h.team("Team")
 	tm.newIssue("An issue", nil)
-	tm.addMember("agent", "builder-1", "")
+	tm.addMember("agent", "builder-1", unique("agent"))
 	members := tm.must(http.StatusOK, "GET", tm.base, nil)["members"].([]any)
 	var agentID string
 	for _, m := range members {

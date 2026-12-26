@@ -39,11 +39,23 @@ export const StopIcon = () => (
   </svg>
 );
 
-const SIGN = { ctx: "", del: "\u2212", add: "+" } as const;
-const SAY = { ctx: "", del: "Old value: ", add: "New value: " } as const;
+const SIGN = { ctx: "", del: "\u2212", add: "+", pend: "+", note: "" } as const;
+const SAY = { ctx: "", del: "Old value: ", add: "New value: ", pend: "Proposed value: ", note: "" } as const;
 
 // One line of the change block: a gutter sign, a field label and a value.
+// A note sits under the line it explains, on a band, with its label above.
 export function ChangeLine({ line }: { line: Line }) {
+  if (line.kind === "note") {
+    return (
+      <div className="ln note">
+        <span className="g" aria-hidden="true" />
+        <span className="val wide">
+          <span className="nl">{line.label}</span>
+          {line.value}
+        </span>
+      </div>
+    );
+  }
   return (
     <div className={`ln ${line.kind}`}>
       <span className="g" aria-hidden="true">

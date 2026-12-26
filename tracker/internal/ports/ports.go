@@ -27,12 +27,20 @@ type Store interface {
 	// CreateWorkspace stores a new workspace and its first member together.
 	CreateWorkspace(ctx context.Context, ws domain.Workspace, first domain.Member) (domain.Member, error)
 	InWorkspace(ctx context.Context, workspaceID, subject string, fn func(Tx) error) error
+	// InWorkspaceApproved is InWorkspace for an agent's change that a person
+	// approved. approverID is that person's member id; the database checks
+	// it again and refuses a risky write by an agent without it.
+	InWorkspaceApproved(ctx context.Context, workspaceID, subject, approverID string, fn func(Tx) error) error
 }
 
 // IssueRow is an issue as a list shows it.
 type IssueRow struct {
 	Issue     domain.Issue // Description and Criteria are left empty
 	BlockedBy []string     // keys of blockers that are not Done
+	// ClaimedBy is the agent holding the issue, or "". Waiting is set while
+	// that agent waits for a person to answer its question.
+	ClaimedBy string
+	Waiting   bool
 }
 
 // BlockerRef is an issue another issue waits on.
@@ -49,6 +57,9 @@ type ListFilter struct {
 	Query  string
 	Limit  int
 	Offset int
+	// Asked lists the issues whose agent waits on a person's answer, in any
+	// status, in place of one status.
+	Asked bool
 }
 
 type Tx interface {
@@ -85,4 +96,34 @@ type Tx interface {
 	Events(issueID string) ([]domain.Event, error)
 	InsertComment(c domain.Comment) (domain.Comment, error)
 	Comments(issueID string) ([]domain.Comment, error)
+
+	// ClaimOn returns the claim on an issue, or nil.
+	ClaimOn(issueID string) (*domain.Claim, error)
+	// ClaimHeldBy returns the issue an agent holds, or nil.
+	ClaimHeldBy(agentID string) (*domain.Claim, error)
+	// InsertClaim reports false when the issue is already claimed or the
+	// agent already holds another: the database allows one of each.
+	InsertClaim(c domain.Claim) (bool, error)
+	DeleteClaim(issueID string) error
+	SetClaimPaused(issueID string, paused bool) error
+
+	// LockProposal makes this transaction the only one applying this
+	// proposal until it ends. Taken before anything is read, so that the same
+	// proposal sent twice at once is applied by one and seen as applied by
+	// the other.
+	LockProposal(proposalID string) error
+	// ProposalApplied is the change already in history for this proposal:
+	// the issue it wrote and who approved it. Nil when there is none.
+	ProposalApplied(proposalID string) (*domain.Applied, error)
+	// LinkPullRequest records a pull request for an issue. It reports false
+	// when that pull request is already linked to another issue.
+	LinkPullRequest(issueID string, pr domain.PullRequest) (bool, error)
+	PullRequests(issueID string) ([]domain.PullRequest, error)
+
+	// ReadyForAgents lists issues an agent may take: Ready, held by nobody,
+	// claimed by nobody, and waiting on nothing unfinished. projectID may be
+	// empty for every project.
+	ReadyForAgents(projectID string, limit int) ([]IssueRow, error)
+	// SearchIssues finds issues in every project of the workspace.
+	SearchIssues(query string, limit, offset int) ([]IssueRow, error)
 }

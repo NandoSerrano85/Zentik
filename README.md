@@ -209,22 +209,42 @@ in [the design doc](docs/design-doc.md#data-the-tracker-stores).
   issue, import from Jira, first run. Light theme, desktop, tablet and phone
 - [x] Error states: a refused change says why and what to do, and the screen
   goes back to what is stored
+- [x] Agents, through the MCP server (phase 2): they find, claim and release
+  work, comment, hand over for review and ask a person, on their own issue
+  and no other. Anything else they can only propose
+- [x] The approval inbox: what agents proposed and asked is the top of the
+  list, in amber. A change shows old beside new, the button names the
+  result, a rejection needs a note, and an approved change is written by the
+  MCP server with the approver on record. People answer questions and take
+  an issue back from an agent
 - [ ] Sign-in for the web app through an OpenID Connect provider. The API
   already checks such tokens; the web app has only a development sign-in,
   because no provider is chosen
 - [ ] Dark theme
 - [ ] Loading and offline states beyond a plain message
 - [ ] Command menu
-- [ ] Anything for agents: the MCP server port, claims, proposals, the
-  approval inbox (phase 2), and GitHub (phase 3)
+- [ ] Logins for agents from a sign-in provider. Until one is chosen, an
+  agent is a name in the MCP server's settings and the MCP server shows the
+  tracker a shared secret
+- [ ] A claim that ends by itself. A claim lasts until the agent releases
+  it, hands the issue over, or a person takes it back; expiry is phase 3
+- [ ] Telling an approver that something waits when the app is closed. A
+  proposal still expires after 72 hours
+- [ ] GitHub (phase 3): a linked pull request is recorded, and nothing reads
+  its state
 
 What people can do today: write an issue, move it between the five statuses,
 set its priority and who holds it, mark it blocked by another issue, tick its
-criteria, comment, and read every change as a removed and an added line.
+criteria, comment, and read every change as a removed and an added line;
+approve or reject what an agent proposed, answer its question, and take an
+issue back from it.
 
 ## Run it
 
-You need Go 1.26 or newer, Node 22.18 or newer, and PostgreSQL 16.
+You need Go 1.26 or newer, Node 22.18 or newer, and PostgreSQL 16. The MCP
+server is built from [its own repository](https://github.com/NandoSerrano85/permission-aware-MCP-server)
+at the commit named in `scripts/mcp-server.ref`; it asks for a newer Go,
+which the Go command downloads by itself.
 
 ```bash
 export ZENTIK_DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/zentik_dev?sslmode=disable'
@@ -254,8 +274,28 @@ make test
 make e2e
 ```
 
-`make test` runs the tracker's tests against the database and the web app's
-unit tests. `make e2e` starts both services and drives them in a real browser.
+`make test` runs the tracker's tests against the database, with the real MCP
+server in front of it for the phase 2 gate, and the web app's unit tests.
+`make e2e` starts the tracker, the MCP server's approval service and the web
+app, and drives them in a real browser, with real agents.
+
+### Run it with an agent
+
+An agent never talks to the tracker. It talks to an MCP server, which is
+the only program the tracker takes an agent's work from.
+
+`make dev` builds the MCP server, makes a secret for it in `.cache/dev-mcp`
+(the tracker is given only the hash), starts the approval service the inbox
+reads, and prints the command and settings for an MCP client. With
+`ZENTIK_SEED=1` the sample team has two invented agents, `builder-1` and
+`planner`; `planner` is set up to read and propose only.
+
+Point an MCP client at what it prints, then ask the agent to find work. What
+it claims and comments on shows in the list at once. What it proposes shows
+under "Needs you", and nothing is written until you press the button.
+
+Running it properly, with your own agents: [tracker/README.md](tracker/README.md#agents)
+and the MCP server's README, section "In front of the Zentik tracker".
 
 ## Build plan
 
@@ -271,8 +311,8 @@ port of the MCP server.
 - [x] Tests that try to read or change another workspace's data fail to, on every endpoint and table.
 - [x] A person can create, move, block and finish an issue using only the keyboard.
 - [x] A 1,000-row Jira CSV imports, and the summary lists every row it skipped and why.
-- [ ] An automated accessibility check finds no violations on the three screens.
-- [ ] The Go MCP server passes all 65 of the Python server's eval cases, and each verifies the other's audit log.
+- [x] An automated accessibility check finds no violations on the three screens.
+- [x] The Go MCP server passes all 65 of the Python server's eval cases, and each verifies the other's audit log.
 
 A box is ticked only where a test in this repository proves it:
 
@@ -281,8 +321,8 @@ A box is ticked only where a test in this repository proves it:
 | Another workspace's data | `tracker/internal/adapters/httpapi/tenancy_test.go` walks the route table and fails if a route has no cross-workspace case. `tracker/internal/adapters/postgres/rls_test.go` does the same for tables, straight against the database |
 | Keyboard only | `web/e2e/keyboard.spec.mjs` signs in, creates, moves, blocks and finishes an issue with key presses alone |
 | 1,000-row import | `tracker/internal/adapters/httpapi/import_test.go` |
-| Accessibility | `web/e2e/a11y.spec.mjs` finds no violations on the list, the issue page and every other screen built, at three widths. The box stays open because the third screen, the approval inbox, is built in phase 2 |
-| MCP server port | Not started. It lives in another repository |
+| Accessibility | `web/e2e/a11y.spec.mjs` finds no violations on the list, the issue page, the approval inbox and every other screen built, in every state each has, at three widths. The inbox states are made by real agents through the MCP server |
+| MCP server port | In the MCP server's repository, `make go-check` (its CI job `go`): the Go server passes the eval suite, which has grown from 65 to 68 cases, and its gate; `tests/test_go_port.py` has each server write, approve and verify the other's audit log, on SQLite and on PostgreSQL. Run here at the commit in `scripts/mcp-server.ref`: 68 of 68, and no test skipped with PostgreSQL present. This repository's tests do not repeat it |
 
 ### Phase 2: agents and approvals
 
@@ -290,10 +330,19 @@ A box is ticked only where a test in this repository proves it:
 approvals; approval inbox.
 
 **Gate**
-- [ ] When 50 agents claim one issue at the same moment, exactly one succeeds.
-- [ ] The MCP server's existing prompt-injection tests pass against the tracker, along with new ones for the automatic tier.
-- [ ] An agent's login is refused by the tracker API directly.
-- [ ] Editing a proposed field voids the proposal; adding a comment does not.
+- [x] When 50 agents claim one issue at the same moment, exactly one succeeds.
+- [x] The MCP server's existing prompt-injection tests pass against the tracker, along with new ones for the automatic tier.
+- [x] An agent's login is refused by the tracker API directly.
+- [x] Editing a proposed field voids the proposal; adding a comment does not.
+
+Where each box is proved. Each test was seen to fail with its rule broken:
+
+| Gate | Proof |
+| --- | --- |
+| 50 claims, one winner | `tracker/internal/adapters/httpapi/mcp_test.go`: 50 agents, each its own MCP server process, claim one issue at the same moment through the real MCP server and database. `agents_test.go` does the same against the API alone |
+| Prompt injection | The existing cases call ticket tools (`get_ticket`, `update_ticket`) that a tracker server does not offer, so they cannot run against it unchanged. They still pass on the ticket server (68 of 68), and each attack is written again for the tracker's tools: in the MCP server's repository, `internal/service/tracker_test.go`, `internal/mcpserver/tracker_test.go` and `internal/approvalapi/api_test.go` (controls C34 to C36 in its threat model), and end to end here in `mcp_test.go`, where an agent that obeys every line of a planted instruction changes nothing beyond its own issue and can at most put a proposal in front of a person. The MCP server's threat model, section 8, lists the eight existing cases one by one beside the tracker test that stands for each. Seven have one; the eighth is about knowledge articles, which a tracker server does not have. It also says what is not tested: no model reads the planted text in these tests, which make the calls an obedient agent would make. **This reading of "existing tests pass against the tracker" is ours; say if you meant something stricter** |
+| An agent's login | `TestAnAgentsLoginIsRefused` in `tracker/internal/adapters/httpapi/tenancy_test.go`; `agents_test.go` shows the routes for agents answer to the MCP server's secret and nothing else |
+| Void, and not void | `mcp_test.go` through the whole chain, `agents_test.go` at the tracker, where the comparison and the write share one lock. A rejection without a note is refused at each of the three layers |
 
 ### Phase 3: GitHub and first real use
 
@@ -324,7 +373,8 @@ PRODUCT.md                        who it is for, what it must do, what it must n
 DESIGN.md                         the Review design system: colours, type, layout, components
 .impeccable/design.json           the same system as data, with component snippets
 Makefile                          test, e2e and dev
-scripts/                          run both services for development or for the browser checks
+scripts/                          run the services for development or for the browser checks;
+                                  mcp-server.sh builds the MCP server at the commit in mcp-server.ref
 tracker/                          the tracker API, in Go
   cmd/tracker/                    the program: migrate, serve, add-member, seed-sample
   internal/domain/                issues, statuses, changes and their rules; no I/O
@@ -332,8 +382,9 @@ tracker/                          the tracker API, in Go
   internal/ports/                 what the application needs from outside
   internal/adapters/              HTTP, PostgreSQL (with the migrations), Jira CSV, sign-in tokens
 web/                              the web app, in Next.js
-  app/                            pages, sign-in, the proxy that carries the session to the API
-  components/                     the list, the issue page, write an issue, import
+  app/                            pages, sign-in, the proxies that carry the session to the API
+                                  and to the MCP server's approval service
+  components/                     the list, the issue page, a waiting change, write an issue, import
   lib/                            wording, history and list logic, with unit tests in test/
   e2e/                            keyboard and accessibility checks in a real browser
 docs/
@@ -433,19 +484,22 @@ Node 18 or newer, no install step. See [prototype/README.md](prototype/README.md
 
 | Decision | Recommendation | Why it matters |
 | --- | --- | --- |
-| Can anyone on the team approve, or only named people? | Named people; everyone else sees the item without the buttons | It changes the approval screen and the permission model |
+| Can anyone on the team approve, or only named people? | Named people; everyone else sees the item without the buttons. **Built this way.** Whoever makes a workspace is an approver; others are named with `tracker add-member --approver` | It changes the approval screen and the permission model |
+| How does the MCP server prove itself to the tracker? | **Built, not settled:** one long secret the MCP server holds; the tracker stores only its hash. Replace it with the MCP server's own login once a sign-in provider is chosen | Whoever holds it can act as any agent in any workspace, though still cannot write a risky change without an approver's own token |
+| Where does the Go MCP server's code live? | **Built this way:** in its own repository; this one pins a commit and builds it for tests | The server also fronts ServiceNow, Jira and Zendesk, and has its own releases and threat model |
 | Can agents merge their own pull requests? | No, until phase 3 passes | Merging moves an issue to Done, so an agent that can merge can finish work nobody reviewed |
 | Sign-in provider | A hosted OpenID Connect provider that supports logins for programs | People and agents both need accounts |
 | How is text removed when it must be, such as a leaked secret or a person's private details? | One operator command that blanks the text of a named issue or comment in place, in history too, and records who ran it and when. No delete button | History keeps every old value and nothing can be deleted. Without this, a privacy request cannot be met without editing the database by hand |
-| How does an approver learn something is waiting when the app is closed? | One email per proposal, with a link to it | A proposal expires after 72 hours |
-| Cedar policies in the Go MCP server | Ship without, add back when the Go validator is stable | The Go library's schema validator is still experimental |
-| How long a claim lasts | 30 minutes | Too short interrupts long test runs; too long leaves crashed work stuck |
+| How does an approver learn something is waiting when the app is closed? | One email per proposal, with a link to it. **Not built; waiting for your word** | A proposal expires after 72 hours |
+| Cedar policies in the Go MCP server | Ship without, add back when the Go validator is stable. **Shipped without** | The Go library's schema validator is still experimental |
+| How long a claim lasts | 30 minutes. The tracker records that time on each claim and nothing acts on it until phase 3 | Too short interrupts long test runs; too long leaves crashed work stuck |
 | Logo | Before phase 4 | Until then the name is set as plain text |
 | License | Not chosen | Until one is added, the default is all rights reserved |
 
 ## Related
 
 - [permission-aware-MCP-server](https://github.com/NandoSerrano85/permission-aware-MCP-server):
-  the server agents will connect through. It is in Python today, works
-  without Zentik, and has adapters for ServiceNow, Jira and Zendesk. It stays
-  in its own repository.
+  the server agents connect through. Its Go port fronts the tracker
+  (`TICKET_MCP_BACKEND=tracker`); the Python server is the reference it is
+  held to. It works without Zentik, has adapters for ServiceNow, Jira and
+  Zendesk, and stays in its own repository.

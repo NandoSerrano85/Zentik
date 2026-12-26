@@ -35,6 +35,8 @@ var calls = map[string]request{
 	"PUT /v1/workspaces/{workspace}/issues/{issue}/blockers/{blocker}":    {path: "{ws}/issues/CHK-1/blockers/CHK-3"},
 	"DELETE /v1/workspaces/{workspace}/issues/{issue}/blockers/{blocker}": {path: "{ws}/issues/CHK-2/blockers/CHK-1"},
 	"POST /v1/workspaces/{workspace}/issues/{issue}/comments":             {path: "{ws}/issues/CHK-1/comments", body: map[string]any{"text": "Planted"}},
+	"DELETE /v1/workspaces/{workspace}/issues/{issue}/claim":              {path: "{ws}/issues/CHK-4/claim"},
+	"POST /v1/workspaces/{workspace}/issues/{issue}/answer":               {path: "{ws}/issues/CHK-4/answer", body: map[string]any{"text": "Planted"}},
 }
 
 func (c *client) call(method string, rq request, slug string) reply {
@@ -45,20 +47,25 @@ func (c *client) call(method string, rq request, slug string) reply {
 	return c.do(method, path, rq.body)
 }
 
-// populate gives a team three issues, a blocker and a comment, so every
-// route has something to read or change.
+// populate gives a team four issues, a blocker, a comment, and an agent
+// that holds the fourth issue and waits on a question, so every route has
+// something to read or change.
 func populate(tm *team) {
 	tm.newIssue("First", map[string]any{"status": "ready", "priority": "high", "description": "Private to this workspace."})
 	tm.newIssue("Second", map[string]any{"status": "ready"})
 	tm.newIssue("Third", nil)
+	tm.newIssue("Fourth", map[string]any{"status": "ready"})
 	tm.must(http.StatusOK, "PUT", tm.base+"/issues/CHK-2/blockers/CHK-1", nil)
 	tm.must(http.StatusCreated, "POST", tm.base+"/issues/CHK-1/comments", map[string]any{"text": "A private comment."})
+	builder := tm.agent("builder-1")
+	builder.must(http.StatusOK, "PUT", "/v1/agent/issues/CHK-4/claim", nil)
+	builder.must(http.StatusOK, "POST", "/v1/agent/issues/CHK-4/question", map[string]any{"question": "A private question?"})
 }
 
 // snapshot reads everything a workspace's own member can see.
 func snapshot(tm *team) string {
 	var b strings.Builder
-	for _, path := range []string{tm.base, tm.issues, tm.base + "/issues/CHK-1", tm.base + "/issues/CHK-2", tm.base + "/issues/CHK-3", tm.base + "/issues/CHK-4"} {
+	for _, path := range []string{tm.base, tm.issues, tm.base + "/issues/CHK-1", tm.base + "/issues/CHK-2", tm.base + "/issues/CHK-3", tm.base + "/issues/CHK-4", tm.base + "/issues/CHK-5", tm.base + "/issues/CHK-6"} {
 		r := tm.do("GET", path, nil)
 		b.WriteString(path + " " + str(r.status) + " " + string(r.body) + "\n")
 	}
@@ -216,7 +223,7 @@ func TestAnAgentsLoginIsRefused(t *testing.T) {
 	tm := h.team("Team")
 	populate(tm)
 	subject := unique("agent")
-	tm.addMember(domain.Agent, "builder-1", subject)
+	tm.addMember(domain.Agent, "builder-2", subject)
 	agent := h.as(subject)
 
 	before := snapshot(tm)
