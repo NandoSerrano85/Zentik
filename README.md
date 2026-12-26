@@ -322,14 +322,24 @@ runs the swarm, not something a test does.
 3. Link the project to its repository and add the webhook
    ([tracker/README.md](tracker/README.md#github)): `tracker link-repository`,
    then `tracker webhook-secret`.
-4. Have each agent name the issue key in its pull request's title or branch
+4. **Check the first real deliveries before trusting the rest.** No test
+   here has received one from GitHub; the payloads in the tests follow its
+   documentation. Open a pull request that names a test issue and have a
+   collaborator ask for changes on it. In the repository's webhook
+   settings, "Recent Deliveries" should show each answered 200 with
+   `{"changed":true}`, and the issue's history should say what happened. A
+   delivery answered 503 was not written; "Redeliver" sends it again.
+5. Have each agent name the issue key in its pull request's title or branch
    (`CHK-12: retry with backoff`, `chk-12-retry`). That is what links it.
-5. An agent that works for more than 30 minutes without a call to the
-   tracker loses its issue. Any call renews it; `get_issue` on its own issue
-   is enough. The MCP server's tool descriptions tell the agent so.
-6. When 20 issues are through, run `tracker gate-report`. It lists the
-   issues agents took from Ready to Done and any change by an agent that
-   needed an approver and has none.
+   The agent still hands over with `submit_for_review`.
+6. An agent that works for more than 30 minutes without a call to the
+   tracker loses its issue. Any call the tracker answers renews it;
+   `get_issue` on its own issue is enough. The MCP server's tool
+   descriptions tell the agent so.
+7. When 20 issues are through, run `tracker gate-report`. It lists the
+   issues agents took from Ready to Done, any change by an agent that
+   needed an approver and has none, and every issue a merge finished with
+   the GitHub login that merged, to check against the branch rules.
 
 ## Build plan
 
