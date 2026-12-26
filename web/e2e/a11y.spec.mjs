@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 
-import { BASE, addMember, freshTeam, freshTeamAs, launch, newPage, startAgent, unique, violations, writeIssue } from "./helpers.mjs";
+import { BASE, addMember, deliver, freshTeam, freshTeamAs, launch, linkRepository, newPage, startAgent, unique, violations, writeIssue } from "./helpers.mjs";
 
 let browser;
 before(async () => (browser = await launch()));
@@ -209,6 +209,14 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["ta
       await page.getByRole("button", { name: "Answer" }).click();
       await page.locator(".status-line", { hasText: "Answered." }).waitFor();
       await page.getByText("You answered").waitFor();
+      // The agent's claim runs again from the answer: the claim meter says
+      // so in words, over a 2px bar 96px wide, part filled.
+      const meter = page.locator(".claim-meter");
+      assert.match(await meter.locator(".left").innerText(), /^(30|29) min left$/);
+      const bar = await meter.locator(".bar").boundingBox();
+      const fill = await meter.locator(".bar span").boundingBox();
+      assert.deepEqual([Math.round(bar.width), Math.round(bar.height)], [96, 2], "the claim meter's bar is not 96 by 2");
+      assert.ok(fill.width > 90 && fill.width <= 96 && Math.round(fill.height) === 2, `the bar is filled ${fill.width}px of 96 with 29 minutes or more left`);
       await clean(page, "an issue, answered, still held by an agent");
       await page.getByRole("button", { name: "Take it back" }).click();
       await page.getByText("You took it back").waitFor();
@@ -247,5 +255,58 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["ta
     }
     assert.deepEqual(errors.filter((e) => !/404|422/.test(e)), [], "the browser reported errors");
     await context.close();
+  });
+}
+
+// An issue as GitHub moves it: a pull request that names the key links
+// itself, opening it hands the issue over, a review sends it back, and the
+// merge finishes it. The history says GitHub did each, in words.
+for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["phone", { width: 390, height: 844 }]]) {
+  test(`an issue GitHub moves, ${size}`, async () => {
+    const { page, context, errors } = await newPage(browser, viewport);
+    const team = await freshTeamAs(page, unique("Lead"));
+    const issue = await writeIssue(page, "Retry failed webhooks with backoff", { ready: true });
+    const address = linkRepository(team, "acme/checkout");
+    const builder = await startAgent(team, "builder-1");
+    const pull = (action, over = {}) => ({
+      action,
+      pull_request: { number: 12, state: "open", merged: false, draft: false, title: `${issue}: retry with backoff`, body: null, head: { ref: "retry", repo: { full_name: "acme/checkout" } }, ...over },
+      repository: { full_name: "acme/checkout" },
+      sender: { login: "octocat" },
+    });
+    try {
+      await builder.ok("claim_issue", { issue });
+      await page.reload();
+      await page.getByText("builder-1 claimed it").waitFor();
+      assert.match(await page.locator(".claim-meter .left").innerText(), /^(30|29) min left$/);
+      await clean(page, "an issue an agent holds, with its claim meter");
+
+      assert.equal(await deliver(address, "pull_request", pull("opened")), true);
+      await page.reload();
+      await page.getByText("octocat, on GitHub, opened a pull request").waitFor();
+      await page.getByText("acme/checkout#12, open", { exact: true }).waitFor();
+      assert.equal(await page.locator(".claim-meter").count(), 0, "nobody holds it, and a claim meter is shown");
+      await clean(page, "an issue GitHub moved to In review");
+
+      assert.equal(await deliver(address, "pull_request_review", { ...pull("submitted"), review: { state: "changes_requested" } }), true);
+      await page.reload();
+      await page.getByText("octocat, on GitHub, asked for changes").waitFor();
+      assert.match(await page.locator(".claim-meter .left").innerText(), /^(30|29) min left$/);
+      await clean(page, "an issue sent back by a review");
+
+      await builder.ok("submit_for_review", { issue, pull_request: "acme/checkout#12" });
+      assert.equal(await deliver(address, "pull_request", pull("closed", { state: "closed", merged: true })), true);
+      // The same delivery's news again changes nothing.
+      assert.equal(await deliver(address, "pull_request", pull("closed", { state: "closed", merged: true })), false);
+      await page.reload();
+      await page.getByText("octocat, on GitHub, merged the pull request").waitFor();
+      await page.getByText("acme/checkout#12, merged", { exact: true }).first().waitFor();
+      assert.equal(await page.getByText("merged the pull request").count(), 1);
+      await clean(page, "an issue GitHub finished");
+      assert.deepEqual(errors, []);
+    } finally {
+      builder.stop();
+      await context.close();
+    }
   });
 }

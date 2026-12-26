@@ -163,3 +163,20 @@ export function suggestKey(name: string): string {
 export function plural(n: number, one: string, many: string): string {
   return `${n.toLocaleString("en-GB")} ${n === 1 ? one : many}`;
 }
+
+// How long an agent's claim has left, for the claim meter: the words, and
+// the share of the 30 minutes that remains.
+export const CLAIM_MINUTES = 30;
+
+export function claimLeft(expiresAt: string, now: Date): { text: string; share: number } {
+  const ms = new Date(expiresAt).getTime() - now.getTime();
+  if (!(ms > 0)) return { text: "Out of time", share: 0 };
+  const minutes = Math.min(CLAIM_MINUTES, Math.ceil(ms / 60000));
+  return { text: `${minutes} min left`, share: Math.min(1, ms / (CLAIM_MINUTES * 60000)) };
+}
+
+// A pull request as a line of text: where it is, and how it stands.
+export function pullRequestPhrase(pr: { repository: string; number: number; state?: string }): string {
+  const state = pr.state === "merged" ? ", merged" : pr.state === "closed" ? ", closed without merging" : pr.state === "open" ? ", open" : "";
+  return `${pr.repository}#${pr.number}${state}`;
+}

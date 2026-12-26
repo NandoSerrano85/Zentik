@@ -75,6 +75,21 @@ them; an answer that was not recorded comes back in its field. Where a team
 has agents and this site has no approval service configured, the list says
 that proposed changes cannot be shown here, not "Nothing needs you".
 
+### Claims and GitHub
+
+While an agent holds an issue, its page shows the claim meter: the minutes
+left over a 2px bar, 96px wide, filled by the share of 30 minutes that
+remains. The time comes from the tracker (`claim.expires_at`); the page only
+counts it down, and shows no meter while the agent waits on an answer, when
+no time is running. The words carry it, the bar is hidden from a screen
+reader, and it is not a live region.
+
+History tells what GitHub reported as GitHub's: "octocat, on GitHub, merged
+the pull request". The login is GitHub's name for whoever acted, not a
+member, so such an entry has no member's mark. A claim that ran out reads
+"builder-1's claim ran out". A linked pull request shows its state: open,
+merged, or closed without merging.
+
 ## Run
 
 Easiest from the repository root, which starts the tracker as well:

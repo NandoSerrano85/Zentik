@@ -2,7 +2,7 @@
 
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
-import { PRIORITIES, STATUSES, STATUS_LABEL, holderPhrase, parseCriteria, priorityAction, priorityLabel, statusAction, whenPhrase } from "@/lib/format";
+import { PRIORITIES, STATUSES, STATUS_LABEL, claimLeft, holderPhrase, parseCriteria, priorityAction, priorityLabel, pullRequestPhrase, statusAction, whenPhrase } from "@/lib/format";
 import { type Line, tell } from "@/lib/history";
 import { proposalLines } from "@/lib/proposals";
 import type { Criterion, Issue, IssueRow, Member, Priority, Proposal, Status } from "@/lib/types";
@@ -187,7 +187,10 @@ export function IssuePane(p: Props) {
         <div className={landed === "holder" ? "ln landed" : "ln"}>
           <span className="g" aria-hidden="true" />
           <span className="lb">Held by</span>
-          <span className="val">{holderPhrase(holder, base.status, p.hasAgents)}</span>
+          <span className="val">
+            {holderPhrase(holder, base.status, p.hasAgents)}
+            {agent && full?.claim?.expires_at && <ClaimMeter expiresAt={full.claim.expires_at} />}
+          </span>
           {change("holder", "who holds it")}
         </div>
         {editing === "holder" && (
@@ -233,7 +236,7 @@ export function IssuePane(p: Props) {
           <div className="ln">
             <span className="g" aria-hidden="true" />
             <span className="lb">Pull request</span>
-            <span className="val wide">{full!.pull_requests!.map((pr) => `${pr.repository}#${pr.number}`).join(", ")}</span>
+            <span className="val wide">{full!.pull_requests!.map(pullRequestPhrase).join("; ")}</span>
           </div>
         )}
 
@@ -375,11 +378,12 @@ export function IssuePane(p: Props) {
           <CommentForm onComment={p.onComment} />
           {[...full.history].reverse().map((e) => {
             const told = tell(e, tellers);
-            const actor = p.members.get(e.actor_id);
+            // What GitHub reported has no member behind it, and so no mark of one.
+            const actor = e.actor_id ? p.members.get(e.actor_id) ?? { id: "", name: "?", kind: "person" as const } : undefined;
             return (
               <div key={e.id} className="entry">
                 <div className="by">
-                  <Mark member={actor ?? { id: "", name: "?", kind: "person" }} />
+                  <Mark member={actor} />
                   <span>
                     <b>{told.who}</b>
                     {p.now && <span className="quiet">, {whenPhrase(new Date(e.at), p.now)}</span>}
@@ -654,5 +658,27 @@ function CommentForm({ onComment }: { onComment: (text: string) => void }) {
         </button>
       </div>
     </form>
+  );
+}
+
+// How long the agent's claim has left: the words over a thin bar. The words
+// carry it; the bar is the same fact drawn, and is hidden from a screen
+// reader. It is not a live region: a countdown read aloud each minute would
+// talk over everything else.
+function ClaimMeter({ expiresAt }: { expiresAt: string }) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    setNow(new Date());
+    const tick = setInterval(() => setNow(new Date()), 15000);
+    return () => clearInterval(tick);
+  }, [expiresAt]);
+  const left = claimLeft(expiresAt, now);
+  return (
+    <span className="claim-meter">
+      <span className="left">{left.text}</span>
+      <span className="bar" aria-hidden="true">
+        <span style={{ width: `${Math.round(left.share * 100)}%` }} />
+      </span>
+    </span>
   );
 }

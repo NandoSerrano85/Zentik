@@ -620,6 +620,29 @@ p {
   flex: 1 1 240px;
   margin-top: 0;
 }
+/* Claim meter: the time left over a 2px bar, 96px wide, filled in ink by
+   the share of the claim's 30 minutes that remains. */
+.claim-meter {
+  display: block;
+  margin-top: 4px;
+  width: 96px;
+  white-space: nowrap;
+  font-size: var(--fs-label);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.claim-meter .bar {
+  display: block;
+  margin-top: 3px;
+  height: 2px;
+  width: 96px;
+  background: var(--rule-strong);
+}
+.claim-meter .bar span {
+  display: block;
+  height: 2px;
+  background: var(--ink);
+}
 .status-line:focus-visible {
   outline-offset: 4px;
 }
