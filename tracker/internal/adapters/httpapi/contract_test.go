@@ -111,6 +111,11 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 	twice := builder.approvedBy(tm.client).do("POST", "/v1/agent/changes", map[string]any{
 		"proposal_id": "chg_contract", "kind": "update", "issue": "CHK-1", "set": map[string]any{"priority": "low"}, "expect": map[string]any{"priority": nil}}).json(t)
 
+	tm.link("CHK", repo)
+	delivered := tm.h.send(delivery{workspace: tm.id(), id: unique("delivery"), event: "pull_request",
+		body: []byte(`{"action":"closed","pull_request":{"number":3,"state":"closed","merged":true,"title":"x","head":{"ref":"x","repo":{"full_name":"acme/checkout"}}},"repository":{"full_name":"acme/checkout"},"sender":{"login":"octocat"}}`)}).json(t)
+	fromGitHub := lastEvent(t, tm, "CHK-3")
+
 	issue := tm.issue("CHK-2")
 	var event, comment any
 	for _, e := range history(issue) {
@@ -133,7 +138,7 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 		want string
 	}{
 		"an issue":                {issue, row + " blockers claim criteria description history imported_from pull_requests"},
-		"a claim":                 {claimed["claim"], "agent_id asked_at question"},
+		"a claim":                 {claimed["claim"], "agent_id asked_at expires_at question"},
 		"a pull request":          {first(submitted["pull_requests"]), "checks number repository state"},
 		"an approved change":      {approvedEvent, "actor_id approver_id at changes id kind proposal_id type"},
 		"an agent's workspace":    {agentMe, "me members projects workspace"},
@@ -144,6 +149,8 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 		"a criterion":             {first(issue["criteria"]), "done text"},
 		"a blocker":               {first(issue["blockers"]), "key status title"},
 		"a change in history":     {event, "actor_id at changes id kind type"},
+		"what GitHub reported":    {fromGitHub, "actor_id at changes github_login id kind type"},
+		"a delivery's answer":     {delivered, "changed"},
 		"one changed field":       {first(event.(map[string]any)["changes"]), "field new old"},
 		"a comment in history":    {comment, "actor_id at id text type"},
 		"the list":                {list, "sections waiting"},

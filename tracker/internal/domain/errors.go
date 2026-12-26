@@ -1,7 +1,10 @@
 // Package domain holds the tracker's rules. It does no I/O.
 package domain
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // Kind says what went wrong, so an adapter can pick a status code.
 type Kind int
@@ -55,4 +58,10 @@ func Busyf(format string, args ...any) *Error {
 
 func Forbiddenf(format string, args ...any) *Error {
 	return &Error{Kind: Forbidden, Message: fmt.Sprintf(format, args...)}
+}
+
+// IsKind reports whether err is a refusal of the given kind.
+func IsKind(err error, kind Kind) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Kind == kind
 }

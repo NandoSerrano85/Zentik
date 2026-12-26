@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,7 +35,15 @@ type harness struct {
 	// mcpSecret is what the MCP server would present. Made afresh for each
 	// test, so no credential is written down anywhere.
 	mcpSecret string
+	// githubSecret is what GitHub would sign with, made afresh the same way.
+	githubSecret []byte
+	// ahead is how far this tracker's clock runs ahead of the real one, in
+	// nanoseconds. A test moves it to let a claim run out.
+	ahead *atomic.Int64
 }
+
+// later moves the tracker's clock on.
+func (h *harness) later(d time.Duration) { h.ahead.Add(int64(d)) }
 
 func newHarness(t *testing.T) *harness { return harnessFor(t, true) }
 
@@ -57,13 +66,16 @@ func harnessFor(t *testing.T, withMCP bool) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := app.New(store, nil)
+	ahead := new(atomic.Int64)
+	svc := app.New(store, func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) })
 	mcpSecret := unique("mcp") + unique("-secret") + unique("-pad")
 	srv := &httpapi.Server{Service: svc, Verifier: v, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), ParseJiraCSV: jiracsv.Parse, Ready: store.Ping}
+	githubSecret := []byte(unique("github") + unique("-secret") + unique("-pad"))
 	if withMCP {
 		srv.MCPTokenHash = httpapi.HashMCPSecret(mcpSecret)
+		srv.GitHubSecret = githubSecret
 	}
-	return &harness{t: t, handler: srv.Handler(), svc: svc, store: store, mcpSecret: mcpSecret}
+	return &harness{t: t, handler: srv.Handler(), svc: svc, store: store, mcpSecret: mcpSecret, githubSecret: githubSecret, ahead: ahead}
 }
 
 func unique(prefix string) string {

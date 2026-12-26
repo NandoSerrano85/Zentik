@@ -52,13 +52,16 @@ type blockerJSON struct {
 }
 
 type historyJSON struct {
-	Type    string          `json:"type"` // "event" or "comment"
-	ID      string          `json:"id"`
-	ActorID string          `json:"actor_id"`
-	Kind    string          `json:"kind,omitempty"`
-	Changes []domain.Change `json:"changes,omitempty"`
-	Text    string          `json:"text,omitempty"`
-	At      time.Time       `json:"at"`
+	Type string `json:"type"` // "event" or "comment"
+	ID   string `json:"id"`
+	// ActorID is the member who acted. It is null on what GitHub reported;
+	// GitHubLogin then names who acted there, when the delivery said.
+	ActorID     *string         `json:"actor_id"`
+	GitHubLogin string          `json:"github_login,omitempty"`
+	Kind        string          `json:"kind,omitempty"`
+	Changes     []domain.Change `json:"changes,omitempty"`
+	Text        string          `json:"text,omitempty"`
+	At          time.Time       `json:"at"`
 	// ApproverID and ProposalID are present on a change an agent proposed
 	// and a person approved.
 	ApproverID string `json:"approver_id,omitempty"`
@@ -70,6 +73,9 @@ type claimJSON struct {
 	// Question is what the agent is waiting to hear about, or null.
 	Question *string    `json:"question"`
 	AskedAt  *time.Time `json:"asked_at"`
+	// ExpiresAt is when the claim runs out unless the agent does something
+	// first. Null while the claim is paused for a question.
+	ExpiresAt *time.Time `json:"expires_at"`
 }
 
 type pullRequestJSON struct {
@@ -133,6 +139,10 @@ func issue(v app.IssueView) issueJSON {
 		if text, at := v.Question(); text != "" {
 			out.Claim.Question, out.Claim.AskedAt = &text, &at
 		}
+		if !v.Claim.Paused {
+			until := v.Claim.ExpiresAt
+			out.Claim.ExpiresAt = &until
+		}
 	}
 	for _, p := range v.PullRequests {
 		out.PullRequests = append(out.PullRequests, pullRequestJSON{p.Repository, p.Number, p.State, p.Checks})
@@ -146,11 +156,11 @@ func issue(v app.IssueView) issueJSON {
 	e, c := v.Events, v.Comments
 	for len(e) > 0 || len(c) > 0 {
 		if len(c) == 0 || (len(e) > 0 && !e[0].At.After(c[0].At)) {
-			out.History = append(out.History, historyJSON{Type: "event", ID: "e" + strconv.FormatInt(e[0].ID, 10), ActorID: e[0].ActorID, Kind: e[0].Kind, Changes: e[0].Changes, At: e[0].At,
+			out.History = append(out.History, historyJSON{Type: "event", ID: "e" + strconv.FormatInt(e[0].ID, 10), ActorID: ptr(e[0].ActorID), GitHubLogin: e[0].GitHubLogin, Kind: e[0].Kind, Changes: e[0].Changes, At: e[0].At,
 				ApproverID: e[0].ApproverID, ProposalID: e[0].ProposalID})
 			e = e[1:]
 		} else {
-			out.History = append(out.History, historyJSON{Type: "comment", ID: c[0].ID, ActorID: c[0].AuthorID, Text: c[0].Text, At: c[0].At})
+			out.History = append(out.History, historyJSON{Type: "comment", ID: c[0].ID, ActorID: ptr(c[0].AuthorID), Text: c[0].Text, At: c[0].At})
 			c = c[1:]
 		}
 	}

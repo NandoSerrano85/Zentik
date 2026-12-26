@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -798,5 +799,182 @@ func TestAQuestionIsListedHoweverFarDownItsIssueIs(t *testing.T) {
 	tm.must(http.StatusOK, "POST", tm.base+"/issues/CHK-4/answer", map[string]any{"text": "Yes."})
 	if _, waiting := list("?limit=2"); waiting != "" {
 		t.Errorf("answered, and %q still waits", waiting)
+	}
+}
+
+// A claim lasts 30 minutes from the agent's last activity. Anything the
+// agent does through the MCP server's routes starts the time again; nothing
+// anyone else does extends it. When the time has passed the issue is Ready
+// again with its history, the agent can no longer write to it, and another
+// agent can take it.
+func TestAClaimRunsOutUnlessItsAgentIsActive(t *testing.T) {
+	h := newHarness(t)
+	tm := h.team("Checkout")
+	tm.newIssue("One", map[string]any{"status": "ready"})
+	first, second := tm.agent("builder-1"), tm.agent("builder-2")
+	minutes := func(n int) { h.later(time.Duration(n) * time.Minute) }
+	held := func(when string, by any) map[string]any {
+		t.Helper()
+		issue := tm.issue("CHK-1")
+		if issue["claimed_by"] != by {
+			t.Fatalf("%s: held by %v, want %v (status %v)", when, issue["claimed_by"], by, issue["status"])
+		}
+		return issue
+	}
+	claimed := first.must(http.StatusOK, "PUT", "/v1/agent/issues/CHK-1/claim", nil)
+	me := claimed["claimed_by"]
+	until, err := time.Parse(time.RFC3339Nano, claimed["claim"].(map[string]any)["expires_at"].(string))
+	if left := time.Until(until); err != nil || left < 29*time.Minute || left > 31*time.Minute {
+		t.Fatalf("a new claim runs for %v: %v", left, err)
+	}
+
+	// Each kind of activity renews: a write, a read of its issue, a list.
+	for _, activity := range []func(){
+		func() {
+			first.must(http.StatusCreated, "POST", "/v1/agent/issues/CHK-1/comments", map[string]any{"text": "Still on it."})
+		},
+		func() { first.must(http.StatusOK, "GET", "/v1/agent/issues/CHK-1", nil) },
+		func() { first.must(http.StatusOK, "GET", "/v1/agent/ready", nil) },
+	} {
+		// Twenty minutes after the one before. Had that one not renewed, the
+		// claim would be forty minutes old here, and gone.
+		minutes(20)
+		activity()
+		held("after activity", me)
+	}
+
+	// What other people and agents do extends nothing.
+	minutes(5)
+	tm.must(http.StatusCreated, "POST", tm.base+"/issues/CHK-1/comments", map[string]any{"text": "How is it going?"})
+	second.must(http.StatusOK, "GET", "/v1/agent/issues/CHK-1", nil)
+	minutes(24) // 29 minutes after its last activity
+	held("a minute before the end", me)
+	minutes(2)
+	issue := held("after 31 minutes of nothing", nil)
+	if issue["status"] != "ready" || issue["claim"] != nil {
+		t.Fatalf("a run-out claim left the issue %v with claim %v", issue["status"], issue["claim"])
+	}
+	last := lastEvent(t, tm, "CHK-1")
+	if last["kind"] != "expired" || last["actor_id"] != me {
+		t.Fatalf("history ends with %v", last)
+	}
+	changes, _ := json.Marshal(last["changes"])
+	if got := string(changes); got != fmt.Sprintf(`[{"field":"status","new":"ready","old":"in_progress"},{"field":"holder","new":null,"old":"%s"}]`, me) {
+		t.Errorf("the line in history reads %s", got)
+	}
+	// History says when it ran out, not when somebody next looked.
+	at, _ := time.Parse(time.RFC3339Nano, last["at"].(string))
+	if ago := time.Now().Add(time.Duration(h.ahead.Load())).Sub(at); ago < 30*time.Second || ago > 90*time.Second {
+		t.Errorf("history dates the end %v before now, want about a minute", ago)
+	}
+	// Seen again, nothing more is written.
+	before := snapshot(tm)
+	tm.issue("CHK-1")
+	if after := snapshot(tm); after != before {
+		t.Error("reading a run-out claim a second time wrote something")
+	}
+
+	// Coming back late does not bring the claim back.
+	for what, r := range map[string]reply{
+		"comment": first.do("POST", "/v1/agent/issues/CHK-1/comments", map[string]any{"text": "Back."}),
+		"submit":  first.do("POST", "/v1/agent/issues/CHK-1/review", map[string]any{"pull_request": "acme/checkout#7"}),
+		"ask":     first.do("POST", "/v1/agent/issues/CHK-1/question", map[string]any{"question": "Still mine?"}),
+		"release": first.do("DELETE", "/v1/agent/issues/CHK-1/claim", nil),
+	} {
+		if r.status != http.StatusForbidden || !strings.Contains(string(r.body), "30 minutes") {
+			t.Errorf("%s after the claim ran out: %d %s", what, r.status, r.body)
+		}
+	}
+	held("after its late return", nil)
+
+	// The next agent takes it, and sees what was said.
+	taken := second.must(http.StatusOK, "PUT", "/v1/agent/issues/CHK-1/claim", nil)
+	if taken["claimed_by"] == me || taken["status"] != "in_progress" {
+		t.Fatalf("the second agent got %v", taken)
+	}
+	said, _ := json.Marshal(taken["history"])
+	if !strings.Contains(string(said), "Still on it.") {
+		t.Error("the next agent does not see what the first one wrote")
+	}
+	// And the first is free to take something else.
+	tm.newIssue("Two", map[string]any{"status": "ready"})
+	first.must(http.StatusOK, "PUT", "/v1/agent/issues/CHK-2/claim", nil)
+}
+
+// While an agent waits for a person's answer its claim does not run out,
+// however long the answer takes. The time starts again from the answer.
+func TestAClaimPausedForAQuestionDoesNotRunOut(t *testing.T) {
+	h := newHarness(t)
+	tm := h.team("Checkout")
+	tm.newIssue("One", map[string]any{"status": "ready"})
+	agent := tm.agent("builder-1")
+	claimed := agent.must(http.StatusOK, "PUT", "/v1/agent/issues/CHK-1/claim", nil)
+	asked := agent.must(http.StatusOK, "POST", "/v1/agent/issues/CHK-1/question", map[string]any{"question": "Which table?"})
+	if asked["claim"].(map[string]any)["expires_at"] != nil {
+		t.Errorf("a paused claim shows an end: %v", asked["claim"])
+	}
+	h.later(49 * time.Hour)
+	if issue := tm.issue("CHK-1"); issue["claimed_by"] != claimed["claimed_by"] || issue["waiting"] != true || issue["status"] != "in_progress" {
+		t.Fatalf("after two days of waiting: %v held by %v, waiting %v", issue["status"], issue["claimed_by"], issue["waiting"])
+	}
+	answered := tm.must(http.StatusOK, "POST", tm.base+"/issues/CHK-1/answer", map[string]any{"text": "The orders table."})
+	until, err := time.Parse(time.RFC3339Nano, answered["claim"].(map[string]any)["expires_at"].(string))
+	now := time.Now().Add(time.Duration(h.ahead.Load()))
+	if left := until.Sub(now); err != nil || left < 29*time.Minute || left > 31*time.Minute {
+		t.Fatalf("after the answer the claim runs for %v: %v", left, err)
+	}
+	h.later(29 * time.Minute)
+	if tm.issue("CHK-1")["claimed_by"] != claimed["claimed_by"] {
+		t.Fatal("the claim ran out less than 30 minutes after the answer")
+	}
+	h.later(2 * time.Minute)
+	if issue := tm.issue("CHK-1"); issue["claimed_by"] != nil || issue["status"] != "ready" {
+		t.Fatalf("31 minutes after the answer: %v held by %v", issue["status"], issue["claimed_by"])
+	}
+}
+
+// Many requests arrive at the moment a claim has run out. It is ended once:
+// one line in history, one move to Ready, and exactly one of the agents that
+// then ask for the issue gets it.
+func TestARunOutClaimIsEndedOnceHoweverManyNotice(t *testing.T) {
+	h := newHarness(t)
+	tm := h.team("Checkout")
+	tm.newIssue("One", map[string]any{"status": "ready"})
+	tm.agent("builder-0").must(http.StatusOK, "PUT", "/v1/agent/issues/CHK-1/claim", nil)
+	var agents []*client
+	for k := 1; k <= 20; k++ {
+		agents = append(agents, tm.agent(fmt.Sprintf("builder-%d", k)))
+	}
+	h.later(31 * time.Minute)
+	replies := make([]reply, len(agents))
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for k, a := range agents {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			replies[k] = a.do("PUT", "/v1/agent/issues/CHK-1/claim", nil)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	won := 0
+	for k, r := range replies {
+		switch {
+		case r.status == http.StatusOK:
+			won++
+		case r.status != http.StatusConflict:
+			t.Errorf("agent %d: %d %s", k, r.status, r.body)
+		}
+	}
+	expired := 0
+	for _, e := range history(tm.issue("CHK-1")) {
+		if e["kind"] == "expired" {
+			expired++
+		}
+	}
+	if won != 1 || expired != 1 {
+		t.Fatalf("%d agents took the issue and history holds %d run-out lines; want 1 and 1", won, expired)
 	}
 }

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -78,5 +80,41 @@ func TestTheMCPSecretSettingIsAHashOrNothing(t *testing.T) {
 		if err := hashSecret(strings.NewReader(short), &strings.Builder{}); err == nil {
 			t.Errorf("a secret of %d characters was accepted", len(short))
 		}
+	}
+}
+
+// A mistake in the webhook secret must stop the server, not quietly leave
+// the address for GitHub open or shut.
+func TestGitHubSecret(t *testing.T) {
+	if secret, err := githubSecret(""); secret != nil || err != nil {
+		t.Errorf("with no setting: %q, %v", secret, err)
+	}
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	// Made here, so that no secret is written in this repository.
+	long := strings.Repeat(t.Name(), 4)[:40]
+	if secret, err := githubSecret(write("good", long+"\r\n")); err != nil || string(secret) != long {
+		t.Errorf("a secret with a line end after it: %q, %v", secret, err)
+	}
+	for what, path := range map[string]string{
+		"a file that is not there": filepath.Join(dir, "missing"),
+		"an empty file":            write("empty", ""),
+		"only a line end":          write("blank", "\n"),
+		"a secret too short":       write("short", long[:31]+"\n"),
+	} {
+		if secret, err := githubSecret(path); err == nil || secret != nil {
+			t.Errorf("%s: taken as %q", what, secret)
+		}
+	}
+	// The refusal names the setting and never repeats the file's contents.
+	_, err := githubSecret(write("short", long[:31]))
+	if err == nil || !strings.Contains(err.Error(), "ZENTIK_GITHUB_WEBHOOK_SECRET_FILE") || strings.Contains(err.Error(), long[:31]) {
+		t.Errorf("the refusal reads: %v", err)
 	}
 }

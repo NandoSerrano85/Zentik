@@ -74,7 +74,64 @@ func (s *Service) ActorIn(ctx context.Context, id domain.Identity, slug string) 
 }
 
 func (s *Service) in(ctx context.Context, a Actor, fn func(ports.Tx) error) error {
-	return s.store.InWorkspace(ctx, a.Workspace.ID, a.Subject, fn)
+	return s.store.InWorkspace(ctx, a.Workspace.ID, a.Subject, func(tx ports.Tx) error {
+		if err := s.endRunOutClaims(tx); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
+}
+
+// endRunOutClaims ends every claim in the workspace whose time has passed
+// and returns each issue to Ready, with a line in its history. It runs at
+// the start of every transaction in a workspace, before anything is read,
+// so nobody, person or agent, is ever shown a claim that has run out, and
+// no agent acts on one.
+//
+// Each issue is locked before its claim is asked about again: an agent that
+// came back in time and renewed is left alone. The claims are taken in a
+// fixed order, so two transactions doing this at once wait for each other
+// and do not deadlock.
+func (s *Service) endRunOutClaims(tx ports.Tx) error {
+	now := s.now()
+	gone, err := tx.RunOutClaims(now)
+	if err != nil || len(gone) == 0 {
+		return err
+	}
+	for _, g := range gone {
+		issue, err := tx.IssueByKey(g.ProjectKey, g.Number, true)
+		if err != nil {
+			return err
+		}
+		ended, err := tx.EndClaimIfRunOut(issue.ID, now)
+		if err != nil {
+			return err
+		}
+		if !ended {
+			continue
+		}
+		// History says when the claim ran out, not when somebody next looked.
+		// It is never earlier than the issue's last change.
+		at := g.Claim.ExpiresAt
+		if at.Before(issue.UpdatedAt) {
+			at = issue.UpdatedAt
+		}
+		changes := []domain.Change{}
+		if issue.Status == domain.InProgress {
+			st := domain.Ready
+			if changes, err = issue.Apply(domain.Patch{Status: &st}, at); err != nil {
+				return err
+			}
+			if err := tx.UpdateIssue(issue); err != nil {
+				return err
+			}
+		}
+		changes = append(changes, domain.Change{Field: "holder", Old: g.Claim.AgentID, New: nil})
+		if err := tx.InsertEvent(domain.Event{IssueID: issue.ID, ActorID: g.Claim.AgentID, Kind: domain.EventExpired, Changes: changes, At: at}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type NewWorkspace struct {
@@ -550,7 +607,8 @@ func (s *Service) Answer(ctx context.Context, a Actor, key, text string) (IssueV
 		if claim == nil || !claim.Paused {
 			return domain.Conflictf("", "Nobody is waiting on an answer for %s. It may have been answered already.", issue.Key())
 		}
-		if err := tx.SetClaimPaused(issue.ID, false); err != nil {
+		// The agent's time starts again from the answer.
+		if err := tx.ResumeClaim(issue.ID, s.now().Add(domain.ClaimLength)); err != nil {
 			return err
 		}
 		if err := tx.InsertEvent(domain.Event{IssueID: issue.ID, ActorID: a.Member.ID, Kind: domain.EventAnswered,

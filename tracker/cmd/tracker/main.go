@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/github"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/httpapi"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/identity"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/jiracsv"
@@ -33,6 +34,15 @@ const usage = `Usage: tracker <command>
   migrate      Apply database migrations. Connects as the role that owns the schema.
   serve        Serve the API.
   add-member   Add a person or an agent to a workspace.
+  gate-report  Say what a workspace's history shows for the phase 3 gate: the issues
+               agents took from Ready to Done, and any change by an agent that
+               needed an approver and has none. Exits 1 if there is such a change.
+  link-repository
+               Name the GitHub repository whose pull requests count for a project,
+               and print the address GitHub must deliver to.
+  webhook-secret
+               Print the secret GitHub must sign a workspace's deliveries with, and
+               nothing else. Each workspace has its own.
   hash-secret  Read the MCP server's secret on standard input and print its SHA-256.
   seed-sample  Create the invented "Checkout" sample workspace, for development.
 
@@ -48,6 +58,11 @@ Settings come from the environment:
   ZENTIK_MCP_TOKEN_SHA256      SHA-256 of the secret the MCP server presents, as 64 hex
                                digits (serve). Make it with "tracker hash-secret". Without
                                it the routes for agents refuse everyone.
+  ZENTIK_GITHUB_WEBHOOK_SECRET_FILE
+                               A file holding this server's secret for GitHub, 32 characters
+                               or more (serve, webhook-secret). Each workspace's webhook
+                               secret is derived from it; GitHub is never given this one.
+                               Without it the address for GitHub refuses everyone.
 `
 
 func main() {
@@ -64,6 +79,12 @@ func main() {
 		err = migrate(ctx)
 	case "serve":
 		err = serve(ctx)
+	case "gate-report":
+		err = gateReport(ctx, os.Args[2:])
+	case "link-repository":
+		err = linkRepository(ctx, os.Args[2:])
+	case "webhook-secret":
+		err = webhookSecret(ctx, os.Args[2:])
 	case "add-member":
 		err = addMember(ctx, os.Args[2:])
 	case "seed-sample":
@@ -200,7 +221,14 @@ func serve(ctx context.Context) error {
 	if mcpHash == nil {
 		log.Info("ZENTIK_MCP_TOKEN_SHA256 is not set: the routes for agents refuse everyone")
 	}
-	api := &httpapi.Server{Service: app.New(store, nil), Verifier: v, Log: log, ParseJiraCSV: jiracsv.Parse, Ready: store.Ping, MCPTokenHash: mcpHash}
+	githubSecret, err := githubSecret(os.Getenv("ZENTIK_GITHUB_WEBHOOK_SECRET_FILE"))
+	if err != nil {
+		return err
+	}
+	if githubSecret == nil {
+		log.Info("ZENTIK_GITHUB_WEBHOOK_SECRET_FILE is not set: the address for GitHub refuses everyone")
+	}
+	api := &httpapi.Server{Service: app.New(store, nil), Verifier: v, Log: log, ParseJiraCSV: jiracsv.Parse, Ready: store.Ping, MCPTokenHash: mcpHash, GitHubSecret: githubSecret}
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           api.Handler(),
@@ -254,6 +282,143 @@ func addMember(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Printf("added %s %s to %s\n", m.Kind, m.Name, actor.Workspace.Slug)
+	return nil
+}
+
+// githubSecret reads the secret GitHub signs with from a file, so that it is
+// in no environment listing and no process list. No setting means no
+// secret, and the address for GitHub refuses everyone. A file that cannot
+// be read, or a secret too short to trust, stops the server: a mistake here
+// must not quietly leave that address open or shut.
+func githubSecret(path string) ([]byte, error) {
+	if path == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("ZENTIK_GITHUB_WEBHOOK_SECRET_FILE: the file could not be read: %w", errors.Unwrap(err))
+	}
+	secret := []byte(strings.TrimRight(string(raw), "\r\n"))
+	if len(secret) < github.MinSecret {
+		return nil, fmt.Errorf("ZENTIK_GITHUB_WEBHOOK_SECRET_FILE: the secret must be at least %d characters; make one with: openssl rand -hex 32", github.MinSecret)
+	}
+	return secret, nil
+}
+
+// linkRepository names the repository whose pull requests count for a
+// project, until there is a screen for it. It acts as an existing member,
+// named by --as, and prints the address to give GitHub.
+func linkRepository(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("link-repository", flag.ContinueOnError)
+	workspace := fs.String("workspace", "", "the workspace's address, such as checkout-team")
+	as := fs.String("as", "", "the sign-in subject of a person already in the workspace")
+	project := fs.String("project", "", "the project's key, such as CHK")
+	repository := fs.String("repository", "", "the repository as owner/name; leave empty to unlink")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *workspace == "" || *as == "" || *project == "" {
+		return errors.New("give --workspace, --as and --project")
+	}
+	store, err := openStore(ctx)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	svc := app.New(store, nil)
+	actor, err := svc.ActorIn(ctx, domain.Identity{Subject: *as}, *workspace)
+	if err != nil {
+		return err
+	}
+	p, err := svc.LinkRepository(ctx, actor, strings.ToUpper(*project), *repository)
+	if err != nil {
+		return err
+	}
+	if p.Repository == "" {
+		fmt.Printf("%s in %s is linked to no repository now\n", p.Key, actor.Workspace.Slug)
+		return nil
+	}
+	fmt.Printf("%s in %s takes pull requests from %s\n", p.Key, actor.Workspace.Slug, p.Repository)
+	fmt.Printf("In that repository's settings on GitHub, add a webhook:\n")
+	fmt.Printf("  Payload URL   https://<where this tracker is reached>%s\n", strings.Replace(httpapi.GitHubPattern, "{workspace}", actor.Workspace.ID, 1))
+	fmt.Printf("  Content type  application/json\n")
+	fmt.Printf("  Secret        what this prints: tracker webhook-secret --workspace %s --as %s\n", actor.Workspace.Slug, *as)
+	fmt.Printf("  Events        Pull requests, Pull request reviews\n")
+	return nil
+}
+
+// webhookSecret prints the secret one workspace's webhook is signed with,
+// and a line end, so that it can be piped to where it is needed and is in
+// no other output. It is derived, not stored: the same command gives the
+// same answer for as long as the server's secret stands.
+func webhookSecret(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("webhook-secret", flag.ContinueOnError)
+	workspace := fs.String("workspace", "", "the workspace's address, such as checkout-team")
+	as := fs.String("as", "", "the sign-in subject of a person in the workspace")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *workspace == "" || *as == "" {
+		return errors.New("give --workspace and --as")
+	}
+	server, err := githubSecret(os.Getenv("ZENTIK_GITHUB_WEBHOOK_SECRET_FILE"))
+	if err != nil {
+		return err
+	}
+	if server == nil {
+		return errors.New("set ZENTIK_GITHUB_WEBHOOK_SECRET_FILE to the file the server reads its secret for GitHub from")
+	}
+	store, err := openStore(ctx)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	actor, err := app.New(store, nil).ActorIn(ctx, domain.Identity{Subject: *as}, *workspace)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s\n", github.WorkspaceSecret(server, actor.Workspace.ID))
+	return nil
+}
+
+// gateReport prints what history shows for the phase 3 gate. It reads and
+// changes nothing.
+func gateReport(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("gate-report", flag.ContinueOnError)
+	workspace := fs.String("workspace", "", "the workspace's address, such as checkout-team")
+	as := fs.String("as", "", "the sign-in subject of a person in the workspace")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *workspace == "" || *as == "" {
+		return errors.New("give --workspace and --as")
+	}
+	store, err := openStore(ctx)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	svc := app.New(store, nil)
+	actor, err := svc.ActorIn(ctx, domain.Identity{Subject: *as}, *workspace)
+	if err != nil {
+		return err
+	}
+	r, err := svc.GateReport(ctx, actor)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Issues agents took from Ready, handed over, and that are Done: %d\n", len(r.Finished))
+	if len(r.Finished) > 0 {
+		fmt.Printf("  %s\n", strings.Join(r.Finished, " "))
+	}
+	fmt.Printf("Changes by agents that needed an approver and name one: %d\n", r.Approved)
+	fmt.Printf("Changes by agents that needed an approver and name none: %d\n", len(r.Unapproved))
+	for _, line := range r.Unapproved {
+		fmt.Printf("  %s\n", line)
+	}
+	if len(r.Unapproved) > 0 {
+		return errors.New("history holds a risky change with no approver")
+	}
 	return nil
 }
 

@@ -104,6 +104,9 @@ type Project struct {
 	WorkspaceID string
 	Key         string
 	Name        string
+	// Repository is the GitHub repository whose pull requests count for
+	// this project, as "owner/name", or "".
+	Repository string
 }
 
 // Criterion is one acceptance criterion: what an agent works to and what a
@@ -304,15 +307,20 @@ const (
 	EventSubmitted      = "submitted"
 	EventAsked          = "asked"
 	EventAnswered       = "answered"
+	// EventExpired: an agent's claim ran out. Its actor is that agent.
+	EventExpired = "expired"
 )
 
 type Event struct {
 	ID      int64
 	IssueID string
-	ActorID string
-	Kind    string
-	Changes []Change
-	At      time.Time
+	// ActorID is the member who acted. It is empty on what GitHub reported,
+	// and only there; GitHubLogin then says who acted on GitHub, if known.
+	ActorID     string
+	GitHubLogin string
+	Kind        string
+	Changes     []Change
+	At          time.Time
 	// ApproverID and ProposalID are set together, on a change an agent
 	// proposed and a person approved.
 	ApproverID string

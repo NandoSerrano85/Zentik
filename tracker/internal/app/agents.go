@@ -36,8 +36,21 @@ func (s *Service) AgentBySubject(ctx context.Context, subject string) (AgentActo
 	return AgentActor{Workspace: ms[0].Workspace, Member: ms[0].Member}, nil
 }
 
+// inAgent is a transaction for something an agent does. Claims that have
+// run out are ended first, this agent's own among them: an agent that comes
+// back late has lost its issue. Then whatever it still holds is renewed,
+// because anything an agent does through the MCP server counts as activity.
 func (s *Service) inAgent(ctx context.Context, a AgentActor, fn func(ports.Tx) error) error {
-	return s.store.InWorkspace(ctx, a.Workspace.ID, a.Member.Subject, fn)
+	return s.store.InWorkspace(ctx, a.Workspace.ID, a.Member.Subject, func(tx ports.Tx) error {
+		if err := s.endRunOutClaims(tx); err != nil {
+			return err
+		}
+		now := s.now()
+		if err := tx.RenewClaim(a.Member.ID, now, now.Add(domain.ClaimLength)); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
 }
 
 // AgentWorkspace is what an agent may know about where it works.
@@ -201,7 +214,7 @@ func own(tx ports.Tx, a AgentActor, key string) (domain.Issue, *domain.Claim, er
 		return issue, nil, err
 	}
 	if claim == nil || claim.AgentID != a.Member.ID {
-		return issue, nil, domain.Forbiddenf("You do not hold %s. An agent can do this on the issue it has claimed, and on no other.", issue.Key())
+		return issue, nil, domain.Forbiddenf("You do not hold %s. An agent can do this on the issue it has claimed, and on no other. A claim ends after %d minutes in which its agent does nothing.", issue.Key(), int(domain.ClaimLength.Minutes()))
 	}
 	return issue, claim, nil
 }
@@ -271,10 +284,38 @@ func (s *Service) SubmitForReview(ctx context.Context, a AgentActor, key, pullRe
 	err = s.inAgent(ctx, a, func(tx ports.Tx) error {
 		issue, claim, err := own(tx, a, key)
 		if err != nil {
+			// GitHub may have reported the pull request before the agent
+			// did: the issue is already In review with this pull request on
+			// it, and this agent was the last to hold it. That is what the
+			// agent is asking for, so it is told so and nothing is written.
+			if issue.ID == "" || !domain.IsKind(err, domain.Forbidden) || issue.Status != domain.InReview {
+				return err
+			}
+			link, lerr := tx.PullRequestLink(pr.Repository, pr.Number)
+			if lerr != nil {
+				return lerr
+			}
+			events, lerr := tx.Events(issue.ID)
+			if lerr != nil {
+				return lerr
+			}
+			if link == nil || link.IssueID != issue.ID || lastHolder(events) != a.Member.ID {
+				return err
+			}
+			view, err = loadView(tx, issue)
 			return err
 		}
 		if claim.Paused {
 			return domain.Conflictf("", "You asked a question about %s and nobody has answered yet. Wait for the answer before handing it over.", issue.Key())
+		}
+		// Where a project names its repository, its pull requests are there
+		// and nowhere else.
+		project, err := tx.ProjectByKey(issue.ProjectKey)
+		if err != nil {
+			return err
+		}
+		if project.Repository != "" && pr.Repository != project.Repository {
+			return domain.Invalidf("pull_request", "Pull requests for %s are in %s. Give one from that repository.", project.Key, project.Repository)
 		}
 		if issue.Status != domain.InProgress {
 			return domain.Conflictf("", "%s is %s, not In progress, so it cannot be handed over for review.", issue.Key(), issue.Status.Label())
@@ -326,7 +367,7 @@ func (s *Service) Ask(ctx context.Context, a AgentActor, key, question string) (
 		if claim.Paused {
 			return domain.Conflictf("", "You already asked a question about %s. Wait for the answer.", issue.Key())
 		}
-		if err := tx.SetClaimPaused(issue.ID, true); err != nil {
+		if err := tx.PauseClaim(issue.ID); err != nil {
 			return err
 		}
 		if err := tx.InsertEvent(domain.Event{IssueID: issue.ID, ActorID: a.Member.ID, Kind: domain.EventAsked,
@@ -369,6 +410,11 @@ func (s *Service) ApplyApproved(ctx context.Context, a AgentActor, approver doma
 	}
 	var view IssueView
 	err = s.store.InWorkspaceApproved(ctx, a.Workspace.ID, a.Member.Subject, by.ID, func(tx ports.Tx) error {
+		// A person's approval is not the agent's activity: claims that ran
+		// out are ended, and nothing is renewed.
+		if err := s.endRunOutClaims(tx); err != nil {
+			return err
+		}
 		// Asked first: a proposal sent twice must hear "already applied", not
 		// "void" because the fields now read as it left them. The lock makes
 		// that true when the two arrive together: the second waits here for

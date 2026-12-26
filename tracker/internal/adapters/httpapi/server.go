@@ -35,6 +35,12 @@ type Server struct {
 	// The routes for agents answer to that secret and to nothing else. When
 	// it is empty they refuse everyone.
 	MCPTokenHash []byte
+	// GitHubSecret is the server's secret for GitHub. Each workspace's
+	// webhook secret is derived from it (github.WorkspaceSecret); GitHub is
+	// never given this one. Unlike the MCP server's secret it cannot be
+	// kept as a hash: checking a signature needs the secret itself. Empty
+	// means the address for GitHub refuses everyone.
+	GitHubSecret []byte
 }
 
 // Route is one endpoint. Scoped routes live under a workspace and only ever
@@ -90,6 +96,7 @@ func (s *Server) Handler() http.Handler {
 	for _, rt := range AgentRoutes() {
 		mux.Handle(rt.Method+" "+rt.Pattern, s.wrapAgent(rt))
 	}
+	mux.HandleFunc("POST "+GitHubPattern, s.fromGitHub)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, domain.NotFoundf("There is nothing at this address."))
 	})
