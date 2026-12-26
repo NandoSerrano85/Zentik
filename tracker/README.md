@@ -218,7 +218,14 @@ from this API.
 
 Of any number of requests that notice at once, one ends the claim and writes
 the entry. An agent whose claim has ended is refused on that issue as any
-other agent would be, and is told why.
+other agent would be, and is told the three ways a claim ends.
+
+One lock order: everything that touches an issue and its claim locks the
+issue first. An agent's claim is therefore renewed as the last step of its
+request, after the request has locked whatever issue it works on. Renewing
+first would hold the claim while reaching for the issue, the other way
+round from a person taking the issue back or a merge finishing it, and the
+two would deadlock. A test races them and wants neither told `busy`.
 
 ### GitHub
 
@@ -229,7 +236,7 @@ never calls GitHub and never merges: it reads what GitHub delivers.
 Set-up, once per server and then per project:
 
 ```bash
-head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > github-secret
+(umask 077 && head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > github-secret)
 ```
 
 ```bash
@@ -264,19 +271,24 @@ Who is believed:
   acted on, and every refusal reads the same (401), whether or not the
   workspace exists.
 - Without `ZENTIK_GITHUB_WEBHOOK_SECRET_FILE` the address refuses everyone.
-  A file that cannot be read, or a secret shorter than 32 characters, stops
-  the server.
+  A file that cannot be read, a file that any other account on the machine
+  can read (any mode wider than `600`), or a secret shorter than 32
+  characters, stops the server. Whoever reads that file can sign for every
+  workspace.
 - A body over 1 MiB is refused (413).
 
 What a delivery can do, and all it can do:
 
 | GitHub says | The tracker does |
 | --- | --- |
-| A pull request was opened, reopened, edited or made ready | Links it to the first issue key it names: in its title, then its branch, then its description. One pull request links one issue, for good |
-| It is open and not a draft, and its issue is In progress | Moves the issue to In review; an agent's claim on it ends, as when the agent hands it over itself. Not while that agent waits on a person's answer |
-| It was merged | Moves its issue to Done, from any status. Merged is final: a later delivery that says otherwise is ignored |
+| A pull request was opened, reopened, made ready, or edited while open | Links it to the first issue key it names: in its title, then its branch. The description is not read. One pull request links one issue, for good |
+| It is open and not a draft, its issue is In progress, and no agent holds the issue | Moves the issue to In review |
+| The same, and an agent holds the issue | Links it and nothing more. The agent keeps its claim and hands over with `submit_for_review` |
+| It was merged | Moves its issue to Done, from any status, and ends a claim on it. This happens once, on the delivery from which the tracker learns of the merge. A pull request first seen as it is merged still counts |
+| Anything later about a merged pull request | Nothing. Merged is final, and an issue a person reopened stays open |
 | It was closed without merging | Records that. The issue stays where it is, for a person to decide |
-| A review asked for changes, and the issue is In review | Moves it back to In progress if a person holds it; or if the agent that handed it over holds nothing else, which then holds it again for 30 minutes; otherwise to Ready |
+| A review asked for changes, its author is the repository's owner, a member or a collaborator, and the issue is In review | Moves it to In progress if a person holds it, otherwise to Ready |
+| Anything older than what is already known of that pull request | Nothing. GitHub's own time on the pull request is kept, and deliveries may arrive late or out of order |
 
 What it cannot do:
 
@@ -285,18 +297,30 @@ What it cannot do:
   repository; each acts only on deliveries sent to its own address.
 - Link a pull request whose branch is in another repository (a fork).
   Anyone can open one.
+- Take an issue from the agent that holds it. An agent acts on its own
+  issue only, and writing another issue's key in a pull request is no way
+  round that: the pull request links, and the holder carries on. Only the
+  merge ends a claim.
+- Give an agent an issue. No delivery makes, renews or pauses a claim. An
+  issue a review sends back goes to a person or to the queue.
 - Write a title, a description, a priority, an assignee, a comment, a
-  blocker, a member or a project, or create an issue. The database refuses
-  each of these in a transaction that handles a delivery, whatever the code
-  does (`0003_github_and_expiry.sql`).
-- Put its own text anywhere. A pull request's title, branch and description
-  are searched for issue keys (the first 10,000 bytes of each, 20 keys at
-  most) and then dropped: they are not stored and not shown. Only the
-  repository, the number, the state and the GitHub login of whoever acted
-  are kept, each checked against the shape GitHub gives it.
+  blocker, a member or a project, create an issue, or make or change a
+  claim. The database refuses each of these in a transaction that handles a
+  delivery, whatever the code does (`0003_github_and_expiry.sql`). It also
+  refuses a history entry whose recorded change does not name its field.
+- Put its own text anywhere. A pull request's title and branch are searched
+  for issue keys (the first 10,000 bytes of each, 20 keys at most) and then
+  dropped, and its description is not read: none of it is stored or shown.
+  Only the repository, the number, the state, GitHub's time on the pull
+  request and a GitHub login are kept, each checked against the shape
+  GitHub gives it.
 
-History shows these as GitHub's: `actor_id` is null and `github_login` names
-who acted there. That login is no member of the workspace. Entries of these
+History shows these as GitHub's: `actor_id` is null. `github_login` names
+whoever did what the entry says (opened the pull request, merged or closed
+it, asked for changes) and is left out where the tracker cannot say who that
+was: a pull request retitled so that it links, reopened or made ready, or a
+merge it heard of late from some other delivery. That login is no member of
+the workspace. Entries of these
 kinds (`pull_request_opened`, `pull_request_merged`, `pull_request_closed`,
 `changes_requested`) can be written at no other time, and nobody else can
 write an entry without a member.
@@ -307,9 +331,10 @@ delivery that says what is already so writes nothing either. The answer is
 `{"changed": true}` or `{"changed": false}`.
 
 GitHub often reports a pull request before the agent that opened it calls
-`submit_for_review`. The agent's call then succeeds and writes nothing.
-Where a project names its repository, an agent cannot hand over a pull
-request from any other.
+`submit_for_review`. The report links the pull request and leaves the issue
+with its agent; the agent's call then moves it to In review, once. Where a
+project names its repository, an agent cannot hand over a pull request from
+any other.
 
 What this trusts, said plainly:
 
@@ -320,13 +345,26 @@ What this trusts, said plainly:
   agent's GitHub account from merging its own pull request. The tracker
   cannot check this. Set the rules before linking a repository.
 - Anyone who can open a pull request from a branch in the linked repository
-  can move an issue of that project to In review by naming its key, and
-  anyone whose review GitHub counts can send it back. Both are ordinary
-  moves a person can undo; neither can reach Done.
+  can link it to an issue of that project by naming its key in the title or
+  branch, and the link is permanent. If the issue is In progress and no
+  agent holds it, it moves to In review. A review from the repository's
+  owner, a member or a collaborator can send an In review issue back. Both
+  are ordinary moves a person can undo; neither can reach Done. Merging
+  that pull request finishes the issue it names, which is the point above.
+- Who counts as a reviewer is GitHub's `author_association` on the review,
+  which GitHub fills in and signs with the rest of the body.
 - GitHub signs the body, not the delivery id. Someone who captured a
-  delivery in transit could send it again under a new id. It would say what
-  the pull request said then; the most it can do is repeat an ordinary move
-  (send an In progress issue to In review again). It cannot undo a merge.
+  delivery in transit could send it again under a new id. An old one is not
+  acted on once anything newer is known of its pull request, and nothing
+  about a merged pull request is acted on twice. What remains: the newest
+  delivery about a pull request, sent again before anything newer arrives,
+  can repeat the one ordinary move it first made if a person has moved the
+  issue back meanwhile. It cannot finish an issue, end a claim or undo a
+  merge.
+- A delivery that finds the tracker busy for five seconds is answered 503
+  and written nowhere. GitHub does not send it again by itself; "Redeliver"
+  in the repository's webhook settings does, and it is then acted on. The
+  lock order above removes the one way this was known to happen.
 - To change the server's secret, every linked repository's webhook must be
   given its new secret. Deliveries signed with the old one are refused from
   the restart on; GitHub's "Redeliver" sends them again.
@@ -343,11 +381,19 @@ tracker gate-report --workspace checkout-team --as <your subject>
 ```
 
 It prints the issues agents took from Ready, handed over, and that are Done
-now; how many changes by agents needed an approver and name one; and every
-change by an agent that needed one and names none. It exits 1 if there is
-such a change. The database refuses to store one, so that list is empty
-unless a rule was got around; a test writes one around the trigger, as only
-a superuser can, and expects this report to find it. It reads only.
+now; how many changes by agents needed an approver and name one; every
+change by an agent that needed one and names none, or names someone who may
+not approve; and every issue a merge on GitHub moved to Done, with the login
+that merged. It exits 1 if there is a change with no approver. The database
+refuses to store one, so that list is empty unless a rule was got around; a
+test writes several around the trigger, as only a superuser can, and
+expects this report to find each. The report and the trigger read history
+the same way: a recorded change that does not name its field counts as
+risky in both.
+
+The merges are listed because nobody approved them here. "No risky change
+without an approver" holds for them only through the repository's branch
+rules, and the list is what to check against those rules. It reads only.
 
 ### Import limits
 

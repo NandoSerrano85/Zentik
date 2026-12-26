@@ -73,6 +73,15 @@ func TestAPullRequestLinksItselfAndMovesItsIssue(t *testing.T) {
 	if last := lastEvent(t, tm, other); last["kind"] != "pull_request_merged" || last["github_login"] != nil {
 		t.Errorf("a merge heard of through an edit names the editor: %v", last)
 	}
+	// Nor is whoever retitled a pull request so that it links, made a draft
+	// ready, or reopened one, said to have opened it.
+	for n, action := range []string{"edited", "ready_for_review", "reopened"} {
+		key := tm.held("One more")
+		tm.deliver("pull_request", pull(action, 20+n, key, nil))
+		if last := lastEvent(t, tm, key); last["kind"] != "pull_request_opened" || last["github_login"] != nil || tm.issue(key)["status"] != "in_review" {
+			t.Errorf("a pull request first seen as it was %s: the issue is %v and history ends %v", action, tm.issue(key)["status"], last)
+		}
+	}
 }
 
 // Gate, phase 3: receiving the same webhook twice changes nothing the

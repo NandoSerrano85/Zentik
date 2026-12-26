@@ -76,8 +76,8 @@ func TestParse(t *testing.T) {
 		event, body string
 		check       func(*domain.PullRequestEvent) bool
 	}{
-		"reopened":                   {"pull_request", with(`"action":"opened"`, `"action":"reopened"`), is(domain.PullOpened)},
-		"ready for review":           {"pull_request", with(`"action":"opened"`, `"action":"ready_for_review"`), is(domain.PullOpened)},
+		"reopened":                   {"pull_request", with(`"action":"opened"`, `"action":"reopened"`), is(domain.PullReady)},
+		"ready for review":           {"pull_request", with(`"action":"opened"`, `"action":"ready_for_review"`), is(domain.PullReady)},
 		"a draft":                    {"pull_request", with(`"draft":false`, `"draft":true`), func(e *domain.PullRequestEvent) bool { return e.Action == domain.PullOpened && e.Draft }},
 		"edited":                     {"pull_request", with(`"action":"opened"`, `"action":"edited"`), is(domain.PullEdited)},
 		"closed, unmerged":           {"pull_request", with(`"action":"opened","pull_request":{"number":12,"state":"open"`, `"action":"closed","pull_request":{"number":12,"state":"closed"`), func(e *domain.PullRequestEvent) bool { return e.Action == domain.PullClosed && e.State == "closed" }},

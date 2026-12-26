@@ -133,8 +133,10 @@ func Parse(event string, body []byte) (*domain.PullRequestEvent, error) {
 	ev.Texts = []string{pr.Title, pr.Head.Ref}
 	ev.Action = domain.PullOther
 	switch event + "/" + p.Action {
-	case "pull_request/opened", "pull_request/reopened", "pull_request/ready_for_review":
+	case "pull_request/opened":
 		ev.Action = domain.PullOpened
+	case "pull_request/reopened", "pull_request/ready_for_review":
+		ev.Action = domain.PullReady
 	case "pull_request/edited":
 		ev.Action = domain.PullEdited
 	case "pull_request/closed":

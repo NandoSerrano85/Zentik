@@ -100,6 +100,7 @@ func (s *Service) pullRequest(tx ports.Tx, ev *domain.PullRequestEvent) (bool, e
 	}
 	var issue domain.Issue
 	var changes []domain.Change
+	opens := ev.Action == domain.PullOpened || ev.Action == domain.PullReady
 	// newly: this delivery linked the pull request. merged: this delivery
 	// is how the tracker learned of the merge.
 	newly, merged := false, false
@@ -108,7 +109,7 @@ func (s *Service) pullRequest(tx ports.Tx, ev *domain.PullRequestEvent) (bool, e
 		// or its text is edited, or as it is merged if it was never seen
 		// before. Not from a review, not once it is closed, and not from
 		// an edit to one that is already merged.
-		opening := ev.State == "open" && (ev.Action == domain.PullOpened || ev.Action == domain.PullEdited)
+		opening := ev.State == "open" && (opens || ev.Action == domain.PullEdited)
 		merging := ev.State == "merged" && ev.Action == domain.PullClosed
 		if !opening && !merging {
 			return false, nil
@@ -190,7 +191,7 @@ func (s *Service) pullRequest(tx ports.Tx, ev *domain.PullRequestEvent) (bool, e
 				return false, err
 			}
 		}
-	case (ev.Action == domain.PullOpened || newly) && !ev.Draft:
+	case (opens || newly) && !ev.Draft:
 		if issue.Status == domain.InProgress && claim == nil {
 			if err := move(domain.InReview); err != nil {
 				return false, err
@@ -201,8 +202,9 @@ func (s *Service) pullRequest(tx ports.Tx, ev *domain.PullRequestEvent) (bool, e
 		return false, nil
 	}
 	// The login is kept only where the delivery's sender did what the
-	// entry says: it is not whoever happened to touch the pull request
-	// when the tracker caught up.
+	// entry says: opened the pull request, merged or closed it, asked for
+	// changes. It is not whoever reopened or retitled it, or happened to
+	// touch it when the tracker caught up; those entries name nobody.
 	login := ""
 	switch kind {
 	case domain.EventPullMerged, domain.EventPullClosed:
@@ -212,7 +214,7 @@ func (s *Service) pullRequest(tx ports.Tx, ev *domain.PullRequestEvent) (bool, e
 	case domain.EventChangesRequested:
 		login = ev.Login
 	default:
-		if ev.Action == domain.PullOpened || ev.Action == domain.PullEdited {
+		if ev.Action == domain.PullOpened {
 			login = ev.Login
 		}
 	}

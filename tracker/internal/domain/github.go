@@ -18,7 +18,8 @@ const (
 
 // What a delivery says happened to a pull request.
 const (
-	PullOpened           = "opened"            // opened, reopened, or made ready for review
+	PullOpened           = "opened"            // opened
+	PullReady            = "ready"             // reopened, or made ready for review: it moves an issue as opening does
 	PullEdited           = "edited"            // its title or description changed: it may link itself
 	PullClosed           = "closed"            // closed, merged or not: State says which
 	PullChangesRequested = "changes_requested" // a review by someone with a say in the repository asked for changes
