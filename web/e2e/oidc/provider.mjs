@@ -37,6 +37,7 @@ function sign(claims) {
 //   mode: "ok" | "deny" | "wrong-audience" | "opaque" | "no-id-token"
 //         | "long-life" (a token that lasts a day, as Auth0's does unless told otherwise)
 //         | "no-name" (the user-info address answers "too many requests")
+//         | "other-app" (a token for the right API, issued to another application)
 let next = { mode: "ok", sub: "auth0|nobody", name: "" };
 const codes = new Map(); // code -> what it was issued for; used once
 const tokens = new Map(); // access token -> who it names
@@ -125,7 +126,7 @@ createServer(async (req, res) => {
               aud: [issued.mode === "wrong-audience" ? "https://another-api.example.com" : AUDIENCE, `${ISSUER}userinfo`],
               iat: now,
               exp: now + life,
-              azp: CLIENT_ID,
+              azp: issued.mode === "other-app" ? "another-application" : CLIENT_ID,
               scope: "openid profile",
             });
       tokens.set(access, { sub: issued.sub, name: issued.name, mode: issued.mode });

@@ -77,22 +77,34 @@ func SignDev(secret, subject, name string, ttl time.Duration) (string, error) {
 }
 
 // OIDC verifies tokens from an OpenID Connect provider: signature against
-// the provider's published keys, issuer, audience and expiry.
+// the provider's published keys, issuer, audience, expiry, lifetime, and
+// which application the token was issued to.
 type OIDC struct {
 	verifier *oidc.IDTokenVerifier
+	client   string
 }
 
 // NewOIDC reads the provider's discovery document, so it fails at start-up,
 // not on the first request, when the issuer is wrong.
-func NewOIDC(ctx context.Context, issuer, audience string) (*OIDC, error) {
-	if issuer == "" || audience == "" {
-		return nil, errors.New("an issuer and an audience are both required")
+//
+// The client is the client ID of the one application whose tokens are
+// taken: the web app. A provider signs a token for the API's audience for
+// any application it lets ask, a program acting for itself included, so
+// the audience alone does not say a person signed in through Zentik.
+func NewOIDC(ctx context.Context, issuer, audience, client string) (*OIDC, error) {
+	if issuer == "" || audience == "" || client == "" {
+		return nil, errors.New("an issuer, an audience and a client ID are all required")
+	}
+	// The ID token of a sign-in has the client ID as its audience. Were the
+	// two the same, an ID token would pass as a token for the API.
+	if audience == client {
+		return nil, errors.New("the audience is the API's identifier at the provider, never the client ID")
 	}
 	provider, err := oidc.NewProvider(ctx, issuer)
 	if err != nil {
 		return nil, fmt.Errorf("read the provider's configuration: %w", err)
 	}
-	return &OIDC{verifier: provider.Verifier(&oidc.Config{ClientID: audience})}, nil
+	return &OIDC{verifier: provider.Verifier(&oidc.Config{ClientID: audience}), client: client}, nil
 }
 
 // MaxTokenLife is the longest a provider's token may live, from the moment
@@ -114,8 +126,15 @@ func (o *OIDC) Verify(ctx context.Context, token string) (domain.Identity, error
 	}
 	var c struct {
 		Name string `json:"name"`
+		// "azp" is the application the token was issued to. Read as it
+		// was written, so that a list holding the right name, or a token
+		// that says nothing, is not taken for the name itself.
+		Party any `json:"azp"`
 	}
 	_ = t.Claims(&c) // a token without a name is still a valid sign-in
+	if party, ok := c.Party.(string); !ok || party != o.client {
+		return domain.Identity{}, ErrRefused
+	}
 	// The issuer is part of the subject, so the same "sub" from two
 	// providers can never be mistaken for one person.
 	return domain.Identity{Subject: t.Issuer + "|" + t.Subject, Name: c.Name}, nil

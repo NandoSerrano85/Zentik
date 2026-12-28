@@ -210,6 +210,9 @@ test("a token this server will not take starts no session", async () => {
   for (const [mode, problem, says] of [
     // Meant for another API: the tracker checks the audience itself.
     ["wrong-audience", "refused", "did not accept it"],
+    // For the right API, but issued to another application at the same
+    // provider: the tracker takes the web app's tokens and no others.
+    ["other-app", "refused", "did not accept it"],
     // What a provider gives when it is not told which API the token is for.
     ["opaque", "setup", "Trying again will not help"],
     // A token that lasts a day, as Auth0's does until its setting is changed.

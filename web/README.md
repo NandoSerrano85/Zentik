@@ -118,7 +118,7 @@ ZENTIK_TRACKER_URL=http://127.0.0.1:8080 npm run dev
 | `ZENTIK_INSECURE_COOKIE=1` | Lets the session cookie travel over plain HTTP, for a production build on localhost with the development sign-in. A fault beside a sign-in provider |
 | `ZENTIK_OIDC_ISSUER` | The sign-in provider, exactly as it names itself. Auth0's ends in a slash. The same value the tracker has |
 | `ZENTIK_OIDC_AUDIENCE` | The identifier of Zentik's API at the provider. The same value the tracker has. Never the client ID |
-| `ZENTIK_OIDC_CLIENT_ID` | This app's client ID at the provider |
+| `ZENTIK_OIDC_CLIENT_ID` | This app's client ID at the provider. The same value the tracker has: it takes tokens issued to this application and no other |
 | `ZENTIK_OIDC_CLIENT_SECRET` | This app's client secret at the provider, 32 characters or more. It is sent to the provider's token address and nowhere else |
 | `ZENTIK_PUBLIC_URL` | This app's own address as people open it, with nothing after it: `https://zentik.example.com` |
 
@@ -151,7 +151,8 @@ What happens when a person presses the button:
    the tracker with each request.
 
 This app never decides whether a token is good. The tracker checks its
-signature, issuer, audience, expiry and lifetime on every request. Signing
+signature, issuer, audience, expiry and lifetime on every request, and that
+it was issued to this application. Signing
 out removes the cookie and sends the browser to the provider's own sign-out,
 so the next person at that browser is asked who they are. A provider that
 offers no sign-out address is not used for sign-in at all.
@@ -167,6 +168,7 @@ offers no sign-out address is not used for sign-in at all.
 | However many ask, the provider's description is read once at a time, and a failed read waits five seconds | `test/oidc.test.ts`, "however many ask" |
 | Only a signed token of a size a cookie holds starts a session; an opaque one does not | `test/oidc.test.ts`, "a token this server will never take" |
 | A token that lasts longer than 12 hours starts no session, and the tracker refuses it wherever it came from | `test/oidc.test.ts`, the same; `e2e/oidc/signin.spec.mjs`, "the tracker itself refuses a token that lasts a day"; `TestOIDCAcceptsAGoodTokenAndRefusesTheRest` in the tracker |
+| A token for the right API, issued to another application, starts no session | `e2e/oidc/signin.spec.mjs`, "a token this server will not take"; `TestOIDCAcceptsAGoodTokenAndRefusesTheRest` and `TestOIDCTakesATokenShapedLikeAuth0s` in the tracker |
 | A token the tracker refuses starts no session. Only the tracker's own answers count | `test/oidc.test.ts`, "a session begins only when the tracker itself takes the token"; `e2e/oidc/signin.spec.mjs`, "a token this server will not take" |
 | Every cookie is `HttpOnly`, `Secure`, `SameSite=Lax` and named `__Host-…`, so no script reads it and no other site under the same parent domain can plant one | `test/signin.test.ts`; `e2e/oidc/signin.spec.mjs`, the first check. The browser check runs on this machine, where a browser treats plain http as secure; that a cookie stays off plain http elsewhere is the browser's doing |
 | Nothing the provider or the address bar says is shown: each problem is one of seven fixed sentences, and the page title says it too | `test/oidc.test.ts`, "what the provider says went wrong"; `e2e/oidc/signin.spec.mjs` |
@@ -199,9 +201,9 @@ Check each against Auth0's own pages.
    older tenants it is a tenant setting. Without it nobody can sign in.
 7. Decide who may have an account. Unless sign-ups are turned off at Auth0,
    anyone can make one.
-8. **Let no other application in the tenant ask for tokens for this API.**
-   The tracker takes any token the tenant signs for the API, whichever
-   application obtained it; see [tracker/README.md](../tracker/README.md).
+8. Give the tracker the same client ID, as `ZENTIK_OIDC_CLIENT_ID`. It
+   takes tokens issued to this application and refuses those issued to any
+   other in the tenant; see [tracker/README.md](../tracker/README.md).
 
 What is known not to be covered:
 

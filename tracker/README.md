@@ -33,14 +33,16 @@ go run ./cmd/tracker migrate
 ```
 
 ```bash
-ZENTIK_AUTH=oidc ZENTIK_OIDC_ISSUER=https://your-tenant.eu.auth0.com/ ZENTIK_OIDC_AUDIENCE=https://zentik.example.com/api go run ./cmd/tracker serve
+ZENTIK_AUTH=oidc ZENTIK_OIDC_ISSUER=https://your-tenant.eu.auth0.com/ ZENTIK_OIDC_AUDIENCE=https://zentik.example.com/api ZENTIK_OIDC_CLIENT_ID=the-web-apps-client-id go run ./cmd/tracker serve
 ```
 
 `go run ./cmd/tracker help` lists every command and setting.
 
 With `ZENTIK_AUTH=oidc` the tracker takes a token only if the provider named
-by `ZENTIK_OIDC_ISSUER` signed it, it has not expired, and its audience
-includes `ZENTIK_OIDC_AUDIENCE`. Both are checked against the provider when
+by `ZENTIK_OIDC_ISSUER` signed it, it has not expired, its audience
+includes `ZENTIK_OIDC_AUDIENCE`, and it was issued to the application named
+by `ZENTIK_OIDC_CLIENT_ID`. All three settings are needed: with one missing
+the tracker does not start. The issuer is checked against the provider when
 the tracker starts, so a wrong value stops it there.
 
 - **The issuer is written exactly as the provider writes it.** Auth0's ends
@@ -61,20 +63,21 @@ the tracker starts, so a wrong value stops it there.
   hours, so the API's token lifetime must be set to 43200 seconds or less
   there, or the tracker refuses every token.
 
-`TestOIDCTakesATokenShapedLikeAuth0s` and
-`TestOIDCAcceptsAGoodTokenAndRefusesTheRest` hold these four, for a token
-shaped as Auth0's are understood to be. No token from a real tenant has been
-through them.
+- **Only the web app's tokens are taken.** `ZENTIK_OIDC_CLIENT_ID` is the
+  web app's client ID, the same value the web app has. A provider signs a
+  token for the API for any application it lets ask, and for a program
+  asking for itself with no person behind it. The token's `azp` says which
+  application it was issued to; the tracker refuses a token whose `azp` is
+  anything else, or missing. The client ID can never be the audience: the
+  tracker does not start if they are the same.
 
-**What the tracker does not check: which application obtained the token.**
-It takes any token the provider signed for the API's audience. If another
-application in the same tenant may ask for tokens for this API, its tokens
-work here too, and a token a program obtained for itself, with no person
-behind it, is taken as a person who may make a workspace. Until that is
-checked here, the rule is kept at the provider: one application, and no
-other, may request this API. Checking it here needs a setting that names
-the application, which no document names yet; it is listed under "Decisions
-still open" in the root README.
+`TestOIDCTakesATokenShapedLikeAuth0s`,
+`TestOIDCAcceptsAGoodTokenAndRefusesTheRest` and
+`TestOIDCFailsAtStartWhenTheIssuerIsWrong` hold these five, for a token
+shaped as Auth0's are understood to be. No token from a real tenant has been
+through them. In particular, that Auth0 puts `azp` in the token it gives for
+an API is understood, not seen: if it does not, the tracker refuses every
+token and nobody can sign in.
 
 `migrate` connects as the role that owns the schema and creates a second
 role, `zentik_app`, with no login and the least it needs. `serve` switches

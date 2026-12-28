@@ -54,6 +54,7 @@ Settings come from the environment:
   ZENTIK_AUTH                  "oidc" or "dev" (serve)
   ZENTIK_OIDC_ISSUER           The provider's issuer address (oidc)
   ZENTIK_OIDC_AUDIENCE         The audience tokens must carry (oidc)
+  ZENTIK_OIDC_CLIENT_ID        The web app's client ID; only its tokens are taken (oidc)
   ZENTIK_DEV_AUTH_SECRET       Secret shared with the web app, 32 characters or more (dev)
   ZENTIK_MCP_TOKEN_SHA256      SHA-256 of the secret the MCP server presents, as 64 hex
                                digits (serve). Make it with "tracker hash-secret". Without
@@ -140,7 +141,7 @@ func openStore(ctx context.Context) (*postgres.Store, error) {
 func verifier(ctx context.Context) (ports.IdentityVerifier, error) {
 	switch mode := os.Getenv("ZENTIK_AUTH"); mode {
 	case "oidc":
-		return identity.NewOIDC(ctx, os.Getenv("ZENTIK_OIDC_ISSUER"), os.Getenv("ZENTIK_OIDC_AUDIENCE"))
+		return identity.NewOIDC(ctx, os.Getenv("ZENTIK_OIDC_ISSUER"), os.Getenv("ZENTIK_OIDC_AUDIENCE"), os.Getenv("ZENTIK_OIDC_CLIENT_ID"))
 	case "dev":
 		return identity.NewDev(os.Getenv("ZENTIK_DEV_AUTH_SECRET"))
 	default:

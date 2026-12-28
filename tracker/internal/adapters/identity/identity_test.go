@@ -68,12 +68,12 @@ func TestOIDCAcceptsAGoodTokenAndRefusesTheRest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := NewOIDC(context.Background(), issuer, "zentik")
+	v, err := NewOIDC(context.Background(), issuer, "zentik", "the-web-app")
 	if err != nil {
 		t.Fatal(err)
 	}
 	in := func(d time.Duration) int64 { return time.Now().Add(d).Unix() }
-	good := jwt.MapClaims{"iss": issuer, "aud": "zentik", "sub": "user-1", "name": "Ana R.", "exp": in(time.Hour), "iat": in(0)}
+	good := jwt.MapClaims{"iss": issuer, "aud": "zentik", "sub": "user-1", "name": "Ana R.", "exp": in(time.Hour), "iat": in(0), "azp": "the-web-app"}
 	with := func(k string, val any) jwt.MapClaims {
 		c := jwt.MapClaims{}
 		for key, v := range good {
@@ -114,6 +114,19 @@ func TestOIDCAcceptsAGoodTokenAndRefusesTheRest(t *testing.T) {
 		}()),
 		"does not say when it was issued": sign(t, key, jwt.SigningMethodRS256, with("iat", nil)),
 		"issued at zero":                  sign(t, key, jwt.SigningMethodRS256, with("iat", 0)),
+		// The provider signs a token for this API for any application it
+		// lets ask. Only the web app's are taken.
+		"issued to another application":       sign(t, key, jwt.SigningMethodRS256, with("azp", "another-app")),
+		"does not say who it was issued to":   sign(t, key, jwt.SigningMethodRS256, with("azp", nil)),
+		"issued to nobody":                    sign(t, key, jwt.SigningMethodRS256, with("azp", "")),
+		"issued to a list with the web app":   sign(t, key, jwt.SigningMethodRS256, with("azp", []string{"the-web-app"})),
+		"issued to a name that starts alike":  sign(t, key, jwt.SigningMethodRS256, with("azp", "the-web-app-2")),
+		"issued to the name in other letters": sign(t, key, jwt.SigningMethodRS256, with("azp", "The-Web-App")),
+		"names the web app as client_id only": sign(t, key, jwt.SigningMethodRS256, func() jwt.MapClaims {
+			c := with("azp", "another-app")
+			c["client_id"] = "the-web-app"
+			return c
+		}()),
 	}
 	// Exactly the limit is taken.
 	atLimit := with("iat", in(0))
@@ -136,7 +149,8 @@ func TestOIDCAcceptsAGoodTokenAndRefusesTheRest(t *testing.T) {
 func TestOIDCTakesATokenShapedLikeAuth0s(t *testing.T) {
 	issuer, key := providerNamed(t, "/")
 	const api = "https://zentik.example.com/api"
-	v, err := NewOIDC(context.Background(), issuer, api)
+	const webApp = "the-web-apps-client-id"
+	v, err := NewOIDC(context.Background(), issuer, api, webApp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +158,7 @@ func TestOIDCTakesATokenShapedLikeAuth0s(t *testing.T) {
 	token := func(change func(jwt.MapClaims)) string {
 		c := jwt.MapClaims{
 			"iss": issuer, "sub": "auth0|6502f1c0a1b2c3d4e5f60718", "aud": []string{api, issuer + "userinfo"},
-			"iat": in(0), "exp": in(time.Hour), "azp": "the-web-apps-client-id", "scope": "openid profile",
+			"iat": in(0), "exp": in(time.Hour), "azp": webApp, "scope": "openid profile",
 		}
 		if change != nil {
 			change(c)
@@ -165,12 +179,19 @@ func TestOIDCTakesATokenShapedLikeAuth0s(t *testing.T) {
 	refused := map[string]string{
 		// The ID token of the same sign-in names the web app, not the API.
 		// It says who signed in and must never work as a pass to the API.
-		"the ID token":                       token(func(c jwt.MapClaims) { c["aud"] = "the-web-apps-client-id" }),
-		"a token for another API":            token(func(c jwt.MapClaims) { c["aud"] = []string{"https://another.example.com/api", issuer + "userinfo"} }),
-		"a token for user-info only":         token(func(c jwt.MapClaims) { c["aud"] = []string{issuer + "userinfo"} }),
-		"an audience that only starts alike": token(func(c jwt.MapClaims) { c["aud"] = []string{api + "/v2"} }),
-		"the issuer without its slash":       token(func(c jwt.MapClaims) { c["iss"] = issuer[:len(issuer)-1] }),
-		"an empty audience list":             token(func(c jwt.MapClaims) { c["aud"] = []string{} }),
+		"the ID token": token(func(c jwt.MapClaims) { c["aud"] = webApp }),
+		// What Auth0 is understood to give a program that asks for itself,
+		// with no person behind it: the program is both the subject and
+		// the application.
+		"a program's own token": token(func(c jwt.MapClaims) {
+			c["sub"], c["azp"], c["gty"] = "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY@clients", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY", "client-credentials"
+		}),
+		"a person's token through another application": token(func(c jwt.MapClaims) { c["azp"] = "another-application" }),
+		"a token for another API":                      token(func(c jwt.MapClaims) { c["aud"] = []string{"https://another.example.com/api", issuer + "userinfo"} }),
+		"a token for user-info only":                   token(func(c jwt.MapClaims) { c["aud"] = []string{issuer + "userinfo"} }),
+		"an audience that only starts alike":           token(func(c jwt.MapClaims) { c["aud"] = []string{api + "/v2"} }),
+		"the issuer without its slash":                 token(func(c jwt.MapClaims) { c["iss"] = issuer[:len(issuer)-1] }),
+		"an empty audience list":                       token(func(c jwt.MapClaims) { c["aud"] = []string{} }),
 	}
 	for name, tok := range refused {
 		if id, err := v.Verify(context.Background(), tok); err != ErrRefused {
@@ -181,19 +202,27 @@ func TestOIDCTakesATokenShapedLikeAuth0s(t *testing.T) {
 	// The slash is part of the provider's name. A server told the name
 	// without it does not start, so a mistyped setting is found at once
 	// and not at the first sign-in.
-	if _, err := NewOIDC(context.Background(), issuer[:len(issuer)-1], api); err == nil {
+	if _, err := NewOIDC(context.Background(), issuer[:len(issuer)-1], api, webApp); err == nil {
 		t.Error("the tracker started with the issuer written without its final slash")
 	}
 }
 
 func TestOIDCFailsAtStartWhenTheIssuerIsWrong(t *testing.T) {
 	issuer, _ := provider(t)
-	for name, args := range map[string][2]string{
-		"no issuer":        {"", "zentik"},
-		"no audience":      {issuer, ""},
-		"not the provider": {issuer + "/other", "zentik"},
+	if _, err := NewOIDC(context.Background(), issuer, "zentik", "the-web-app"); err != nil {
+		t.Fatalf("the right settings did not start: %v", err)
+	}
+	for name, args := range map[string][3]string{
+		"no issuer":        {"", "zentik", "the-web-app"},
+		"no audience":      {issuer, "", "the-web-app"},
+		"not the provider": {issuer + "/other", "zentik", "the-web-app"},
+		// Without it every application's token would be taken, so there
+		// is no starting without it.
+		"no client ID": {issuer, "zentik", ""},
+		// Then the ID token of a sign-in would pass as a token for the API.
+		"the client ID as the audience": {issuer, "zentik", "zentik"},
 	} {
-		if _, err := NewOIDC(context.Background(), args[0], args[1]); err == nil {
+		if _, err := NewOIDC(context.Background(), args[0], args[1], args[2]); err == nil {
 			t.Errorf("%s: started anyway", name)
 		}
 	}

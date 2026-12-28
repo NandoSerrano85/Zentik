@@ -579,10 +579,6 @@ check tests text only.
   then works until it expires. The web app starts no session with a
   longer-lived token and the tracker refuses one, so 12 hours is the limit
   whatever the provider is set to.
-- **The tracker does not check which application obtained a token.** Any
-  token the provider signs for Zentik's API is taken. Keeping other
-  applications from asking for one is a setting at the provider; see
-  [tracker/README.md](tracker/README.md).
 - **Anyone the provider signs in can make a workspace of their own.** They
   see nothing of any other workspace. Who may have an account is the
   provider's setting, not Zentik's.
@@ -610,7 +606,7 @@ Node 18 or newer, no install step. See [prototype/README.md](prototype/README.md
 | How does the MCP server prove itself to the tracker? | **Built, not settled:** one long secret the MCP server holds; the tracker stores only its hash. Replace it with the MCP server's own login once a sign-in provider is chosen | Whoever holds it can act as any agent in any workspace, though still cannot write a risky change without an approver's own token |
 | Where does the Go MCP server's code live? | **Built this way:** in its own repository; this one pins a commit and builds it for tests | The server also fronts ServiceNow, Jira and Zendesk, and has its own releases and threat model |
 | Can agents merge their own pull requests? | No, until phase 3 passes | Merging moves an issue to Done, so an agent that can merge can finish work nobody reviewed |
-| Should the tracker check which application obtained a token? | Yes: one setting on the tracker naming the web app's client ID, checked against the token's `azp`. **Not built**: it is a setting no document names | Without it, any application in the same Auth0 tenant that may request Zentik's API gets tokens the tracker takes, a program's own included |
+| Should the tracker check which application obtained a token? | **Decided: yes**, by the owner on 28 December 2026. Built: `ZENTIK_OIDC_CLIENT_ID` on the tracker names the web app, and a token issued to any other application is refused | Without it, any application in the same Auth0 tenant that may request Zentik's API gets tokens the tracker takes, a program's own included |
 | Where does a person's name come from when they sign in through a provider? | **Built this way, not settled:** from the provider, asked once when they make their first workspace; with no answer, no workspace is made. The other choice is a name field on the set-up screen | Auth0's token carries no name, and the docs name no field for one |
 | Sign-in provider | **Chosen: Auth0**, by the owner on 28 December 2026. Built for people, to the OpenID Connect standard, so another provider needs settings and no code. Logins for agents are not built | People and agents both need accounts |
 | How is text removed when it must be, such as a leaked secret or a person's private details? | One operator command that blanks the text of a named issue or comment in place, in history too, and records who ran it and when. No delete button | History keeps every old value and nothing can be deleted. Without this, a privacy request cannot be met without editing the database by hand |
