@@ -35,6 +35,8 @@ function sign(claims) {
 
 // What the next sign-in will meet. The checks set it before they begin one.
 //   mode: "ok" | "deny" | "wrong-audience" | "opaque" | "no-id-token"
+//         | "long-life" (a token that lasts a day, as Auth0's does unless told otherwise)
+//         | "no-name" (the user-info address answers "too many requests")
 let next = { mode: "ok", sub: "auth0|nobody", name: "" };
 const codes = new Map(); // code -> what it was issued for; used once
 const tokens = new Map(); // access token -> who it names
@@ -113,6 +115,7 @@ createServer(async (req, res) => {
       log.push({ what: "token", wrong });
       if (wrong) return json(res, 403, { error: "invalid_grant", wrong });
       const now = Math.floor(Date.now() / 1000);
+      const life = issued.mode === "long-life" ? 86400 : 3600;
       const access =
         issued.mode === "opaque"
           ? randomBytes(24).toString("base64url")
@@ -121,12 +124,12 @@ createServer(async (req, res) => {
               sub: issued.sub,
               aud: [issued.mode === "wrong-audience" ? "https://another-api.example.com" : AUDIENCE, `${ISSUER}userinfo`],
               iat: now,
-              exp: now + 3600,
+              exp: now + life,
               azp: CLIENT_ID,
               scope: "openid profile",
             });
-      tokens.set(access, { sub: issued.sub, name: issued.name });
-      const out = { access_token: access, token_type: "Bearer", expires_in: 3600, scope: "openid profile" };
+      tokens.set(access, { sub: issued.sub, name: issued.name, mode: issued.mode });
+      const out = { access_token: access, token_type: "Bearer", expires_in: life, scope: "openid profile" };
       if (issued.mode !== "no-id-token") {
         out.id_token = sign({ iss: ISSUER, sub: issued.sub, aud: CLIENT_ID, iat: now, exp: now + 3600, name: issued.name });
       }
@@ -136,6 +139,7 @@ createServer(async (req, res) => {
       const who = tokens.get((req.headers.authorization ?? "").replace(/^Bearer /, ""));
       log.push({ what: "userinfo", known: Boolean(who) });
       if (!who) return json(res, 401, { error: "invalid_token" });
+      if (who.mode === "no-name") return json(res, 429, { error: "too_many_requests" });
       return json(res, 200, { sub: who.sub, name: who.name, nickname: "nick" });
     }
     if (url.pathname === "/oidc/logout") {

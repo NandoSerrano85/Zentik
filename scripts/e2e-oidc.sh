@@ -19,8 +19,12 @@ PROVIDER_PORT="${ZENTIK_E2E_OIDC_PROVIDER_PORT:-18190}"
 
 work="$(mktemp -d)"
 pids=()
+login="zentik_e2e_login"
 cleanup() {
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+  # The login made below is removed once the tracker that used it has gone.
+  for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+  psql "$ZENTIK_TEST_DATABASE_URL" -q -c "DROP ROLE IF EXISTS $login" >/dev/null 2>&1 || echo "could not remove the database login $login" >&2
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -56,7 +60,6 @@ ZENTIK_DATABASE_URL="$ZENTIK_TEST_DATABASE_URL" "$work/tracker" migrate
 # The login a deployment gives the tracker: it can become zentik_app and
 # nothing more. With ZENTIK_AUTH=oidc the tracker refuses to start on any
 # stronger one. Its password is made here.
-login="zentik_e2e_login"
 password="$(random 24)"
 psql "$ZENTIK_TEST_DATABASE_URL" -q -v ON_ERROR_STOP=1 >/dev/null <<SQL
 DROP ROLE IF EXISTS $login;

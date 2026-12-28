@@ -3,6 +3,13 @@
 // provider (provider.mjs). scripts/e2e-oidc.sh starts all three.
 //
 // Each check names the rule it would catch broken.
+//
+// What these cannot show: the stand-in signs in whoever the check names,
+// with no session of its own, so nothing here shows that signing out at a
+// real provider makes it ask again. And everything runs on this machine
+// over plain http, which a browser treats as secure; that cookies stay off
+// plain http elsewhere is the browser's doing, held here only by the
+// Secure mark and the "__Host-" name being present.
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -14,6 +21,10 @@ const BASE = process.env.ZENTIK_PUBLIC_URL;
 const PROVIDER = process.env.ZENTIK_OIDC_ISSUER;
 const TRACKER = process.env.ZENTIK_TRACKER_URL;
 assert.ok(BASE && PROVIDER && TRACKER, "run this through scripts/e2e-oidc.sh");
+
+const SESSION = "__Host-zentik_session";
+const ID = "__Host-zentik_id";
+const SIGNIN = "__Host-zentik_signin";
 
 let browser;
 before(async () => {
@@ -31,31 +42,41 @@ async function nextSignIn(mode, name = "") {
   return who;
 }
 const providerLog = async () => (await fetch(`${PROVIDER}log`)).json();
-// Every cookie the callback would be sent, the one kept to /sign-in included.
-const cookiesOf = async (context) => Object.fromEntries((await context.cookies(`${BASE}/sign-in/callback`)).map((c) => [c.name, c]));
-const inProgress = (value) => ({ name: "zentik_signin", value, domain: new URL(BASE).hostname, path: "/sign-in" });
+const trades = async () => (await providerLog()).filter((e) => e.what === "token");
+// Every cookie the browser holds for this app. Asked for without an
+// address: asked with a plain-http one, the browser's driver leaves out the
+// Secure cookies, which is all of them.
+const cookiesOf = async (context) => Object.fromEntries((await context.cookies()).filter((c) => c.domain === new URL(BASE).hostname).map((c) => [c.name, c]));
+const cookieIn = (header, name) => new RegExp(`${name}=([^;]+)`).exec(header ?? "")?.[1];
+
 // Begins a sign-in and stops where the provider sends the browser back:
 // the cookie the browser was given, and the address it would open next.
 async function beginWithoutFinishing() {
   const start = await fetch(`${BASE}/sign-in/start`, { method: "POST", redirect: "manual" });
   assert.equal(start.status, 303);
-  const cookie = /zentik_signin=([^;]+)/.exec(start.headers.get("set-cookie") ?? "")?.[1];
-  assert.ok(cookie, "a sign-in cookie was set");
-  assert.match(start.headers.get("set-cookie"), /HttpOnly/i);
-  assert.match(start.headers.get("set-cookie"), /Path=\/sign-in/i);
+  assert.equal(start.headers.get("cache-control"), "no-store");
+  const set = start.headers.get("set-cookie");
+  const cookie = cookieIn(set, SIGNIN);
+  assert.ok(cookie, "a sign-in cookie was set, under a name no other site can plant");
+  for (const mark of [/HttpOnly/i, /Secure/i, /Path=\/(;|$)/i, /SameSite=lax/i]) assert.match(set, mark);
   const sent = await fetch(start.headers.get("location"), { redirect: "manual" });
   assert.equal(sent.status, 302);
   return { cookie, callback: sent.headers.get("location") };
 }
+// Opens the callback as a browser that holds this cookie would, by hand.
+const callback = (address, cookie) => fetch(address, { redirect: "manual", headers: cookie ? { cookie: `${SIGNIN}=${cookie}` } : {} });
 const pressSignIn = (page) => page.getByRole("button", { name: "Sign in" }).click();
 
 test("a person signs in at the provider, sets up a team under the provider's name, and signs out there too", async () => {
-  const who = await nextSignIn("ok", "Ana  Reyes\n");
+  // A name as a provider might hold it: with a mark that reverses the text
+  // after it, which the tracker's own tidying would leave in.
+  const who = await nextSignIn("ok", "Ana\u202e  Reyes\n");
   const { page, context, errors } = await newPage(browser);
 
   // Nobody is signed in: the front door leads to the sign-in page.
   await page.goto(`${BASE}/`);
   await page.waitForURL(`${BASE}/sign-in`);
+  assert.equal(await page.title(), "Sign in · Zentik");
   assert.equal(await page.getByLabel("Your name").count(), 0, "the development sign-in is not offered");
   assert.deepEqual(await violations(page), []);
 
@@ -73,14 +94,16 @@ test("a person signs in at the provider, sets up a team under the provider's nam
 
   // The token is in a cookie scripts cannot read, and nowhere on the page.
   const jar = await cookiesOf(context);
-  assert.ok(jar.zentik_session, "a session began");
-  for (const name of ["zentik_session", "zentik_id"]) {
+  assert.ok(jar[SESSION], "a session began");
+  for (const name of [SESSION, ID]) {
     assert.equal(jar[name].httpOnly, true, name);
+    assert.equal(jar[name].secure, true, name);
     assert.equal(jar[name].sameSite, "Lax", name);
+    assert.equal(jar[name].path, "/", name);
   }
-  assert.equal(jar.zentik_signin, undefined, "the sign-in cookie is spent");
+  assert.deepEqual(Object.keys(jar).sort(), [ID, SESSION].sort(), "the sign-in cookie is spent, and nothing has a plain name");
   assert.equal(await page.evaluate(() => document.cookie), "");
-  assert.ok(!(await page.content()).includes(jar.zentik_session.value));
+  assert.ok(!(await page.content()).includes(jar[SESSION].value));
   assert.ok(!page.url().includes("code="));
 
   // The tracker takes the provider's token: its issuer ends in a slash,
@@ -90,9 +113,9 @@ test("a person signs in at the provider, sets up a team under the provider's nam
   await page.getByRole("button", { name: "Create the workspace" }).click();
   await page.waitForURL(/\/w\/[^/]+\/[A-Z]+$/);
   const slug = new URL(page.url()).pathname.split("/")[2];
-  const me = await (await fetch(`${TRACKER}/v1/workspaces/${slug}`, { headers: { authorization: `Bearer ${jar.zentik_session.value}` } })).json();
+  const me = await (await fetch(`${TRACKER}/v1/workspaces/${slug}`, { headers: { authorization: `Bearer ${jar[SESSION].value}` } })).json();
   // The token carries no name; the person is called what the provider
-  // calls them, tidied, and not by their login's identifier.
+  // calls them, made safe to show, and not by their login's identifier.
   assert.equal(me.me.name, "Ana Reyes");
   assert.equal(me.me.kind, "person");
   assert.ok(!JSON.stringify(me).includes(who.sub), "the identifier is not shown to the workspace");
@@ -102,11 +125,9 @@ test("a person signs in at the provider, sets up a team under the provider's nam
   await page.waitForURL(`${BASE}/sign-in`);
   const out = (await providerLog()).find((e) => e.what === "logout");
   assert.ok(out, "the provider was asked to end its session");
-  assert.equal(out.id_token_hint, jar.zentik_id.value);
+  assert.equal(out.id_token_hint, jar[ID].value);
   assert.equal(out.post_logout_redirect_uri, `${BASE}/sign-in`);
-  const left = await cookiesOf(context);
-  assert.equal(left.zentik_session, undefined);
-  assert.equal(left.zentik_id, undefined);
+  assert.deepEqual(await cookiesOf(context), {}, "both cookies are gone");
   await page.goto(`${BASE}/w/${slug}/CHECKOUT`);
   await page.waitForURL(`${BASE}/sign-in`);
   assert.deepEqual(errors, []);
@@ -119,19 +140,18 @@ test("saying no at the provider signs nobody in, and says so in Zentik's own wor
   await page.goto(`${BASE}/sign-in`);
   await pressSignIn(page);
   await page.waitForURL(`${BASE}/sign-in?problem=stopped`);
-  const alert = page.getByRole("alert").filter({ hasText: "Sign-in was stopped" });
-  await alert.waitFor();
+  await page.getByRole("alert").filter({ hasText: "Sign-in was stopped" }).waitFor();
+  // The title says it as well, for someone who cannot see the page.
+  assert.equal(await page.title(), "Not signed in · Zentik");
   // Nothing the provider wrote is on the page.
   assert.ok(!(await page.content()).includes("The person said no"));
   assert.deepEqual(await violations(page), []);
-  const jar = await cookiesOf(context);
-  assert.equal(jar.zentik_session, undefined);
-  assert.equal(jar.zentik_signin, undefined);
-  assert.equal((await providerLog()).some((e) => e.what === "token"), false);
+  assert.deepEqual(await cookiesOf(context), {});
+  assert.equal((await trades()).length, 0);
   await context.close();
 });
 
-test("an answer nobody in this browser asked for starts no session and spends no code", async () => {
+test("an answer nobody in this browser asked for starts no session, spends no code, and leaves a sign-in in progress alone", async () => {
   // Someone else begins a sign-in and stops just before it comes back, then
   // sends their own code and state to this person: a sign-in as the sender.
   await nextSignIn("ok", "Mallory");
@@ -142,33 +162,58 @@ test("an answer nobody in this browser asked for starts no session and spends no
   // With no sign-in of their own in progress.
   await page.goto(theirs);
   await page.waitForURL(`${BASE}/sign-in?problem=restart`);
-  assert.equal((await cookiesOf(context)).zentik_session, undefined);
-  // And with one in progress, whose state is another.
-  const mine = await beginWithoutFinishing();
-  await context.addCookies([inProgress(mine.cookie)]);
-  assert.ok((await cookiesOf(context)).zentik_signin, "a sign-in is in progress here");
-  await page.goto(theirs);
-  await page.waitForURL(`${BASE}/sign-in?problem=restart`);
-  const jar = await cookiesOf(context);
-  assert.equal(jar.zentik_session, undefined);
-  assert.equal(jar.zentik_signin, undefined, "the sign-in in progress is spent with it");
-  // The code was never sent to the provider.
-  assert.equal((await providerLog()).some((e) => e.what === "token"), false);
   await page.getByRole("alert").filter({ hasText: "did not start in this browser" }).waitFor();
-  // The same answer in the browser that did ask is taken: the check above
-  // refused it for whose it was, not for how it was made.
-  await context.addCookies([inProgress(mine.cookie)]);
-  await page.goto(mine.callback);
-  await page.waitForURL(`${BASE}/start`);
+  assert.deepEqual(await cookiesOf(context), {});
   await context.close();
+
+  // And with one in progress, whose state is another. The browser's side
+  // is played by hand here, to hold its cookie still between the steps.
+  const mine = await beginWithoutFinishing();
+  const foreign = await callback(theirs, mine.cookie);
+  assert.equal(foreign.headers.get("location"), `${BASE}/sign-in?problem=restart`);
+  // No session, and the sign-in in progress was not theirs to spend: its
+  // cookie is left as it was.
+  assert.equal(foreign.headers.get("set-cookie"), null);
+  // The code was never sent to the provider.
+  assert.equal((await trades()).length, 0);
+  // So the sign-in in progress still finishes, and then it is spent.
+  const own = await callback(mine.callback, mine.cookie);
+  assert.equal(own.headers.get("location"), `${BASE}/`);
+  assert.ok(cookieIn(own.headers.get("set-cookie"), SESSION));
+  assert.match(own.headers.get("set-cookie"), new RegExp(`${SIGNIN}=;`));
 });
 
-test("a token the tracker will not take starts no session", async () => {
+test("a caller with a cookie of their own making, or an answer sent twice, costs the provider nothing more", async () => {
+  await nextSignIn("ok", "Ana");
+  // The shape of this app's cookie, and a state to match, with no visit to
+  // the sign-in page.
+  const a = "A".repeat(43);
+  const forged = await callback(`${BASE}/sign-in/callback?code=anything&state=${a}`, `${a}.${a}.${a}`);
+  assert.equal(forged.headers.get("location"), `${BASE}/sign-in?problem=restart`);
+  assert.equal(forged.headers.get("cache-control"), "no-store");
+  assert.equal(forged.headers.get("set-cookie"), null);
+  assert.equal((await trades()).length, 0);
+
+  // One sign-in, begun properly, answered twice.
+  const mine = await beginWithoutFinishing();
+  const first = await callback(mine.callback, mine.cookie);
+  assert.equal(first.headers.get("location"), `${BASE}/`);
+  assert.equal(first.headers.get("cache-control"), "no-store");
+  assert.ok(cookieIn(first.headers.get("set-cookie"), SESSION));
+  const second = await callback(mine.callback, mine.cookie);
+  assert.equal(second.headers.get("location"), `${BASE}/sign-in?problem=restart`);
+  assert.equal(cookieIn(second.headers.get("set-cookie"), SESSION), undefined);
+  assert.equal((await trades()).length, 1, "the provider was asked once");
+});
+
+test("a token this server will not take starts no session", async () => {
   for (const [mode, problem, says] of [
     // Meant for another API: the tracker checks the audience itself.
     ["wrong-audience", "refused", "did not accept it"],
     // What a provider gives when it is not told which API the token is for.
-    ["opaque", "provider", "did not answer as Zentik expects"],
+    ["opaque", "setup", "Trying again will not help"],
+    // A token that lasts a day, as Auth0's does until its setting is changed.
+    ["long-life", "setup", "Trying again will not help"],
   ]) {
     await nextSignIn(mode, "Ana");
     const { page, context } = await newPage(browser);
@@ -176,19 +221,44 @@ test("a token the tracker will not take starts no session", async () => {
     await pressSignIn(page);
     await page.waitForURL(`${BASE}/sign-in?problem=${problem}`);
     await page.getByRole("alert").filter({ hasText: says }).waitFor();
-    assert.equal((await cookiesOf(context)).zentik_session, undefined, mode);
-    assert.equal((await providerLog()).some((e) => e.what === "token" && e.wrong === ""), true, mode);
+    assert.deepEqual(await cookiesOf(context), {}, mode);
+    assert.equal((await trades()).filter((e) => e.wrong === "").length, 1, mode);
     assert.deepEqual(await violations(page), [], mode);
     await context.close();
   }
 });
 
+test("the tracker itself refuses a token that lasts a day, wherever it came from", async () => {
+  // Straight from the provider to the tracker, with no web app between.
+  await nextSignIn("long-life", "Ana");
+  const begun = await beginWithoutFinishing();
+  const url = new URL(begun.callback);
+  const verifier = begun.cookie.split(".")[1];
+  const got = await fetch(`${PROVIDER}oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code: url.searchParams.get("code"),
+      redirect_uri: `${BASE}/sign-in/callback`,
+      client_id: process.env.ZENTIK_OIDC_CLIENT_ID,
+      client_secret: process.env.ZENTIK_OIDC_CLIENT_SECRET,
+      code_verifier: verifier,
+    }),
+  });
+  const { access_token: token, expires_in: seconds } = await got.json();
+  assert.equal(seconds, 86400);
+  const me = await fetch(`${TRACKER}/v1/me`, { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(me.status, 401);
+});
+
 test("a sign-in starts only from Zentik's own page, and a made-up problem shows nothing", async () => {
   await nextSignIn("ok", "Ana");
-  for (const headers of [{ "sec-fetch-site": "cross-site" }, { origin: "https://elsewhere.example.com" }]) {
+  for (const headers of [{ "sec-fetch-site": "cross-site" }, { origin: "https://elsewhere.example.com" }, { origin: "https://elsewhere.example.com", "x-forwarded-host": "elsewhere.example.com" }]) {
     const res = await fetch(`${BASE}/sign-in/start`, { method: "POST", headers, redirect: "manual" });
     assert.equal(res.status, 403, JSON.stringify(headers));
     assert.equal(res.headers.get("set-cookie"), null);
+    assert.equal(res.headers.get("cache-control"), "no-store");
   }
   assert.equal((await fetch(`${BASE}/sign-in/start`, { redirect: "manual" })).status, 405);
   assert.equal((await providerLog()).length, 0);
@@ -196,22 +266,65 @@ test("a sign-in starts only from Zentik's own page, and a made-up problem shows 
   const { page, context } = await newPage(browser);
   await page.goto(`${BASE}/sign-in?problem=${encodeURIComponent("<img src=x onerror=alert(1)>")}`);
   assert.equal(await page.getByRole("alert").filter({ hasText: /sign/i }).count(), 0);
+  assert.equal(await page.title(), "Sign in · Zentik");
   await context.close();
 });
 
-test("without an ID token, signing out still ends the session here", async () => {
+test("when the provider gives no name, no workspace is made under the person's identifier", async () => {
+  const who = await nextSignIn("no-name", "Ana");
+  const { page, context } = await newPage(browser);
+  await page.goto(`${BASE}/sign-in`);
+  await pressSignIn(page);
+  await page.waitForURL(`${BASE}/start`);
+  const team = unique("Team");
+  await page.getByLabel("Team name").fill(team);
+  await page.getByLabel("Project name").fill("Checkout");
+  await page.getByRole("button", { name: "Create the workspace" }).click();
+  await page.getByRole("alert").filter({ hasText: "did not say what to call you" }).waitFor();
+  assert.ok(new URL(page.url()).pathname.startsWith("/start"));
+  assert.deepEqual(await violations(page), []);
+  const token = (await cookiesOf(context))[SESSION].value;
+  const me = await (await fetch(`${TRACKER}/v1/me`, { headers: { authorization: `Bearer ${token}` } })).json();
+  assert.deepEqual(me.workspaces, [], "nothing was made");
+  assert.ok(!(await page.content()).includes(who.sub));
+  await context.close();
+});
+
+test("without an ID token, signing out still ends the session here and still goes to the provider", async () => {
   await nextSignIn("no-id-token", "Ana");
   const { page, context } = await newPage(browser);
   await page.goto(`${BASE}/sign-in`);
   await pressSignIn(page);
   await page.waitForURL(`${BASE}/start`);
   const jar = await cookiesOf(context);
-  assert.ok(jar.zentik_session);
-  assert.equal(jar.zentik_id, undefined);
-  // There is no workspace yet, so no sign-out button: the session is ended
-  // by its own cookie going, which is what the button does first.
-  await context.clearCookies({ name: "zentik_session" });
-  await page.goto(`${BASE}/`);
+  assert.ok(jar[SESSION]);
+  assert.equal(jar[ID], undefined);
+  await page.getByLabel("Team name").fill(unique("Team"));
+  await page.getByLabel("Project name").fill("Checkout");
+  await page.getByRole("button", { name: "Create the workspace" }).click();
+  await page.waitForURL(/\/w\/[^/]+\/[A-Z]+$/);
+  await page.getByRole("button", { name: /Sign out/ }).click();
   await page.waitForURL(`${BASE}/sign-in`);
+  const out = (await providerLog()).find((e) => e.what === "logout");
+  assert.ok(out, "the provider was asked to end its session");
+  assert.equal(out.id_token_hint, undefined);
+  assert.deepEqual(await cookiesOf(context), {});
+  await context.close();
+});
+
+test("the provider is asked nothing on the strength of a cookie the tracker would not take", async () => {
+  await nextSignIn("ok", "Ana");
+  const { page, context } = await newPage(browser);
+  // A session cookie holding something shaped like a token, which nobody
+  // issued. The set-up page asks only that a cookie be there.
+  const made = ["head", "body", "sig"].map((part) => Buffer.from(part).toString("base64url")).join(".");
+  await context.addCookies([{ name: SESSION, value: made, url: `https://${new URL(BASE).host}/`, secure: true, httpOnly: true, sameSite: "Lax" }]);
+  await page.goto(`${BASE}/start`);
+  await page.getByLabel("Team name").fill(unique("Team"));
+  await page.getByLabel("Project name").fill("Checkout");
+  await page.getByRole("button", { name: "Create the workspace" }).click();
+  // The tracker refused it, so the person is sent to sign in.
+  await page.waitForURL(`${BASE}/sign-in`);
+  assert.deepEqual(await providerLog(), [], "the provider heard nothing of it");
   await context.close();
 });
