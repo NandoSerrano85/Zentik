@@ -183,6 +183,11 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Why a provider's token was refused goes to the log, never to the
+	// caller: a fixed sentence, at most once a minute for each.
+	if o, ok := v.(*identity.OIDC); ok {
+		o.Refused = identity.OnceAMinute(func(why string) { log.Warn("a sign-in token was refused", "why", why) }, time.Now)
+	}
 	store, err := openStore(ctx)
 	if err != nil {
 		return err

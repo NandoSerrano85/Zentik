@@ -61,7 +61,14 @@ the tracker starts, so a wrong value stops it there.
   expires. A token cannot be taken back, so a copy of one works until it
   expires; this is how long that can be. Auth0's default for an API is 24
   hours, so the API's token lifetime must be set to 43200 seconds or less
-  there, or the tracker refuses every token.
+  there, or the tracker refuses every token. The life is counted from the
+  date the token gives, so that date must have come: a token dated more
+  than five minutes ahead of this server's clock is refused, and so is one
+  that expires before it was issued. The five minutes are for a provider
+  whose clock runs a little ahead. Every route checks tokens through the
+  one verifier, the approver's token on an agent's write included, and the
+  approval service checks none of its own: it hands the person's token to
+  the tracker.
 
 - **Only the web app's tokens are taken.** `ZENTIK_OIDC_CLIENT_ID` is the
   web app's client ID, the same value the web app has. A provider signs a
@@ -71,9 +78,17 @@ the tracker starts, so a wrong value stops it there.
   anything else, or missing. The client ID can never be the audience: the
   tracker does not start if they are the same.
 
+- **Why a token was refused is in the log, and nowhere else.** The caller
+  gets the same reply whatever was wrong. The log gets one line, "a sign-in
+  token was refused", with one of six fixed sentences: the signature,
+  issuer or audience; expired; no subject; the lifetime; the clock; or the
+  application. Nothing from the token is in it, and each sentence is
+  logged once a minute at most, so a caller sending bad tokens cannot fill
+  the log. `TestRefusalsDoNotFillTheLog` holds the limit.
+
 `TestOIDCTakesATokenShapedLikeAuth0s`,
 `TestOIDCAcceptsAGoodTokenAndRefusesTheRest` and
-`TestOIDCFailsAtStartWhenTheIssuerIsWrong` hold these five, for a token
+`TestOIDCFailsAtStartWhenTheIssuerIsWrong` hold the first five, and the sentence for each refusal, for a token
 shaped as Auth0's are understood to be. No token from a real tenant has been
 through them. In particular, that Auth0 puts `azp` in the token it gives for
 an API is understood, not seen: if it does not, the tracker refuses every

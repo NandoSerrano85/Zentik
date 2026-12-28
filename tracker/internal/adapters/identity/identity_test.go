@@ -87,57 +87,105 @@ func TestOIDCAcceptsAGoodTokenAndRefusesTheRest(t *testing.T) {
 		return c
 	}
 
+	var said []string
+	v.Refused = func(reason string) { said = append(said, reason) }
+
 	id, err := v.Verify(context.Background(), sign(t, key, jwt.SigningMethodRS256, good))
 	if err != nil || id.Subject != issuer+"|user-1" || id.Name != "Ana R." {
 		t.Fatalf("a good token gave %+v, %v", id, err)
 	}
+	if len(said) != 0 {
+		t.Fatalf("a good token was spoken of as refused: %q", said)
+	}
 
-	refused := map[string]string{
-		"wrong audience":       sign(t, key, jwt.SigningMethodRS256, with("aud", "another-service")),
-		"wrong issuer":         sign(t, key, jwt.SigningMethodRS256, with("iss", "https://elsewhere.example")),
-		"expired":              sign(t, key, jwt.SigningMethodRS256, with("exp", in(-time.Hour))),
-		"no expiry":            sign(t, key, jwt.SigningMethodRS256, with("exp", nil)),
-		"no subject":           sign(t, key, jwt.SigningMethodRS256, with("sub", nil)),
-		"signed by another":    sign(t, other, jwt.SigningMethodRS256, good),
-		"unsigned":             sign(t, key, jwt.SigningMethodNone, good),
-		"hmac in place of rsa": sign(t, key, jwt.SigningMethodHS256, good),
-		"not a token":          "hello",
-		"empty":                "",
+	rs := func(c jwt.MapClaims) string { return sign(t, key, jwt.SigningMethodRS256, c) }
+	both := func(k1 string, v1 any, k2 string, v2 any) jwt.MapClaims {
+		c := with(k1, v1)
+		c[k2] = v2
+		return c
+	}
+	type refusal struct{ token, why string }
+	refused := map[string]refusal{
+		"wrong audience":       {rs(with("aud", "another-service")), WhyProvider},
+		"wrong issuer":         {rs(with("iss", "https://elsewhere.example")), WhyProvider},
+		"expired":              {rs(both("exp", in(-time.Hour), "iat", in(-2*time.Hour))), WhyExpired},
+		"no expiry":            {rs(with("exp", nil)), WhyExpired},
+		"no subject":           {rs(with("sub", nil)), WhyNobody},
+		"signed by another":    {sign(t, other, jwt.SigningMethodRS256, good), WhyProvider},
+		"unsigned":             {sign(t, key, jwt.SigningMethodNone, good), WhyProvider},
+		"hmac in place of rsa": {sign(t, key, jwt.SigningMethodHS256, good), WhyProvider},
+		"not a token":          {"hello", WhyProvider},
+		"empty":                {"", WhyProvider},
 		// A copy of a token works until it expires, so a long-lived one
 		// is refused however good it otherwise is.
-		"lives a day":             sign(t, key, jwt.SigningMethodRS256, with("exp", in(24*time.Hour))),
-		"lives a second too long": sign(t, key, jwt.SigningMethodRS256, with("exp", in(MaxTokenLife+time.Second))),
-		"issued long ago, to look short": sign(t, key, jwt.SigningMethodRS256, func() jwt.MapClaims {
-			c := with("iat", in(-13*time.Hour))
-			c["exp"] = in(time.Hour)
-			return c
-		}()),
-		"does not say when it was issued": sign(t, key, jwt.SigningMethodRS256, with("iat", nil)),
-		"issued at zero":                  sign(t, key, jwt.SigningMethodRS256, with("iat", 0)),
+		"lives a day":                     {rs(with("exp", in(24*time.Hour))), WhyLife},
+		"lives a second too long":         {rs(with("exp", in(MaxTokenLife+time.Second))), WhyLife},
+		"issued long ago, to look short":  {rs(both("iat", in(-13*time.Hour), "exp", in(time.Hour))), WhyLife},
+		"does not say when it was issued": {rs(with("iat", nil)), WhyLife},
+		"issued at zero":                  {rs(with("iat", 0)), WhyLife},
+		// Dated ahead, a token could look short and work for days.
+		"issued four days from now, to look short": {rs(both("iat", in(100*time.Hour), "exp", in(101*time.Hour))), WhyClock},
+		"issued a second past the leeway":          {rs(both("iat", in(ClockLeeway+2*time.Second), "exp", in(time.Hour))), WhyClock},
+		"expires before it was issued":             {rs(both("iat", in(time.Minute), "exp", in(30*time.Second))), WhyClock},
+		"expires the second it was issued":         {rs(both("iat", in(time.Minute), "exp", in(time.Minute))), WhyClock},
 		// The provider signs a token for this API for any application it
 		// lets ask. Only the web app's are taken.
-		"issued to another application":       sign(t, key, jwt.SigningMethodRS256, with("azp", "another-app")),
-		"does not say who it was issued to":   sign(t, key, jwt.SigningMethodRS256, with("azp", nil)),
-		"issued to nobody":                    sign(t, key, jwt.SigningMethodRS256, with("azp", "")),
-		"issued to a list with the web app":   sign(t, key, jwt.SigningMethodRS256, with("azp", []string{"the-web-app"})),
-		"issued to a name that starts alike":  sign(t, key, jwt.SigningMethodRS256, with("azp", "the-web-app-2")),
-		"issued to the name in other letters": sign(t, key, jwt.SigningMethodRS256, with("azp", "The-Web-App")),
-		"names the web app as client_id only": sign(t, key, jwt.SigningMethodRS256, func() jwt.MapClaims {
-			c := with("azp", "another-app")
-			c["client_id"] = "the-web-app"
-			return c
-		}()),
+		"issued to another application":       {rs(with("azp", "another-app")), WhyClient},
+		"does not say who it was issued to":   {rs(with("azp", nil)), WhyClient},
+		"issued to nobody":                    {rs(with("azp", "")), WhyClient},
+		"issued to a list with the web app":   {rs(with("azp", []string{"the-web-app"})), WhyClient},
+		"issued to a name that starts alike":  {rs(with("azp", "the-web-app-2")), WhyClient},
+		"issued to the name in other letters": {rs(with("azp", "The-Web-App")), WhyClient},
+		"names the web app as client_id only": {rs(both("azp", "another-app", "client_id", "the-web-app")), WhyClient},
 	}
 	// Exactly the limit is taken.
 	atLimit := with("iat", in(0))
 	atLimit["exp"] = atLimit["iat"].(int64) + int64(MaxTokenLife/time.Second)
-	if _, err := v.Verify(context.Background(), sign(t, key, jwt.SigningMethodRS256, atLimit)); err != nil {
+	if _, err := v.Verify(context.Background(), rs(atLimit)); err != nil {
 		t.Errorf("a token that lives exactly %s was refused: %v", MaxTokenLife, err)
 	}
-	for name, token := range refused {
-		if id, err := v.Verify(context.Background(), token); err != ErrRefused {
+	// So is one from a provider whose clock runs a little ahead of ours.
+	if _, err := v.Verify(context.Background(), rs(both("iat", in(ClockLeeway-time.Minute), "exp", in(time.Hour)))); err != nil {
+		t.Errorf("a token issued within the leeway was refused: %v", err)
+	}
+	for name, r := range refused {
+		said = nil
+		id, err := v.Verify(context.Background(), r.token)
+		if err != ErrRefused {
 			t.Errorf("%s: got %+v, %v; want it refused", name, id, err)
 		}
+		// The caller learns nothing; the log learns which rule, in a
+		// fixed sentence with nothing of the token in it.
+		if err != nil && err.Error() != ErrRefused.Error() {
+			t.Errorf("%s: the reply says %q", name, err)
+		}
+		if len(said) != 1 || said[0] != r.why {
+			t.Errorf("%s: the log was told %q; want %q", name, said, r.why)
+		}
+	}
+}
+
+// Anyone can send a bad token. Each reason reaches the log once a minute.
+func TestRefusalsDoNotFillTheLog(t *testing.T) {
+	at := time.Unix(1_700_000_000, 0)
+	var said []string
+	say := OnceAMinute(func(reason string) { said = append(said, reason) }, func() time.Time { return at })
+	for i := 0; i < 1000; i++ {
+		say(WhyClient)
+		say(WhyLife)
+	}
+	if len(said) != 2 {
+		t.Fatalf("2,000 refusals in one moment were logged %d times; want once for each reason", len(said))
+	}
+	at = at.Add(59 * time.Second)
+	say(WhyClient)
+	if len(said) != 2 {
+		t.Fatal("a reason was logged twice within a minute")
+	}
+	at = at.Add(time.Second)
+	say(WhyClient)
+	if len(said) != 3 {
+		t.Fatal("a reason was not logged again after a minute")
 	}
 }
 

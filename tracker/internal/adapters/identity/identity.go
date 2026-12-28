@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -82,6 +83,45 @@ func SignDev(secret, subject, name string, ttl time.Duration) (string, error) {
 type OIDC struct {
 	verifier *oidc.IDTokenVerifier
 	client   string
+	now      func() time.Time
+
+	// Refused, when set, is told why a token was refused. The caller is
+	// never told: every reply is the same. Each reason is one of the
+	// fixed sentences below, with nothing from the token in it, so the
+	// server's log can hold them. See OnceAMinute.
+	Refused func(reason string)
+}
+
+// Why a token was refused. Whoever runs the server reads these in its log
+// on the day the first person cannot sign in.
+const (
+	WhyProvider = "its signature, issuer or audience is not what this server expects: compare ZENTIK_OIDC_ISSUER and ZENTIK_OIDC_AUDIENCE with the provider"
+	WhyExpired  = "it has expired, or does not say when it expires"
+	WhyNobody   = "it names nobody: it has no subject"
+	WhyLife     = "it lives longer than 12 hours, or does not say when it was issued: set the API's token lifetime at the provider to 43200 seconds or less"
+	WhyClock    = "it says it was issued in the future, or after it expires: compare this server's clock with the provider's"
+	WhyClient   = "it was not issued to the application named by ZENTIK_OIDC_CLIENT_ID: its azp is another, or missing"
+)
+
+// OnceAMinute passes each reason on at most once a minute. Anyone can send
+// a bad token, and so could otherwise fill the log.
+func OnceAMinute(say func(reason string), now func() time.Time) func(string) {
+	var mu sync.Mutex
+	last := map[string]time.Time{}
+	return func(reason string) {
+		mu.Lock()
+		t := now()
+		at, said := last[reason]
+		// The reasons are the few sentences above, so this map stays small.
+		quiet := said && t.Sub(at) < time.Minute
+		if !quiet {
+			last[reason] = t
+		}
+		mu.Unlock()
+		if !quiet {
+			say(reason)
+		}
+	}
 }
 
 // NewOIDC reads the provider's discovery document, so it fails at start-up,
@@ -104,8 +144,12 @@ func NewOIDC(ctx context.Context, issuer, audience, client string) (*OIDC, error
 	if err != nil {
 		return nil, fmt.Errorf("read the provider's configuration: %w", err)
 	}
-	return &OIDC{verifier: provider.Verifier(&oidc.Config{ClientID: audience}), client: client}, nil
+	return &OIDC{verifier: provider.Verifier(&oidc.Config{ClientID: audience}), client: client, now: time.Now}, nil
 }
+
+// ClockLeeway is how far ahead of this server's clock the provider's may
+// run. The provider's library allows the same for "not before".
+const ClockLeeway = 5 * time.Minute
 
 // MaxTokenLife is the longest a provider's token may live, from the moment
 // it was issued to the moment it expires. A token cannot be taken back: a
@@ -115,14 +159,35 @@ func NewOIDC(ctx context.Context, issuer, audience, client string) (*OIDC, error
 const MaxTokenLife = 12 * time.Hour
 
 func (o *OIDC) Verify(ctx context.Context, token string) (domain.Identity, error) {
-	t, err := o.verifier.Verify(ctx, token)
-	if err != nil || t.Subject == "" {
+	refuse := func(reason string) (domain.Identity, error) {
+		if o.Refused != nil {
+			o.Refused(reason)
+		}
 		return domain.Identity{}, ErrRefused
+	}
+	t, err := o.verifier.Verify(ctx, token)
+	if err != nil {
+		var expired *oidc.TokenExpiredError
+		if errors.As(err, &expired) {
+			return refuse(WhyExpired)
+		}
+		return refuse(WhyProvider)
+	}
+	if t.Subject == "" {
+		return refuse(WhyNobody)
 	}
 	// A token that does not say when it was issued is counted from the
 	// start of time, and so is refused with the long-lived ones.
 	if t.Expiry.Sub(t.IssuedAt) > MaxTokenLife {
-		return domain.Identity{}, ErrRefused
+		return refuse(WhyLife)
+	}
+	// The limit above is counted from when the token says it was issued.
+	// One dated ahead of now could look short and still work for days, so
+	// the date must be one that has come. With the leeway, the longest a
+	// token can work from the moment it is first seen is MaxTokenLife and
+	// five minutes. A token that expires before it was issued is no token.
+	if t.IssuedAt.After(o.now().Add(ClockLeeway)) || !t.Expiry.After(t.IssuedAt) {
+		return refuse(WhyClock)
 	}
 	var c struct {
 		Name string `json:"name"`
@@ -133,7 +198,7 @@ func (o *OIDC) Verify(ctx context.Context, token string) (domain.Identity, error
 	}
 	_ = t.Claims(&c) // a token without a name is still a valid sign-in
 	if party, ok := c.Party.(string); !ok || party != o.client {
-		return domain.Identity{}, ErrRefused
+		return refuse(WhyClient)
 	}
 	// The issuer is part of the subject, so the same "sub" from two
 	// providers can never be mistaken for one person.
