@@ -34,6 +34,9 @@ export const sessionCookie = () => named("zentik_session");
 // The provider's ID token, kept only to tell the provider which session to
 // end at sign-out. It is never sent to the tracker.
 export const idCookie = () => named("zentik_id");
+// The provider's sign-out address as it was when this session began, with
+// this server's mark on it; see lib/oidc.ts.
+export const outCookie = () => named("zentik_out");
 // What a sign-in in progress must remember; see lib/oidc.ts.
 export const pendingCookie = () => named("zentik_signin");
 

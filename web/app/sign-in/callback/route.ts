@@ -4,14 +4,14 @@
 
 import { type NextRequest, NextResponse } from "next/server";
 
-import { finish, gate, type Problem } from "@/lib/oidc";
-import { cookieOptions, idCookie, logOnce, pendingCookie, providerFound, providerSignIn, sessionCookie, trackerTakes } from "@/lib/server";
+import { callerOf, finish, gate, keepSignOut, type Problem } from "@/lib/oidc";
+import { cookieOptions, idCookie, logOnce, outCookie, pendingCookie, providerFound, providerSignIn, sessionCookie, trackerTakes } from "@/lib/server";
 
 export const dynamic = "force-dynamic";
 
 const NO_STORE = { "cache-control": "no-store" };
-// One for the whole server: how many codes it trades a minute, and which
-// sign-ins have had theirs.
+// One for the whole server: how many codes it trades a minute, for one
+// caller and in all, and which sign-ins have had theirs.
 const mayTrade = gate();
 
 export async function GET(req: NextRequest) {
@@ -30,7 +30,8 @@ export async function GET(req: NextRequest) {
 
   const q = req.nextUrl.searchParams;
   const back = { code: q.get("code"), state: q.get("state"), error: q.get("error") };
-  const got = await finish(settings, () => providerFound(settings), back, req.cookies.get(pendingCookie())?.value, fetch, mayTrade);
+  const caller = callerOf((name) => req.headers.get(name));
+  const got = await finish(settings, () => providerFound(settings), back, req.cookies.get(pendingCookie())?.value, fetch, (state) => mayTrade(state, caller));
   if (!got.ok) {
     logOnce(got.why);
     return failed(got.problem, got.matched);
@@ -41,5 +42,6 @@ export async function GET(req: NextRequest) {
   const res = done("/", true);
   res.cookies.set(sessionCookie(), got.token, cookieOptions(got.seconds));
   res.cookies.set(idCookie(), got.idToken, cookieOptions(got.idToken ? got.seconds : 0));
+  res.cookies.set(outCookie(), keepSignOut(settings, got.endSession), cookieOptions(got.seconds));
   return res;
 }

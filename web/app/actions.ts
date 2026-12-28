@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 
-import { nameOf, signOutURL } from "@/lib/oidc";
+import { nameOf, signOutAddress, signOutURL } from "@/lib/oidc";
 import { devSignIn, devSignInHere, endSession, providerFound, providerSignIn, sessionToken, signDevToken, startSession, tracker } from "@/lib/server";
 
 export interface FormState {
@@ -33,11 +33,13 @@ export async function signIn(_: FormState, form: FormData): Promise<FormState> {
 // at this browser is asked who they are. A provider with no sign-out of its
 // own is not used for sign-in at all; see discover in lib/oidc.ts.
 export async function signOut(): Promise<void> {
-  const idToken = await endSession();
+  const { idToken, out } = await endSession();
   const p = providerSignIn();
   if (p.mode === "on") {
-    const found = await providerFound(p.settings);
-    if (found.ok) redirect(signOutURL(p.settings, found.endpoints, idToken));
+    // The address kept with the session, so that this does not depend on
+    // reaching the provider now.
+    const address = await signOutAddress(p.settings, out, () => providerFound(p.settings));
+    if (address) redirect(signOutURL(p.settings, address, idToken));
   }
   redirect("/sign-in");
 }

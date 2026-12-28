@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { afterEach, test } from "node:test";
 
-import { cookieOptions, devSignIn, idCookie, pendingCookie, providerSignIn, secureCookies, sessionCookie, signDevToken } from "../lib/signin.ts";
+import { cookieOptions, devSignIn, idCookie, outCookie, pendingCookie, providerSignIn, secureCookies, sessionCookie, signDevToken } from "../lib/signin.ts";
 
 // Made up at run time; nothing here is a real secret.
 const secret = (salt: string) => createHash("sha256").update(`${salt}-${process.pid}-${Date.now()}`).digest("hex");
@@ -54,7 +54,7 @@ test("any setting for a provider turns the development sign-in off, a wrong one 
   }
 });
 
-const names = () => [sessionCookie(), idCookie(), pendingCookie()];
+const names = () => [sessionCookie(), idCookie(), outCookie(), pendingCookie()];
 
 test("with a provider, every cookie is Secure, kept from scripts, and named so that no other site can plant it", () => {
   env(PROVIDER);
@@ -62,13 +62,13 @@ test("with a provider, every cookie is Secure, kept from scripts, and named so t
   assert.deepEqual(cookieOptions(60), { httpOnly: true, sameSite: "lax", secure: true, path: "/", maxAge: 60 });
   // Removing a cookie carries the same marks, or a browser would not take it.
   assert.deepEqual(cookieOptions(0), { httpOnly: true, sameSite: "lax", secure: true, path: "/", maxAge: 0 });
-  assert.deepEqual(names(), ["__Host-zentik_session", "__Host-zentik_id", "__Host-zentik_signin"]);
+  assert.deepEqual(names(), ["__Host-zentik_session", "__Host-zentik_id", "__Host-zentik_out", "__Host-zentik_signin"]);
   // Whatever else is set: this is not a thing a setting changes.
   const others: Record<string, string>[] = [{ NODE_ENV: "development" }, { NODE_ENV: "production" }, { ZENTIK_PUBLIC_URL: "http://127.0.0.1:3000" }];
   for (const more of others) {
     env({ ...PROVIDER, ...more });
     assert.equal(secureCookies(), true, JSON.stringify(more));
-    assert.deepEqual(names(), ["__Host-zentik_session", "__Host-zentik_id", "__Host-zentik_signin"], JSON.stringify(more));
+    assert.deepEqual(names(), ["__Host-zentik_session", "__Host-zentik_id", "__Host-zentik_out", "__Host-zentik_signin"], JSON.stringify(more));
   }
   // A set-up that is a fault sets no cookie worth having, and still no plain one.
   env({ ...PROVIDER, ZENTIK_INSECURE_COOKIE: "1" });
@@ -83,7 +83,7 @@ test("without a provider, cookies are as before", () => {
   assert.equal(sessionCookie(), "__Host-zentik_session");
   env({ ...DEV, NODE_ENV: "production", ZENTIK_INSECURE_COOKIE: "1" });
   assert.equal(secureCookies(), false);
-  assert.deepEqual(names(), ["zentik_session", "zentik_id", "zentik_signin"]);
+  assert.deepEqual(names(), ["zentik_session", "zentik_id", "zentik_out", "zentik_signin"]);
   assert.deepEqual(cookieOptions(60), { httpOnly: true, sameSite: "lax", secure: false, path: "/", maxAge: 60 });
   env({ ...DEV, NODE_ENV: "development" });
   assert.equal(secureCookies(), false);

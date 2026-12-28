@@ -5,10 +5,10 @@ import { cookies, headers } from "next/headers";
 
 import { fromThisMachine, tokenSafeURL } from "./local.ts";
 import { discover, remembering, trackerTakes as takes, type Found, type Read, type Settings } from "./oidc.ts";
-import { SESSION_SECONDS, cookieOptions, devSignIn, idCookie, providerSignIn as readProvider, sessionCookie } from "./signin.ts";
+import { SESSION_SECONDS, cookieOptions, devSignIn, idCookie, outCookie, providerSignIn as readProvider, sessionCookie } from "./signin.ts";
 import type { Inbox } from "./types.ts";
 
-export { PENDING_SECONDS, cookieOptions, devSignIn, idCookie, pendingCookie, secureCookies, sessionCookie, signDevToken } from "./signin.ts";
+export { PENDING_SECONDS, cookieOptions, devSignIn, idCookie, outCookie, pendingCookie, secureCookies, sessionCookie, signDevToken } from "./signin.ts";
 
 // What the server's log is told when sign-in cannot work as set up. People
 // are told only that it cannot; the reason is for whoever runs the server.
@@ -53,13 +53,13 @@ export async function startSession(token: string): Promise<void> {
   (await cookies()).set(sessionCookie(), token, cookieOptions(SESSION_SECONDS));
 }
 
-// Returns the ID token that was kept, for the provider's own sign-out.
-export async function endSession(): Promise<string> {
+// Returns what was kept for the provider's own sign-out: the ID token, and
+// the address to take it to.
+export async function endSession(): Promise<{ idToken: string; out: string }> {
   const jar = await cookies();
-  const id = jar.get(idCookie())?.value ?? "";
-  jar.set(sessionCookie(), "", cookieOptions(0));
-  jar.set(idCookie(), "", cookieOptions(0));
-  return id;
+  const kept = { idToken: jar.get(idCookie())?.value ?? "", out: jar.get(outCookie())?.value ?? "" };
+  for (const name of [sessionCookie(), idCookie(), outCookie()]) jar.set(name, "", cookieOptions(0));
+  return kept;
 }
 
 export const trackerTakes = (token: string) => takes(trackerURL(), token);

@@ -282,29 +282,51 @@ export function readPending(s: Settings, cookie: string | undefined | null): Pen
   return { state: m[1]!, verifier: m[2]! };
 }
 
-// One code is traded per sign-in, and no more than a set number a minute
-// by this server in all. Without the first, one sign-in begun could be
-// replayed to spend the provider's patience; without the second, many
-// begun could. The second can be used to keep everyone out for a minute,
-// which is the lesser harm: the provider's own limit, once spent, keeps
-// them out for longer and is not this server's to reset.
+// One code is traded per sign-in; no more than a set number a minute for
+// one caller; and no more than a larger number a minute by this server in
+// all. Without the first, one sign-in begun could be replayed to spend the
+// provider's patience; without the last, many begun could. The one in
+// between keeps a single caller from using the whole server's share and
+// so keeping everyone else out.
+//
+// The last can still be used to keep everyone out for a minute, by a
+// caller with several addresses. That is the lesser harm: the provider's
+// own limit, once spent, keeps people out for longer and is not this
+// server's to reset.
 export const TRADES_A_MINUTE = 60;
+export const TRADES_A_CALLER = 20;
 const PENDING_MS = 10 * 60 * 1000;
 
-export type Gate = (state: string) => "yes" | "spent" | "busy";
+// Who is asking, as far as this server can tell: the address the nearest
+// proxy wrote, which is the last in the list and the one a caller cannot
+// write for themselves. With no proxy every caller is "direct", and behind
+// more than one proxy every caller is the inner proxy; then the limit for
+// one caller is in effect the limit for all.
+export function callerOf(header: (name: string) => string | null): string {
+  const last = (header("x-forwarded-for") ?? "").split(",").pop()!.trim().toLowerCase();
+  return last.slice(0, 64) || "direct";
+}
 
-export function gate(aMinute = TRADES_A_MINUTE, now: () => number = Date.now): Gate {
-  const spent = new Map<string, number>(); // state -> when; at most ten minutes' worth
-  return (state) => {
+export type Gate = (state: string, caller?: string) => "yes" | "spent" | "busy";
+
+export function gate(aMinute = TRADES_A_MINUTE, aCaller = TRADES_A_CALLER, now: () => number = Date.now): Gate {
+  // state -> when and for whom. Only a trade that was let through is kept,
+  // so this holds ten minutes' worth of them at most: 600 by default.
+  const spent = new Map<string, { at: number; caller: string }>();
+  return (state, caller = "direct") => {
     const t = now();
     let recent = 0;
-    for (const [key, at] of spent) {
-      if (t - at >= PENDING_MS) spent.delete(key);
-      else if (t - at < 60_000) recent++;
+    let theirs = 0;
+    for (const [key, was] of spent) {
+      if (t - was.at >= PENDING_MS) spent.delete(key);
+      else if (t - was.at < 60_000) {
+        recent++;
+        if (was.caller === caller) theirs++;
+      }
     }
     if (spent.has(state)) return "spent";
-    if (recent >= aMinute) return "busy";
-    spent.set(state, t);
+    if (recent >= aMinute || theirs >= aCaller) return "busy";
+    spent.set(state, { at: t, caller });
     return "yes";
   };
 }
@@ -317,7 +339,7 @@ export function gate(aMinute = TRADES_A_MINUTE, now: () => number = Date.now): G
 // never read here and never sent to the tracker: its one use is to tell the
 // provider, at sign-out, which session to end.
 export type Finished =
-  | { ok: true; matched: true; token: string; seconds: number; idToken: string }
+  | { ok: true; matched: true; token: string; seconds: number; idToken: string; endSession: string }
   | { ok: false; matched: boolean; problem: Problem; why?: string };
 
 const MAX_CODE = 2048;
@@ -338,7 +360,7 @@ export async function finish(
   back: { code: string | null; state: string | null; error: string | null },
   cookie: string | undefined | null,
   fetcher: Fetcher = fetch,
-  mayTrade: Gate = () => "yes",
+  mayTrade: (state: string) => ReturnType<Gate> = () => "yes",
 ): Promise<Finished> {
   // No cookie this app wrote: the sign-in was begun elsewhere, or too long ago.
   const pending = readPending(s, cookie);
@@ -380,7 +402,7 @@ export async function finish(
   }
   const id = got.body.id_token;
   const idToken = typeof id === "string" && id.length <= MAX_TOKEN && JWT.test(id) ? id : "";
-  return { ok: true, matched: true, token, seconds: Math.floor(expires), idToken };
+  return { ok: true, matched: true, token, seconds: Math.floor(expires), idToken, endSession: found.endpoints.endSession };
 }
 
 export const MAX_NAME = 80; // the tracker's own limit for a member's name
@@ -409,9 +431,33 @@ export async function nameOf(e: Endpoints, token: string, fetcher: Fetcher = fet
   return cleanName(got.body.name) || cleanName(got.body.nickname) || cleanName(got.body.preferred_username);
 }
 
+// The provider's sign-out address, kept in a cookie beside the session it
+// belongs to, with this server's mark on it. Signing out then needs nothing
+// from the provider's description, which may be out of reach on the day:
+// the session here would end and the one at the provider would not.
+const SIGN_OUT = /^([A-Za-z0-9_-]{1,1400})\.([A-Za-z0-9_-]{43})$/;
+const outMark = (s: Settings, address: string) => b64(createHmac("sha256", s.clientSecret).update(`zentik sign-out v1\n${address}`).digest());
+export const keepSignOut = (s: Settings, endSession: string): string => `${b64(Buffer.from(endSession))}.${outMark(s, endSession)}`;
+export function keptSignOut(s: Settings, cookie: string | undefined | null): string | null {
+  const m = SIGN_OUT.exec(cookie ?? "");
+  if (!m) return null;
+  const address = Buffer.from(m[1]!, "base64url").toString();
+  return same(m[2]!, outMark(s, address)) ? address : null;
+}
+
+// Where this session signs out at the provider: the address kept with it,
+// and only for a session with none, the provider's description as it is
+// read now. Null when neither is to be had.
+export async function signOutAddress(s: Settings, kept: string | undefined | null, found: () => Promise<Found>): Promise<string | null> {
+  const address = keptSignOut(s, kept);
+  if (address) return address;
+  const now = await found();
+  return now.ok ? now.endpoints.endSession : null;
+}
+
 // Where to send a person so that the provider forgets them too.
-export function signOutURL(s: Settings, e: Endpoints, idToken: string | undefined | null): string {
-  const url = new URL(e.endSession);
+export function signOutURL(s: Settings, endSession: string, idToken: string | undefined | null): string {
+  const url = new URL(endSession);
   // With the ID token the provider knows whose session to end and need not
   // ask the person to confirm.
   if (idToken && idToken.length <= MAX_TOKEN && JWT.test(idToken)) url.searchParams.set("id_token_hint", idToken);

@@ -7,20 +7,25 @@ import {
   KEEP_GOOD_MS,
   MAX_SECONDS,
   MAX_TOKEN,
+  TRADES_A_CALLER,
   TRADES_A_MINUTE,
   WAIT_MS,
   afterSignOut,
   begin,
+  callerOf,
   cleanName,
   discover,
   finish,
   gate,
+  keepSignOut,
+  keptSignOut,
   nameOf,
   ownPage,
   readPending,
   readSettings,
   redirectURI,
   remembering,
+  signOutAddress,
   signOutURL,
   trackerTakes,
   type Endpoints,
@@ -355,7 +360,7 @@ test("the code is traded for a token with the verifier and the secret", async ()
   const pending = readPending(S, cookie)!;
   const { fetcher, calls } = answering(GOOD);
   const got = await finish(S, known().endpoints, { code: "the-code", state: pending.state, error: null }, cookie, fetcher);
-  assert.deepEqual(got, { ok: true, matched: true, token: TOKEN, seconds: 3600, idToken: ID_TOKEN });
+  assert.deepEqual(got, { ok: true, matched: true, token: TOKEN, seconds: 3600, idToken: ID_TOKEN, endSession: E.endSession });
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.url, E.token);
   assert.equal(calls[0]!.init.method, "POST");
@@ -488,7 +493,7 @@ test("a session lasts exactly as long as its token, 12 hours at most", async () 
 
 test("one sign-in trades one code, and the server trades no more than its limit a minute", async () => {
   let clock = 5_000_000;
-  const mayTrade = gate(3, () => clock);
+  const mayTrade = gate(3, 3, () => clock);
   const signIn = () => {
     const { cookie } = begin(S, E);
     return { cookie, back: { code: "c", state: readPending(S, cookie)!.state, error: null } };
@@ -514,10 +519,109 @@ test("one sign-in trades one code, and the server trades no more than its limit 
   assert.equal(((await end(fourth)).got as { problem: string }).problem, "restart");
   assert.equal(TRADES_A_MINUTE, 60);
   // An answer that does not match is never counted against the limit.
-  const strict = gate(1, () => clock);
+  const strict = gate(1, 1, () => clock);
   const stranger = signIn();
   for (let i = 0; i < 5; i++) await finish(S, known().endpoints, { ...stranger.back, state: "x" }, stranger.cookie, answering(GOOD).fetcher, strict);
   assert.equal((await finish(S, known().endpoints, stranger.back, stranger.cookie, answering(GOOD).fetcher, strict)).ok, true);
+});
+
+test("one caller cannot use the whole server's share of trades", async () => {
+  assert.equal(TRADES_A_CALLER, 20);
+  assert.ok(TRADES_A_CALLER * 3 <= TRADES_A_MINUTE, "it takes three callers or more to keep everyone out");
+  let clock = 9_000_000;
+  const mayTrade = gate(5, 2, () => clock);
+  let n = 0;
+  const ask = (caller?: string) => mayTrade(`state-${n++}`, caller);
+  // Two for one caller; the third is turned away, and others are not.
+  assert.deepEqual([ask("203.0.113.7"), ask("203.0.113.7"), ask("203.0.113.7")], ["yes", "yes", "busy"]);
+  assert.deepEqual([ask("198.51.100.9"), ask("198.51.100.9"), ask("198.51.100.9")], ["yes", "yes", "busy"]);
+  // The limit for all still holds: four are traded, so one more is, and then none.
+  assert.deepEqual([ask("192.0.2.1"), ask("192.0.2.2")], ["yes", "busy"]);
+  // A caller turned away is not remembered as having traded.
+  clock += 60_000;
+  assert.deepEqual([ask("203.0.113.7"), ask("203.0.113.7"), ask("203.0.113.7")], ["yes", "yes", "busy"]);
+  // With no caller named, everyone is one caller.
+  const plain = gate(5, 2, () => clock);
+  assert.deepEqual([plain("a"), plain("b"), plain("c")], ["yes", "yes", "busy"]);
+
+  // A thousand callers at one moment get the server's limit and no more,
+  // which is also all that is ever remembered of them.
+  const many = gate(60, 20, () => clock);
+  let let_through = 0;
+  for (let i = 0; i < 1000; i++) if (many(`s${i}`, `10.0.${i >> 8}.${i & 255}`) === "yes") let_through++;
+  assert.equal(let_through, 60);
+});
+
+test("who is asking is the address the nearest proxy wrote, not one the caller wrote", () => {
+  const from = (xff?: string) => callerOf((name) => (name === "x-forwarded-for" ? (xff ?? null) : null));
+  assert.equal(from(), "direct");
+  assert.equal(from(""), "direct");
+  assert.equal(from("203.0.113.7"), "203.0.113.7");
+  // A caller can write the front of the list. The proxy writes the end.
+  assert.equal(from("10.0.0.1, 198.51.100.9 ,203.0.113.7"), "203.0.113.7");
+  assert.equal(from("203.0.113.7, "), "direct");
+  assert.equal(from("2001:DB8::1"), "2001:db8::1");
+  assert.equal(from(`1.2.3.4, ${"9".repeat(5000)}`).length, 64);
+});
+
+test("the same answer arriving twice at one moment trades one code", async () => {
+  const mayTrade = gate();
+  const { cookie } = begin(S, E);
+  const back = { code: "c", state: readPending(S, cookie)!.state, error: null };
+  const calls: string[] = [];
+  // A provider that takes its time, so both answers are in hand together.
+  const slow: Fetcher = async (url) => {
+    calls.push(url);
+    await new Promise((r) => setImmediate(r));
+    return new Response(JSON.stringify(GOOD), { status: 200 });
+  };
+  const got = await Promise.all(Array.from({ length: 25 }, () => finish(S, known().endpoints, back, cookie, slow, mayTrade)));
+  assert.equal(got.filter((g) => g.ok).length, 1);
+  assert.equal(got.filter((g) => !g.ok && g.problem === "restart").length, 24);
+  assert.equal(calls.length, 1);
+});
+
+test("nothing secret is in a reason written to the log", async () => {
+  // Values that could be told apart if they turned up anywhere.
+  const code = "CODE-that-must-not-be-logged";
+  const secretToken = tokenLike("ACCESS", "must-not-be-logged", "sig");
+  const secretId = tokenLike("ID", "must-not-be-logged", "sig");
+  const { cookie } = begin(S, E);
+  const pending = readPending(S, cookie)!;
+  const back = { code, state: pending.state, error: null };
+  const whys: string[] = [];
+  const keep = (why?: string) => void (why && whys.push(why));
+  const answers: unknown[] = [
+    { access_token: "opaque-ACCESS-must-not-be-logged", token_type: "Bearer", expires_in: 3600, id_token: secretId },
+    { access_token: `${secretToken}${"x".repeat(MAX_TOKEN)}`, token_type: "Bearer", expires_in: 3600, id_token: secretId },
+    { access_token: secretToken, token_type: "Bearer", expires_in: 86_400, id_token: secretId },
+    { access_token: secretToken, token_type: "mac", expires_in: 3600 },
+    { error: "invalid_grant", error_description: `the code ${code} was used` },
+    "<html>must-not-be-logged</html>",
+  ];
+  for (const body of answers) {
+    const got = await finish(S, known().endpoints, back, cookie, answering(body, typeof body === "object" && body !== null && "error" in body ? 403 : 200).fetcher);
+    assert.equal(got.ok, false);
+    if (!got.ok) keep(got.why);
+  }
+  for (const doc of [{ ...DOC, issuer: "https://must-not-be-logged.example.com/" }, { ...DOC, token_endpoint: withLogin("must-not-be-logged.example.com/token") }, { ...DOC, end_session_endpoint: 7 }]) {
+    const found = await discover(S, answering(doc).fetcher);
+    if (!found.ok) keep(found.why);
+    const got = await finish(S, async () => found, back, cookie, answering(GOOD).fetcher);
+    if (!got.ok) keep(got.why);
+  }
+  for (const env of [{ ...ENV, ZENTIK_OIDC_CLIENT_SECRET: "short-must-not-be-logged" }, { ...ENV, ZENTIK_OIDC_ISSUER: withLogin("must-not-be-logged.example.com/") }, { ...ENV, ZENTIK_OIDC_AUDIENCE: "must not be logged" }]) {
+    const read = readSettings(env);
+    assert.equal(read.mode, "fault");
+    if (read.mode === "fault") keep(read.fault);
+  }
+  assert.ok(whys.length >= 9, `only ${whys.length} reasons were gathered`);
+  for (const why of whys) {
+    for (const secret of [SECRET, code, pending.state, pending.verifier, cookie, secretToken, secretId, "must-not-be-logged", "must not be logged", "someone", "something"]) {
+      assert.equal(why.includes(secret), false, `${why.slice(0, 60)}… holds ${secret.slice(0, 12)}…`);
+    }
+    assert.ok(why.length < 300);
+  }
 });
 
 // ---- names, sign-out, where a request came from, the tracker ----------------
@@ -536,6 +640,41 @@ test("a name from the provider is made safe to show", () => {
   for (const not of [undefined, null, 7, {}, ["Ana"], "", "   ", "...", "— —", "😀"]) assert.equal(cleanName(not), "", JSON.stringify(not));
 });
 
+test("a name this app sends is one the tracker takes as it is", () => {
+  // The tracker's own rule (CleanName in tracker/internal/domain/types.go):
+  // runs of white space become one space, the ends are trimmed, and what is
+  // left is 1 to 80 characters, counted as Unicode code points. A name
+  // that the tracker would change or refuse must not leave this app.
+  const goSpace = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/gu;
+  const trackerTakes = (name: string) => {
+    const tidy = name.replace(goSpace, " ").replace(/^ | $/g, "");
+    return tidy === name && [...tidy].length >= 1 && [...tidy].length <= 80;
+  };
+  const names = [
+    "Ana Reyes",
+    "  Ana\u00a0\u00a0Reyes\u3000",
+    "Ana\u0085Reyes\u2028(admin)\u2029",
+    "Ana\u202eseyeR\u200b\u0000\ufeff",
+    "é".repeat(200),
+    "e\u0301".repeat(200), // an accent as its own character: counted as two, by both
+    `A${"😀".repeat(200)}`,
+    `${"a".repeat(79)} \u00a0 b`, // a cut that would leave a space at the end
+    `${"a".repeat(79)}\ud83d\ude00`,
+    "\ud83dAna", // half a character, as bad data might hold
+    "李雷".repeat(60),
+    "ana@example.com",
+  ];
+  for (const raw of names) {
+    const name = cleanName(raw);
+    assert.ok(name, JSON.stringify(raw).slice(0, 30));
+    assert.ok(trackerTakes(name), `the tracker would change or refuse ${JSON.stringify(name).slice(0, 40)}`);
+  }
+  // And what is no name here never reaches the tracker at all.
+  for (const raw of ["", " ", "\u00a0\u3000", "\u202e\u200b\u2060", "\u3164\u115f", "…", "--", 7, null, undefined, {}, ["Ana"]]) {
+    assert.equal(cleanName(raw), "", JSON.stringify(raw));
+  }
+});
+
 test("the provider is asked for a name with the person's own token", async () => {
   const { fetcher, calls } = answering({ sub: "idp|1", name: " Ana  Reyes ", nickname: "ana" });
   assert.equal(await nameOf(E, TOKEN, fetcher), "Ana Reyes");
@@ -545,6 +684,10 @@ test("the provider is asked for a name with the person's own token", async () =>
   assert.equal(await nameOf(E, TOKEN, answering({ nickname: "ana" }).fetcher), "ana");
   assert.equal(await nameOf(E, TOKEN, answering({ name: 7, preferred_username: "ana.r" }).fetcher), "ana.r");
   assert.equal(await nameOf(E, TOKEN, answering({ name: "\u2060", nickname: "ana" }).fetcher), "ana");
+  // An answer of 200 with no usable name in it is no name.
+  for (const body of [{}, { name: "" }, { name: "   " }, { name: "\u202e\u200f" }, { name: null, nickname: "" }, { name: ["Ana"] }, { sub: "idp|1" }, [], "null"]) {
+    assert.equal(await nameOf(E, TOKEN, answering(body).fetcher), "", JSON.stringify(body));
+  }
   assert.equal(await nameOf(E, TOKEN, answering({ name: "Ana" }, 401).fetcher), "");
   assert.equal(await nameOf(E, TOKEN, answering({ name: "Ana" }, 429).fetcher), "");
   assert.equal(await nameOf(E, TOKEN, answering("<html>").fetcher), "");
@@ -555,7 +698,7 @@ test("the provider is asked for a name with the person's own token", async () =>
 });
 
 test("signing out sends the person to the provider's own sign-out", () => {
-  const url = new URL(signOutURL(S, E, ID_TOKEN));
+  const url = new URL(signOutURL(S, E.endSession, ID_TOKEN));
   assert.equal(`${url.origin}${url.pathname}`, E.endSession);
   assert.deepEqual(Object.fromEntries(url.searchParams), {
     id_token_hint: ID_TOKEN,
@@ -563,9 +706,55 @@ test("signing out sends the person to the provider's own sign-out", () => {
     post_logout_redirect_uri: "https://zentik.example.com/sign-in",
   });
   assert.equal(afterSignOut(S), "https://zentik.example.com/sign-in");
+});
+
+test("the sign-out address is kept with the session, and only this app's own note of it is believed", () => {
+  const kept = keepSignOut(S, E.endSession);
+  assert.match(kept, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
+  assert.equal(keptSignOut(S, kept), E.endSession);
+  const [address, mark] = kept.split(".") as [string, string];
+  const elsewhere = Buffer.from("https://elsewhere.example.com/out").toString("base64url");
+  const refused = [
+    undefined,
+    null,
+    "",
+    address, // no mark
+    `${address}.`,
+    `${elsewhere}.${mark}`, // another address under this one's mark
+    `${address}.${"A".repeat(43)}`,
+    `${address}.${mark}x`,
+    `${address}x.${mark}`,
+    keepSignOut({ ...S, clientSecret: `${SECRET}x` }, E.endSession), // marked by another server
+    `${"A".repeat(1401)}.${mark}`,
+  ];
+  for (const cookie of refused) assert.equal(keptSignOut(S, cookie), null, String(cookie).slice(0, 30));
+  // The mark of a sign-in in progress is not the mark of a sign-out address.
+  const { cookie } = begin(S, E);
+  const [state, verifier, signInMark] = cookie.split(".") as [string, string, string];
+  assert.equal(keptSignOut(S, `${Buffer.from(`${state}.${verifier}`).toString("base64url")}.${signInMark}`), null);
+});
+
+test("signing out does not depend on reaching the provider's description", async () => {
+  const kept = keepSignOut(S, E.endSession);
+  // With the address kept, the description is not asked for, readable or not.
+  const unread = known({ ok: false, problem: "provider", why: "down" });
+  assert.equal(await signOutAddress(S, kept, unread.endpoints), E.endSession);
+  assert.equal(unread.asked.times, 0);
+  // The kept address wins over what the provider says today.
+  const moved = known({ ok: true, endpoints: { ...E, endSession: `${ISSUER}v2/logout` } });
+  assert.equal(await signOutAddress(S, kept, moved.endpoints), E.endSession);
+  assert.equal(moved.asked.times, 0);
+  // A session with no note, or one this app did not write, asks.
+  for (const cookie of [undefined, "", "junk", `${kept}x`]) {
+    assert.equal(await signOutAddress(S, cookie, known().endpoints), E.endSession, String(cookie));
+    assert.equal(await signOutAddress(S, cookie, unread.endpoints), null, String(cookie));
+  }
+});
+
+test("what goes to the provider at sign-out", () => {
   // A cookie that is not an ID token is not passed on.
   for (const junk of ["", null, undefined, "not a token", "a.b.c&client_id=other", `a.b.${"c".repeat(MAX_TOKEN)}`]) {
-    const out = new URL(signOutURL(S, E, junk));
+    const out = new URL(signOutURL(S, E.endSession, junk));
     assert.equal(out.searchParams.has("id_token_hint"), false, String(junk).slice(0, 20));
     assert.equal(out.searchParams.get("client_id"), "client-abc");
   }
