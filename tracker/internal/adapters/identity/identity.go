@@ -95,9 +95,21 @@ func NewOIDC(ctx context.Context, issuer, audience string) (*OIDC, error) {
 	return &OIDC{verifier: provider.Verifier(&oidc.Config{ClientID: audience})}, nil
 }
 
+// MaxTokenLife is the longest a provider's token may live, from the moment
+// it was issued to the moment it expires. A token cannot be taken back: a
+// copy of one works until it expires, whatever the person it names has done
+// since. So how long that can be is a rule held here, for every token,
+// and not left to the provider's settings. Auth0's own default is 24 hours.
+const MaxTokenLife = 12 * time.Hour
+
 func (o *OIDC) Verify(ctx context.Context, token string) (domain.Identity, error) {
 	t, err := o.verifier.Verify(ctx, token)
 	if err != nil || t.Subject == "" {
+		return domain.Identity{}, ErrRefused
+	}
+	// A token that does not say when it was issued is counted from the
+	// start of time, and so is refused with the long-lived ones.
+	if t.Expiry.Sub(t.IssuedAt) > MaxTokenLife {
 		return domain.Identity{}, ErrRefused
 	}
 	var c struct {

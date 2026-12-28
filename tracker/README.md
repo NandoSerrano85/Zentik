@@ -55,9 +55,26 @@ the tracker starts, so a wrong value stops it there.
   That whole text is what `add-member --subject` takes. The identifier is
   shown beside each person in the provider's list of users.
 
-`TestOIDCTakesATokenShapedLikeAuth0s` holds these three, for a token shaped
-as Auth0's are understood to be. No token from a real tenant has been
-through it.
+- **A token may live 12 hours at most**, from when it was issued to when it
+  expires. A token cannot be taken back, so a copy of one works until it
+  expires; this is how long that can be. Auth0's default for an API is 24
+  hours, so the API's token lifetime must be set to 43200 seconds or less
+  there, or the tracker refuses every token.
+
+`TestOIDCTakesATokenShapedLikeAuth0s` and
+`TestOIDCAcceptsAGoodTokenAndRefusesTheRest` hold these four, for a token
+shaped as Auth0's are understood to be. No token from a real tenant has been
+through them.
+
+**What the tracker does not check: which application obtained the token.**
+It takes any token the provider signed for the API's audience. If another
+application in the same tenant may ask for tokens for this API, its tokens
+work here too, and a token a program obtained for itself, with no person
+behind it, is taken as a person who may make a workspace. Until that is
+checked here, the rule is kept at the provider: one application, and no
+other, may request this API. Checking it here needs a setting that names
+the application, which no document names yet; it is listed under "Decisions
+still open" in the root README.
 
 `migrate` connects as the role that owns the schema and creates a second
 role, `zentik_app`, with no login and the least it needs. `serve` switches

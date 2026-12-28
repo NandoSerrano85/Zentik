@@ -103,6 +103,23 @@ func TestOIDCAcceptsAGoodTokenAndRefusesTheRest(t *testing.T) {
 		"hmac in place of rsa": sign(t, key, jwt.SigningMethodHS256, good),
 		"not a token":          "hello",
 		"empty":                "",
+		// A copy of a token works until it expires, so a long-lived one
+		// is refused however good it otherwise is.
+		"lives a day":             sign(t, key, jwt.SigningMethodRS256, with("exp", in(24*time.Hour))),
+		"lives a second too long": sign(t, key, jwt.SigningMethodRS256, with("exp", in(MaxTokenLife+time.Second))),
+		"issued long ago, to look short": sign(t, key, jwt.SigningMethodRS256, func() jwt.MapClaims {
+			c := with("iat", in(-13*time.Hour))
+			c["exp"] = in(time.Hour)
+			return c
+		}()),
+		"does not say when it was issued": sign(t, key, jwt.SigningMethodRS256, with("iat", nil)),
+		"issued at zero":                  sign(t, key, jwt.SigningMethodRS256, with("iat", 0)),
+	}
+	// Exactly the limit is taken.
+	atLimit := with("iat", in(0))
+	atLimit["exp"] = atLimit["iat"].(int64) + int64(MaxTokenLife/time.Second)
+	if _, err := v.Verify(context.Background(), sign(t, key, jwt.SigningMethodRS256, atLimit)); err != nil {
+		t.Errorf("a token that lives exactly %s was refused: %v", MaxTokenLife, err)
 	}
 	for name, token := range refused {
 		if id, err := v.Verify(context.Background(), token); err != ErrRefused {
