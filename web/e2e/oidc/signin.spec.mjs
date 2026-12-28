@@ -24,6 +24,7 @@ assert.ok(BASE && PROVIDER && TRACKER, "run this through scripts/e2e-oidc.sh");
 
 const SESSION = "__Host-zentik_session";
 const ID = "__Host-zentik_id";
+const OUT = "__Host-zentik_out";
 const SIGNIN = "__Host-zentik_signin";
 
 let browser;
@@ -95,13 +96,13 @@ test("a person signs in at the provider, sets up a team under the provider's nam
   // The token is in a cookie scripts cannot read, and nowhere on the page.
   const jar = await cookiesOf(context);
   assert.ok(jar[SESSION], "a session began");
-  for (const name of [SESSION, ID]) {
+  for (const name of [SESSION, ID, OUT]) {
     assert.equal(jar[name].httpOnly, true, name);
     assert.equal(jar[name].secure, true, name);
     assert.equal(jar[name].sameSite, "Lax", name);
     assert.equal(jar[name].path, "/", name);
   }
-  assert.deepEqual(Object.keys(jar).sort(), [ID, SESSION].sort(), "the sign-in cookie is spent, and nothing has a plain name");
+  assert.deepEqual(Object.keys(jar).sort(), [ID, OUT, SESSION].sort(), "the sign-in cookie is spent, and nothing has a plain name");
   assert.equal(await page.evaluate(() => document.cookie), "");
   assert.ok(!(await page.content()).includes(jar[SESSION].value));
   assert.ok(!page.url().includes("code="));
@@ -127,7 +128,7 @@ test("a person signs in at the provider, sets up a team under the provider's nam
   assert.ok(out, "the provider was asked to end its session");
   assert.equal(out.id_token_hint, jar[ID].value);
   assert.equal(out.post_logout_redirect_uri, `${BASE}/sign-in`);
-  assert.deepEqual(await cookiesOf(context), {}, "both cookies are gone");
+  assert.deepEqual(await cookiesOf(context), {}, "every cookie is gone");
   await page.goto(`${BASE}/w/${slug}/CHECKOUT`);
   await page.waitForURL(`${BASE}/sign-in`);
   assert.deepEqual(errors, []);
@@ -302,6 +303,10 @@ test("without an ID token, signing out still ends the session here and still goe
   const jar = await cookiesOf(context);
   assert.ok(jar[SESSION]);
   assert.equal(jar[ID], undefined);
+  // A session whose note of the sign-out address is lost still signs out
+  // at the provider: the address is asked for again.
+  assert.ok(jar[OUT]);
+  await context.clearCookies({ name: OUT });
   await page.getByLabel("Team name").fill(unique("Team"));
   await page.getByLabel("Project name").fill("Checkout");
   await page.getByRole("button", { name: "Create the workspace" }).click();
@@ -329,5 +334,32 @@ test("the provider is asked nothing on the strength of a cookie the tracker woul
   // The tracker refused it, so the person is sent to sign in.
   await page.waitForURL(`${BASE}/sign-in`);
   assert.deepEqual(await providerLog(), [], "the provider heard nothing of it");
+  await context.close();
+});
+
+test("one caller is let trade so many codes a minute, and others are not kept out by it", async () => {
+  await nextSignIn("ok", "Ana");
+  // The address the nearest proxy wrote for the caller. The checks above
+  // came with none, and are counted apart.
+  const from = (address) => ({ "x-forwarded-for": `198.51.100.1, ${address}` });
+  const finishFrom = async (address) => {
+    const begun = await beginWithoutFinishing();
+    const res = await fetch(begun.callback, { redirect: "manual", headers: { cookie: `${SIGNIN}=${begun.cookie}`, ...from(address) } });
+    return new URL(res.headers.get("location")).pathname + new URL(res.headers.get("location")).search;
+  };
+  for (let i = 0; i < 20; i++) assert.equal(await finishFrom("203.0.113.7"), "/", `sign-in ${i + 1}`);
+  const before = (await trades()).length;
+  assert.equal(await finishFrom("203.0.113.7"), "/sign-in?problem=busy");
+  assert.equal((await trades()).length, before, "the provider was not asked");
+  // Writing another address at the front of the list changes nothing.
+  const begun = await beginWithoutFinishing();
+  const sly = await fetch(begun.callback, { redirect: "manual", headers: { cookie: `${SIGNIN}=${begun.cookie}`, "x-forwarded-for": "192.0.2.99, 203.0.113.7" } });
+  assert.equal(new URL(sly.headers.get("location")).search, "?problem=busy");
+  // Someone else signs in meanwhile.
+  assert.equal(await finishFrom("203.0.113.8"), "/");
+
+  const { page, context } = await newPage(browser);
+  await page.goto(`${BASE}/sign-in?problem=busy`);
+  await page.getByRole("alert").filter({ hasText: "Too many people are signing in" }).waitFor();
   await context.close();
 });
