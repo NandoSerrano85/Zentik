@@ -18,6 +18,13 @@ import (
 // a key set, and nothing else.
 func provider(t *testing.T) (issuer string, key *rsa.PrivateKey) {
 	t.Helper()
+	return providerNamed(t, "")
+}
+
+// providerNamed is a provider whose issuer is its address followed by end:
+// "/" for one that, like Auth0, names itself with a final slash.
+func providerNamed(t *testing.T, end string) (issuer string, key *rsa.PrivateKey) {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -27,14 +34,14 @@ func provider(t *testing.T) (issuer string, key *rsa.PrivateKey) {
 	t.Cleanup(srv.Close)
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{
-			"issuer": srv.URL, "jwks_uri": srv.URL + "/keys", "authorization_endpoint": srv.URL + "/auth",
+			"issuer": srv.URL + end, "jwks_uri": srv.URL + "/keys", "authorization_endpoint": srv.URL + "/auth",
 			"token_endpoint": srv.URL + "/token", "id_token_signing_alg_values_supported": []string{"RS256"},
 		})
 	})
 	mux.HandleFunc("/keys", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "k1", Algorithm: "RS256", Use: "sig"}}})
 	})
-	return srv.URL, key
+	return srv.URL + end, key
 }
 
 func sign(t *testing.T, key *rsa.PrivateKey, method jwt.SigningMethod, claims jwt.MapClaims) string {
@@ -101,6 +108,64 @@ func TestOIDCAcceptsAGoodTokenAndRefusesTheRest(t *testing.T) {
 		if id, err := v.Verify(context.Background(), token); err != ErrRefused {
 			t.Errorf("%s: got %+v, %v; want it refused", name, id, err)
 		}
+	}
+}
+
+// The access token Auth0 gives for an API: an issuer that ends in a slash,
+// an audience that is a list (the API, then Auth0's own user-info address),
+// a subject with a bar in it, and no name. That shape is what Auth0 is
+// understood to give; no token from a real Auth0 tenant has been through
+// this.
+func TestOIDCTakesATokenShapedLikeAuth0s(t *testing.T) {
+	issuer, key := providerNamed(t, "/")
+	const api = "https://zentik.example.com/api"
+	v, err := NewOIDC(context.Background(), issuer, api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := func(d time.Duration) int64 { return time.Now().Add(d).Unix() }
+	token := func(change func(jwt.MapClaims)) string {
+		c := jwt.MapClaims{
+			"iss": issuer, "sub": "auth0|6502f1c0a1b2c3d4e5f60718", "aud": []string{api, issuer + "userinfo"},
+			"iat": in(0), "exp": in(time.Hour), "azp": "the-web-apps-client-id", "scope": "openid profile",
+		}
+		if change != nil {
+			change(c)
+		}
+		return sign(t, key, jwt.SigningMethodRS256, c)
+	}
+
+	id, err := v.Verify(context.Background(), token(nil))
+	if err != nil {
+		t.Fatalf("the token was refused: %v", err)
+	}
+	// One person, one subject: the issuer, a bar, and the provider's own
+	// identifier, kept whole.
+	if want := issuer + "|auth0|6502f1c0a1b2c3d4e5f60718"; id.Subject != want || id.Name != "" {
+		t.Errorf("got %+v; want the subject %q and no name", id, want)
+	}
+
+	refused := map[string]string{
+		// The ID token of the same sign-in names the web app, not the API.
+		// It says who signed in and must never work as a pass to the API.
+		"the ID token":                       token(func(c jwt.MapClaims) { c["aud"] = "the-web-apps-client-id" }),
+		"a token for another API":            token(func(c jwt.MapClaims) { c["aud"] = []string{"https://another.example.com/api", issuer + "userinfo"} }),
+		"a token for user-info only":         token(func(c jwt.MapClaims) { c["aud"] = []string{issuer + "userinfo"} }),
+		"an audience that only starts alike": token(func(c jwt.MapClaims) { c["aud"] = []string{api + "/v2"} }),
+		"the issuer without its slash":       token(func(c jwt.MapClaims) { c["iss"] = issuer[:len(issuer)-1] }),
+		"an empty audience list":             token(func(c jwt.MapClaims) { c["aud"] = []string{} }),
+	}
+	for name, tok := range refused {
+		if id, err := v.Verify(context.Background(), tok); err != ErrRefused {
+			t.Errorf("%s: got %+v, %v; want it refused", name, id, err)
+		}
+	}
+
+	// The slash is part of the provider's name. A server told the name
+	// without it does not start, so a mistyped setting is found at once
+	// and not at the first sign-in.
+	if _, err := NewOIDC(context.Background(), issuer[:len(issuer)-1], api); err == nil {
+		t.Error("the tracker started with the issuer written without its final slash")
 	}
 }
 

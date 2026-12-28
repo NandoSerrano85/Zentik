@@ -33,10 +33,31 @@ go run ./cmd/tracker migrate
 ```
 
 ```bash
-ZENTIK_AUTH=oidc ZENTIK_OIDC_ISSUER=https://issuer.example ZENTIK_OIDC_AUDIENCE=zentik go run ./cmd/tracker serve
+ZENTIK_AUTH=oidc ZENTIK_OIDC_ISSUER=https://your-tenant.eu.auth0.com/ ZENTIK_OIDC_AUDIENCE=https://zentik.example.com/api go run ./cmd/tracker serve
 ```
 
 `go run ./cmd/tracker help` lists every command and setting.
+
+With `ZENTIK_AUTH=oidc` the tracker takes a token only if the provider named
+by `ZENTIK_OIDC_ISSUER` signed it, it has not expired, and its audience
+includes `ZENTIK_OIDC_AUDIENCE`. Both are checked against the provider when
+the tracker starts, so a wrong value stops it there.
+
+- **The issuer is written exactly as the provider writes it.** Auth0's ends
+  in a slash: `https://your-tenant.eu.auth0.com/`. Without the slash the
+  tracker does not start.
+- **The audience is the identifier of the API**, the name Zentik's API was
+  given at the provider, such as `https://zentik.example.com/api`. It is not
+  the web app's client ID. The ID token a sign-in also produces names the
+  web app, so the tracker refuses it.
+- **A person's sign-in subject is the issuer, a bar, and the provider's own
+  identifier for them**: `https://your-tenant.eu.auth0.com/|auth0|6502f1c0…`.
+  That whole text is what `add-member --subject` takes. The identifier is
+  shown beside each person in the provider's list of users.
+
+`TestOIDCTakesATokenShapedLikeAuth0s` holds these three, for a token shaped
+as Auth0's are understood to be. No token from a real tenant has been
+through it.
 
 `migrate` connects as the role that owns the schema and creates a second
 role, `zentik_app`, with no login and the least it needs. `serve` switches
