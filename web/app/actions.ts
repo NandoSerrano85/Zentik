@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 
 import { nameOf, signOutURL } from "@/lib/oidc";
-import { devSignIn, devSignInHere, endSession, providerEndpoints, providerSignIn, sessionToken, signDevToken, startSession, tracker } from "@/lib/server";
+import { devSignIn, devSignInHere, endSession, providerFound, providerSignIn, sessionToken, signDevToken, startSession, tracker } from "@/lib/server";
 
 export interface FormState {
   error: string;
@@ -30,29 +30,39 @@ export async function signIn(_: FormState, form: FormData): Promise<FormState> {
 
 // Signing out ends this app's session first, whatever the provider then
 // does, and then asks the provider to end its own, so that the next person
-// at this browser is asked who they are.
+// at this browser is asked who they are. A provider with no sign-out of its
+// own is not used for sign-in at all; see discover in lib/oidc.ts.
 export async function signOut(): Promise<void> {
   const idToken = await endSession();
   const p = providerSignIn();
   if (p.mode === "on") {
-    const endpoints = await providerEndpoints(p.settings);
-    const away = endpoints && signOutURL(p.settings, endpoints, idToken);
-    if (away) redirect(away);
+    const found = await providerFound(p.settings);
+    if (found.ok) redirect(signOutURL(p.settings, found.endpoints, idToken));
   }
   redirect("/sign-in");
 }
 
+const NO_NAME =
+  "The sign-in provider did not say what to call you, so the workspace was not made. Try again in a moment. If it keeps happening, tell whoever runs this server.";
+
 // What the provider calls the signed-in person, for their first workspace.
 // A token from a provider often carries no name; without one the tracker
-// would have to call them by their login's identifier.
-async function nameFromProvider(): Promise<string> {
+// would have to call them by their login's identifier, which nobody in the
+// workspace should be shown. So with no name, no workspace is made.
+//
+// The tracker is asked first. The provider is sent nothing on the strength
+// of a cookie the tracker would not take.
+async function nameFromProvider(): Promise<{ name: string } | { error: string }> {
   const p = providerSignIn();
+  if (p.mode !== "on") return { name: "" };
+  const me = await tracker<unknown>("/me");
+  if (me.status === 401) redirect("/sign-in");
+  if (!me.data) return { error: me.error?.message ?? "" };
   const token = await sessionToken();
-  if (p.mode !== "on" || !token) return "";
-  const endpoints = await providerEndpoints(p.settings);
-  return endpoints ? nameOf(endpoints, token) : "";
+  const found = await providerFound(p.settings);
+  const name = found.ok && token ? await nameOf(found.endpoints, token) : "";
+  return name ? { name } : { error: NO_NAME };
 }
-
 // First run: a workspace, then its first project. When the workspace was
 // made on an earlier try, only the project is made.
 export async function setUp(_: FormState, form: FormData): Promise<FormState> {
@@ -64,7 +74,9 @@ export async function setUp(_: FormState, form: FormData): Promise<FormState> {
     return { error: "Use 2 to 10 letters or digits for the key, starting with a letter, such as CHK.", field: "key" };
   }
   if (!slug) {
-    const member_name = await nameFromProvider();
+    const called = await nameFromProvider();
+    if ("error" in called) return { error: called.error, field: "" };
+    const member_name = called.name;
     const made = await tracker<{ workspace: { slug: string } }>("/workspaces", {
       method: "POST",
       json: member_name ? { name: text("team"), member_name } : { name: text("team") },

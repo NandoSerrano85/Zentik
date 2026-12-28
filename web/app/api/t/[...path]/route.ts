@@ -5,7 +5,7 @@
 import { type NextRequest, NextResponse } from "next/server";
 
 import { sameOrigin } from "@/lib/origin";
-import { SESSION_COOKIE, trackerURL } from "@/lib/server";
+import { sessionCookie, trackerURL } from "@/lib/server";
 
 const MAX_BODY = 20 * 1024 * 1024;
 
@@ -17,7 +17,7 @@ async function pass(req: NextRequest, ctx: { params: Promise<{ path: string[] }>
   if (req.method !== "GET" && !sameOrigin((n) => req.headers.get(n))) {
     return refuse(403, "forbidden", "This request did not come from Zentik, so it was refused.");
   }
-  const token = req.cookies.get(SESSION_COOKIE)?.value;
+  const token = req.cookies.get(sessionCookie())?.value;
   if (!token) return refuse(401, "unauthenticated", "Sign in first.");
 
   const { path } = await ctx.params;

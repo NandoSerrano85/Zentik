@@ -4,36 +4,42 @@
 
 import { type NextRequest, NextResponse } from "next/server";
 
-import { finish, type Problem } from "@/lib/oidc";
-import { ID_COOKIE, PENDING_COOKIE, SESSION_COOKIE, cookieOptions, providerEndpoints, providerSignIn, trackerTakes } from "@/lib/server";
+import { finish, gate, type Problem } from "@/lib/oidc";
+import { cookieOptions, idCookie, logOnce, pendingCookie, providerFound, providerSignIn, sessionCookie, trackerTakes } from "@/lib/server";
 
 export const dynamic = "force-dynamic";
 
 const NO_STORE = { "cache-control": "no-store" };
+// One for the whole server: how many codes it trades a minute, and which
+// sign-ins have had theirs.
+const mayTrade = gate();
 
 export async function GET(req: NextRequest) {
   const p = providerSignIn();
   if (p.mode !== "on") return new NextResponse(null, { status: 404, headers: NO_STORE });
   const { settings } = p;
-  const done = (path: string) => {
+  // matched: the answer was to the sign-in in this browser's cookie, so
+  // that sign-in is over whatever happened and its cookie is spent. An
+  // answer from anywhere else leaves a sign-in in progress as it was.
+  const done = (path: string, matched: boolean) => {
     const res = NextResponse.redirect(`${settings.publicURL}${path}`, { status: 303, headers: NO_STORE });
-    // One answer per sign-in: the cookie is spent whatever happened.
-    res.cookies.set(PENDING_COOKIE, "", { ...cookieOptions(0, "/sign-in") });
+    if (matched) res.cookies.set(pendingCookie(), "", cookieOptions(0));
     return res;
   };
-  const failed = (problem: Problem) => done(`/sign-in?problem=${problem}`);
+  const failed = (problem: Problem, matched: boolean) => done(`/sign-in?problem=${problem}`, matched);
 
-  const endpoints = await providerEndpoints(settings);
-  if (!endpoints) return failed("provider");
   const q = req.nextUrl.searchParams;
-  const got = await finish(settings, endpoints, { code: q.get("code"), state: q.get("state"), error: q.get("error") }, req.cookies.get(PENDING_COOKIE)?.value);
-  if (!got.ok) return failed(got.problem);
+  const back = { code: q.get("code"), state: q.get("state"), error: q.get("error") };
+  const got = await finish(settings, () => providerFound(settings), back, req.cookies.get(pendingCookie())?.value, fetch, mayTrade);
+  if (!got.ok) {
+    logOnce(got.why);
+    return failed(got.problem, got.matched);
+  }
   const taken = await trackerTakes(got.token);
-  if (taken !== "yes") return failed(taken === "no" ? "refused" : "server");
+  if (taken !== "yes") return failed(taken === "no" ? "refused" : "server", true);
 
-  const res = done("/");
-  res.cookies.set(SESSION_COOKIE, got.token, cookieOptions(got.seconds));
-  if (got.idToken) res.cookies.set(ID_COOKIE, got.idToken, cookieOptions(got.seconds));
-  else res.cookies.set(ID_COOKIE, "", cookieOptions(0));
+  const res = done("/", true);
+  res.cookies.set(sessionCookie(), got.token, cookieOptions(got.seconds));
+  res.cookies.set(idCookie(), got.idToken, cookieOptions(got.idToken ? got.seconds : 0));
   return res;
 }

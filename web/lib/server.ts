@@ -4,22 +4,37 @@
 import { cookies, headers } from "next/headers";
 
 import { fromThisMachine, tokenSafeURL } from "./local.ts";
-import { discover, type Endpoints, type Settings } from "./oidc.ts";
-import { ID_COOKIE, SESSION_COOKIE, SESSION_SECONDS, cookieOptions, devSignIn } from "./signin.ts";
+import { discover, remembering, trackerTakes as takes, type Found, type Read, type Settings } from "./oidc.ts";
+import { SESSION_SECONDS, cookieOptions, devSignIn, idCookie, providerSignIn as readProvider, sessionCookie } from "./signin.ts";
 import type { Inbox } from "./types.ts";
 
-export { ID_COOKIE, PENDING_COOKIE, PENDING_SECONDS, SESSION_COOKIE, cookieOptions, devSignIn, providerSignIn, secureCookies, signDevToken } from "./signin.ts";
+export { PENDING_SECONDS, cookieOptions, devSignIn, idCookie, pendingCookie, secureCookies, sessionCookie, signDevToken } from "./signin.ts";
 
-let found: { issuer: string; at: number; endpoints: Endpoints } | null = null;
-const KEEP_MS = 10 * 60 * 1000;
+// What the server's log is told when sign-in cannot work as set up. People
+// are told only that it cannot; the reason is for whoever runs the server.
+// Each reason is said once, not on every visit.
+const said = new Set<string>();
+export function logOnce(why: string | undefined): void {
+  if (!why || said.has(why) || said.size > 50) return;
+  said.add(why);
+  console.error(`Zentik sign-in: ${why}`);
+}
 
-// The provider's addresses, read from the provider and kept for ten
-// minutes. A failed read is not kept: the next person tries again.
-export async function providerEndpoints(s: Settings): Promise<Endpoints | null> {
-  if (found && found.issuer === s.issuer && Date.now() - found.at < KEEP_MS) return found.endpoints;
-  const endpoints = await discover(s);
-  if (endpoints) found = { issuer: s.issuer, at: Date.now(), endpoints };
-  return endpoints;
+export function providerSignIn(): Read {
+  const p = readProvider();
+  if (p.mode === "fault") logOnce(p.fault);
+  return p;
+}
+
+let provider: { issuer: string; read: () => Promise<Found> } | null = null;
+
+// The provider's addresses, read from the provider and remembered; see
+// remembering in lib/oidc.ts for how long and why.
+export async function providerFound(s: Settings): Promise<Found> {
+  if (!provider || provider.issuer !== s.issuer) provider = { issuer: s.issuer, read: remembering(() => discover(s)) };
+  const found = await provider.read();
+  if (!found.ok && found.problem === "setup") logOnce(found.why);
+  return found;
 }
 
 export function trackerURL(): string {
@@ -35,38 +50,22 @@ export async function devSignInHere(): Promise<boolean> {
 }
 
 export async function startSession(token: string): Promise<void> {
-  (await cookies()).set(SESSION_COOKIE, token, cookieOptions(SESSION_SECONDS));
+  (await cookies()).set(sessionCookie(), token, cookieOptions(SESSION_SECONDS));
 }
 
 // Returns the ID token that was kept, for the provider's own sign-out.
 export async function endSession(): Promise<string> {
   const jar = await cookies();
-  const id = jar.get(ID_COOKIE)?.value ?? "";
-  jar.delete(SESSION_COOKIE);
-  jar.delete(ID_COOKIE);
+  const id = jar.get(idCookie())?.value ?? "";
+  jar.set(sessionCookie(), "", cookieOptions(0));
+  jar.set(idCookie(), "", cookieOptions(0));
   return id;
 }
 
-// Whether the tracker takes this token: 200 or 403 (a login it knows, an
-// agent's included) is yes, 401 is no, anything else is "not answering".
-export async function trackerTakes(token: string): Promise<"yes" | "no" | "unreachable"> {
-  try {
-    const res = await fetch(`${trackerURL()}/v1/me`, {
-      headers: { authorization: `Bearer ${token}` },
-      cache: "no-store",
-      redirect: "error",
-      signal: AbortSignal.timeout(10_000),
-    });
-    await res.body?.cancel().catch(() => undefined);
-    if (res.status === 200 || res.status === 403) return "yes";
-    return res.status === 401 ? "no" : "unreachable";
-  } catch {
-    return "unreachable";
-  }
-}
+export const trackerTakes = (token: string) => takes(trackerURL(), token);
 
 export async function sessionToken(): Promise<string | null> {
-  return (await cookies()).get(SESSION_COOKIE)?.value ?? null;
+  return (await cookies()).get(sessionCookie())?.value ?? null;
 }
 
 export interface Reply<T> {

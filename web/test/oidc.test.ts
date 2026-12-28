@@ -1,21 +1,31 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 
 import {
+  KEEP_BAD_MS,
+  KEEP_GOOD_MS,
+  MAX_SECONDS,
   MAX_TOKEN,
+  TRADES_A_MINUTE,
+  WAIT_MS,
   afterSignOut,
   begin,
   cleanName,
   discover,
   finish,
+  gate,
   nameOf,
+  ownPage,
   readPending,
   readSettings,
   redirectURI,
+  remembering,
   signOutURL,
+  trackerTakes,
   type Endpoints,
   type Fetcher,
+  type Found,
   type Settings,
 } from "../lib/oidc.ts";
 
@@ -33,8 +43,8 @@ const S: Settings = { issuer: ISSUER, clientId: "client-abc", clientSecret: SECR
 const E: Endpoints = {
   authorization: `${ISSUER}authorize`,
   token: `${ISSUER}oauth/token`,
-  userinfo: `${ISSUER}userinfo`,
   endSession: `${ISSUER}oidc/logout`,
+  userinfo: `${ISSUER}userinfo`,
 };
 const DOC = {
   issuer: ISSUER,
@@ -59,15 +69,32 @@ function answering(body: unknown, status = 200): { fetcher: Fetcher; calls: Call
   };
   return { fetcher, calls };
 }
+const down: Fetcher = async () => {
+  throw new Error("no route");
+};
+// The provider's description, already read, and a count of how often it
+// was asked for.
+function known(found: Found = { ok: true, endpoints: E }) {
+  const asked = { times: 0 };
+  return {
+    asked,
+    endpoints: async () => {
+      asked.times++;
+      return found;
+    },
+  };
+}
+
 // Three base64url parts, as a signed token has, put together here from
 // plain words so that no file holds anything shaped like a credential.
 const tokenLike = (...parts: string[]) => parts.map((part) => Buffer.from(part).toString("base64url")).join(".");
 const TOKEN = tokenLike("head", "body", "sig");
 const ID_TOKEN = tokenLike("id", "token", "sig");
-// An address with a login written into it, put together here so that no
-// file holds anything shaped like a password.
+// An address with a login written into it, put together the same way.
 const withLogin = (rest: string) => `https://${["someone", "something"].join(":")}@${rest}`;
 const GOOD = { access_token: TOKEN, token_type: "Bearer", expires_in: 3600, id_token: ID_TOKEN };
+
+// ---- settings -------------------------------------------------------------
 
 test("sign-in through a provider is off until it is asked for", () => {
   assert.deepEqual(readSettings({}), { mode: "off" });
@@ -81,8 +108,9 @@ test("all five settings turn it on", () => {
   // provider's tokens and its own description are compared against it.
   const bare = readSettings({ ...ENV, ZENTIK_OIDC_ISSUER: "https://idp.example.com" });
   assert.equal(bare.mode === "on" && bare.settings.issuer, "https://idp.example.com");
-  const local = readSettings({ ...ENV, ZENTIK_OIDC_ISSUER: "http://127.0.0.1:9000", ZENTIK_PUBLIC_URL: "http://localhost:3000/" });
+  const local = readSettings({ ...ENV, ZENTIK_OIDC_ISSUER: "http://127.0.0.1:9000", ZENTIK_PUBLIC_URL: "http://localhost:3000/", ZENTIK_TRACKER_URL: "http://127.0.0.1:8080" });
   assert.equal(local.mode === "on" && local.settings.publicURL, "http://localhost:3000");
+  assert.equal(readSettings({ ...ENV, ZENTIK_TRACKER_URL: "https://api.zentik.example.com" }).mode, "on");
 });
 
 test("a half-made or unsafe set-up is a fault, and never falls back", () => {
@@ -93,6 +121,10 @@ test("a half-made or unsafe set-up is a fault, and never falls back", () => {
     ["no issuer", { ...ENV, ZENTIK_OIDC_ISSUER: "" }, /needs ZENTIK_OIDC_ISSUER/],
     ["no public address", { ...ENV, ZENTIK_PUBLIC_URL: "" }, /needs ZENTIK_PUBLIC_URL/],
     ["only the issuer", { ZENTIK_OIDC_ISSUER: ISSUER }, /needs ZENTIK_OIDC_CLIENT_ID, ZENTIK_OIDC_CLIENT_SECRET, ZENTIK_OIDC_AUDIENCE, ZENTIK_PUBLIC_URL/],
+    // A slip of the hand in a name is still asking for a provider.
+    ["a mistyped name alone", { ZENTIK_OIDC_ISSUR: ISSUER }, /ZENTIK_OIDC_ISSUR is not a setting Zentik has/],
+    ["a mistyped name beside the development sign-in", { ZENTIK_OIDC_ISSUR: ISSUER, ZENTIK_DEV_SIGNIN: "1" }, /ZENTIK_OIDC_ISSUR/],
+    ["a name Zentik does not have beside the five", { ...ENV, ZENTIK_OIDC_SCOPES: "openid" }, /ZENTIK_OIDC_SCOPES is not a setting/],
     ["with the development sign-in", { ...ENV, ZENTIK_DEV_SIGNIN: "1" }, /Choose one/],
     ["with insecure cookies", { ...ENV, ZENTIK_INSECURE_COOKIE: "1" }, /ZENTIK_INSECURE_COOKIE/],
     ["issuer over plain http", { ...ENV, ZENTIK_OIDC_ISSUER: "http://idp.example.com/" }, /ZENTIK_OIDC_ISSUER must be an https address/],
@@ -104,6 +136,9 @@ test("a half-made or unsafe set-up is a fault, and never falls back", () => {
     ["a short secret", { ...ENV, ZENTIK_OIDC_CLIENT_SECRET: "x".repeat(31) }, /at least 32 characters/],
     ["a setting with a line break", { ...ENV, ZENTIK_OIDC_CLIENT_ID: "abc\ndef" }, /ZENTIK_OIDC_CLIENT_ID is not a value/],
     ["a setting far too long", { ...ENV, ZENTIK_OIDC_AUDIENCE: "a".repeat(301) }, /ZENTIK_OIDC_AUDIENCE is not a value/],
+    // The tracker would then take an ID token as a pass to the API.
+    ["the client ID given as the audience", { ...ENV, ZENTIK_OIDC_AUDIENCE: ENV.ZENTIK_OIDC_CLIENT_ID }, /ZENTIK_OIDC_AUDIENCE is this app's client ID/],
+    ["a tracker reached over plain http", { ...ENV, ZENTIK_TRACKER_URL: "http://tracker.internal:8080" }, /ZENTIK_TRACKER_URL must be an https address/],
   ];
   for (const [name, env, says] of faults) {
     const got = readSettings(env);
@@ -114,52 +149,154 @@ test("a half-made or unsafe set-up is a fault, and never falls back", () => {
   }
 });
 
+// ---- the provider's description ---------------------------------------------
+
 test("the provider's description is read once, without following a redirect", async () => {
   const { fetcher, calls } = answering(DOC);
-  assert.deepEqual(await discover(S, fetcher), E);
+  assert.deepEqual(await discover(S, fetcher), { ok: true, endpoints: E });
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.url, "https://zentik-test.eu.example-idp.com/.well-known/openid-configuration");
   assert.equal(calls[0]!.init.redirect, "error");
-  assert.ok(calls[0]!.init.signal, "the request has a time limit");
-  // Addresses that are optional may be absent.
-  const { userinfo_endpoint: _u, end_session_endpoint: _e, code_challenge_methods_supported: _c, ...least } = DOC;
-  assert.deepEqual(await discover(S, answering(least).fetcher), { ...E, userinfo: null, endSession: null });
+  // The user-info address and the list of PKCE methods may be absent.
+  const { userinfo_endpoint: _u, code_challenge_methods_supported: _c, ...least } = DOC;
+  assert.deepEqual(await discover(S, answering(least).fetcher), { ok: true, endpoints: { ...E, userinfo: null } });
+  // A provider on this machine may name addresses on this machine.
+  const here = "http://127.0.0.1:9000/";
+  const local = { ...DOC, issuer: here, authorization_endpoint: `${here}a`, token_endpoint: `${here}t`, end_session_endpoint: `${here}o`, userinfo_endpoint: `${here}u` };
+  assert.equal((await discover({ ...S, issuer: here }, answering(local).fetcher)).ok, true);
 });
 
-test("a description that is not this provider's, or not safe, is not used", async () => {
-  const bad: [string, unknown, number?][] = [
-    ["another issuer", { ...DOC, issuer: "https://elsewhere.example.com/" }],
-    ["the issuer without its final slash", { ...DOC, issuer: ISSUER.slice(0, -1) }],
-    ["no issuer", { ...DOC, issuer: undefined }],
-    ["sign-in page over plain http", { ...DOC, authorization_endpoint: "http://idp.example.com/authorize" }],
-    ["a script for a sign-in page", { ...DOC, authorization_endpoint: "javascript:alert(1)" }],
-    ["token address over plain http", { ...DOC, token_endpoint: "http://idp.example.com/token" }],
-    ["token address with a login in it", { ...DOC, token_endpoint: withLogin("idp.example.com/token") }],
-    ["no token address", { ...DOC, token_endpoint: undefined }],
-    ["a token address that is not text", { ...DOC, token_endpoint: 7 }],
-    ["an address far too long", { ...DOC, token_endpoint: `https://idp.example.com/${"a".repeat(2000)}` }],
-    ["no S256", { ...DOC, code_challenge_methods_supported: ["plain"] }],
-    ["S256 list that is not a list", { ...DOC, code_challenge_methods_supported: "S256" }],
-    ["a bad optional address", { ...DOC, userinfo_endpoint: "http://idp.example.com/userinfo" }],
-    ["a bad sign-out address", { ...DOC, end_session_endpoint: "ftp://idp.example.com/out" }],
+test("a description that is not this provider's, or not safe, is not used, and trying again would not help", async () => {
+  const unfit: [string, unknown, RegExp][] = [
+    ["another issuer", { ...DOC, issuer: "https://elsewhere.example.com/" }, /names itself differently/],
+    ["the issuer without its final slash", { ...DOC, issuer: ISSUER.slice(0, -1) }, /final slash/],
+    ["no issuer", { ...DOC, issuer: undefined }, /names itself differently/],
+    ["sign-in page over plain http", { ...DOC, authorization_endpoint: "http://idp.example.com/authorize" }, /not https/],
+    ["a script for a sign-in page", { ...DOC, authorization_endpoint: "javascript:alert(1)" }, /not https/],
+    ["token address over plain http", { ...DOC, token_endpoint: "http://idp.example.com/token" }, /not https/],
+    // An https provider that names a port on this machine would be handed
+    // the client secret there.
+    ["token address on this machine", { ...DOC, token_endpoint: "http://127.0.0.1:6379/token" }, /not https/],
+    ["sign-in page on this machine", { ...DOC, authorization_endpoint: "http://localhost:9000/authorize" }, /not https/],
+    ["token address with a login in it", { ...DOC, token_endpoint: withLogin("idp.example.com/token") }, /not https/],
+    ["no token address", { ...DOC, token_endpoint: undefined }, /not https/],
+    ["a token address that is not text", { ...DOC, token_endpoint: 7 }, /not https/],
+    ["an address far too long", { ...DOC, token_endpoint: `https://idp.example.com/${"a".repeat(2000)}` }, /not https/],
+    ["no S256", { ...DOC, code_challenge_methods_supported: ["plain"] }, /S256/],
+    ["S256 list that is not a list", { ...DOC, code_challenge_methods_supported: "S256" }, /S256/],
+    ["a bad user-info address", { ...DOC, userinfo_endpoint: "http://idp.example.com/userinfo" }, /user-info/],
+    ["a user-info address on this machine", { ...DOC, userinfo_endpoint: "http://127.0.0.1:9000/userinfo" }, /user-info/],
+    // Without the provider's own sign-out, signing out would not ask the
+    // next person at this browser who they are.
+    ["no sign-out address", { ...DOC, end_session_endpoint: undefined }, /no sign-out address/],
+    ["a null sign-out address", { ...DOC, end_session_endpoint: null }, /no sign-out address/],
+    ["a bad sign-out address", { ...DOC, end_session_endpoint: "ftp://idp.example.com/out" }, /sign-out address that is not https/],
+    ["a sign-out address on this machine", { ...DOC, end_session_endpoint: "http://127.0.0.1/out" }, /sign-out address that is not https/],
+  ];
+  for (const [name, body, says] of unfit) {
+    const got = await discover(S, answering(body).fetcher);
+    assert.equal(!got.ok && got.problem, "setup", name);
+    assert.match(got.ok ? "" : got.why, says, name);
+  }
+});
+
+test("a provider that cannot be read may be tried again", async () => {
+  const unread: [string, unknown, number?][] = [
     ["an error status", DOC, 500],
     ["not JSON", "<html>"],
     ["a list", [DOC]],
     ["null", "null"],
     ["more than it should ever be", { ...DOC, padding: "x".repeat(70_000) }],
   ];
-  for (const [name, body, status] of bad) {
-    assert.equal(await discover(S, answering(body, status ?? 200).fetcher), null, name);
+  for (const [name, body, status] of unread) {
+    const got = await discover(S, answering(body, status ?? 200).fetcher);
+    assert.equal(!got.ok && got.problem, "provider", name);
   }
-  const down: Fetcher = async () => {
-    throw new Error("no route");
-  };
-  assert.equal(await discover(S, down), null, "unreachable");
+  const got = await discover(S, down);
+  assert.equal(!got.ok && got.problem, "provider", "unreachable");
 });
+
+test("the provider is given ten seconds, for the whole of its answer", async (t) => {
+  assert.equal(WAIT_MS, 10_000);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  // One that never answers at all, and one that starts to and stops.
+  const silent: Fetcher = (_url, init) => new Promise((_resolve, reject) => init!.signal!.addEventListener("abort", () => reject(new Error("gave up"))));
+  const stalls: Fetcher = async () => new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode('{"issuer":')) }));
+  for (const [name, fetcher] of [["no answer", silent], ["half an answer", stalls]] as const) {
+    let got: Found | null = null;
+    void discover(S, fetcher).then((found) => {
+      got = found;
+    });
+    await settle();
+    t.mock.timers.tick(WAIT_MS - 1);
+    await settle();
+    assert.equal(got, null, `${name}: still waiting just short of ten seconds`);
+    t.mock.timers.tick(1);
+    await settle();
+    await settle();
+    assert.deepEqual(got && { ok: (got as Found).ok, problem: !(got as Found).ok && (got as { problem: string }).problem }, { ok: false, problem: "provider" }, name);
+  }
+  mock.timers.reset();
+});
+
+test("however many ask, the provider's description is read once at a time, and a failure waits five seconds", async () => {
+  let clock = 1_000_000;
+  let reads = 0;
+  let next: Found = { ok: true, endpoints: E };
+  let release: () => void = () => undefined;
+  let held = false;
+  const read = async (): Promise<Found> => {
+    reads++;
+    if (held) await new Promise<void>((resolve) => (release = resolve));
+    return next;
+  };
+  const bad: Found = { ok: false, problem: "provider", why: "down" };
+
+  // A failure is kept for five seconds: nobody makes this server ask more.
+  next = bad;
+  let get = remembering(read, () => clock);
+  assert.deepEqual(await get(), bad);
+  assert.deepEqual(await get(), bad);
+  clock += KEEP_BAD_MS - 1;
+  assert.deepEqual(await get(), bad);
+  assert.equal(reads, 1);
+  clock += 1;
+  next = { ok: true, endpoints: E };
+  assert.deepEqual(await get(), next);
+  assert.equal(reads, 2);
+
+  // A good answer is kept for ten minutes.
+  clock += KEEP_GOOD_MS - 1;
+  await get();
+  assert.equal(reads, 2);
+
+  // While one read is in flight, everyone waits for that one.
+  reads = 0;
+  held = true;
+  get = remembering(read, () => clock);
+  const all = [get(), get(), get(), get(), get()];
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reads, 1);
+  release();
+  for (const got of await Promise.all(all)) assert.deepEqual(got, next);
+  held = false;
+
+  // When a later read fails, the last good answer still stands, so that
+  // signing out goes on reaching the provider.
+  clock += KEEP_GOOD_MS;
+  next = bad;
+  assert.deepEqual(await get(), { ok: true, endpoints: E });
+  assert.equal(reads, 2);
+  assert.deepEqual(await get(), { ok: true, endpoints: E });
+  assert.equal(reads, 2, "and the failed read is not repeated at once");
+});
+
+// ---- beginning ------------------------------------------------------------
 
 test("a sign-in begins with a fresh state and a PKCE challenge", () => {
   const { url, cookie } = begin(S, E);
-  const pending = readPending(cookie);
+  const pending = readPending(S, cookie);
   assert.ok(pending);
   const u = new URL(url);
   assert.equal(`${u.origin}${u.pathname}`, E.authorization);
@@ -177,24 +314,48 @@ test("a sign-in begins with a fresh state and a PKCE challenge", () => {
   // The verifier stays in the cookie; the secret is not in the address.
   assert.ok(!url.includes(pending.verifier));
   assert.ok(!url.includes(SECRET));
+  assert.ok(!cookie.includes(SECRET));
   assert.notEqual(begin(S, E).cookie, cookie);
   assert.equal(redirectURI(S), "https://zentik.example.com/sign-in/callback");
 });
 
 test("only a cookie this app wrote counts as a sign-in in progress", () => {
+  const { cookie } = begin(S, E);
+  const [state, verifier, sealed] = cookie.split(".") as [string, string, string];
+  assert.deepEqual(readPending(S, cookie), { state, verifier });
   const a = "A".repeat(43);
-  assert.deepEqual(readPending(`${a}.${a}`), { state: a, verifier: a });
-  for (const bad of [undefined, null, "", "x.y", `${a}.${a}.`, `${a}.${a.slice(1)}`, `${a} .${a}`, `${a}.${"!".repeat(43)}`, "a".repeat(5000)]) {
-    assert.equal(readPending(bad), null, String(bad).slice(0, 40));
-  }
+  const flip = (text: string) => `${text.slice(0, -1)}${text.endsWith("A") ? "B" : "A"}`;
+  const forged: (string | undefined | null)[] = [
+    undefined,
+    null,
+    "",
+    "x.y.z",
+    // The right shape, made by somebody else.
+    `${a}.${a}.${a}`,
+    `${a}.${a}`,
+    `${state}.${verifier}`,
+    // This app's own cookie with one part changed.
+    `${flip(state)}.${verifier}.${sealed}`,
+    `${state}.${flip(verifier)}.${sealed}`,
+    `${state}.${verifier}.${flip(sealed)}`,
+    `${verifier}.${state}.${sealed}`,
+    `${cookie}.`,
+    ` ${cookie}`,
+    "a".repeat(5000),
+  ];
+  for (const bad of forged) assert.equal(readPending(S, bad), null, String(bad).slice(0, 40));
+  // Written by a server with another secret.
+  assert.equal(readPending({ ...S, clientSecret: `${SECRET}x` }, cookie), null);
 });
+
+// ---- finishing ------------------------------------------------------------
 
 test("the code is traded for a token with the verifier and the secret", async () => {
   const { cookie } = begin(S, E);
-  const pending = readPending(cookie)!;
+  const pending = readPending(S, cookie)!;
   const { fetcher, calls } = answering(GOOD);
-  const got = await finish(S, E, { code: "the-code", state: pending.state, error: null }, cookie, fetcher);
-  assert.deepEqual(got, { ok: true, token: TOKEN, seconds: 3600, idToken: GOOD.id_token });
+  const got = await finish(S, known().endpoints, { code: "the-code", state: pending.state, error: null }, cookie, fetcher);
+  assert.deepEqual(got, { ok: true, matched: true, token: TOKEN, seconds: 3600, idToken: ID_TOKEN });
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.url, E.token);
   assert.equal(calls[0]!.init.method, "POST");
@@ -209,13 +370,17 @@ test("the code is traded for a token with the verifier and the secret", async ()
   });
 });
 
-test("an answer that does not match this browser's sign-in asks the provider nothing", async () => {
+test("an answer that does not match this browser's sign-in asks the provider nothing, and leaves that sign-in as it was", async () => {
   const { cookie } = begin(S, E);
-  const pending = readPending(cookie)!;
-  const other = readPending(begin(S, E).cookie)!;
+  const pending = readPending(S, cookie)!;
+  const other = readPending(S, begin(S, E).cookie)!;
+  const a = "A".repeat(43);
   const cases: [string, { code: string | null; state: string | null; error: string | null }, string | undefined][] = [
     ["no cookie", { code: "c", state: pending.state, error: null }, undefined],
     ["a cookie this app did not write", { code: "c", state: pending.state, error: null }, "junk"],
+    // The shape of a cookie, and a state to match it, made by a caller who
+    // never visited the sign-in page.
+    ["a cookie made by the caller", { code: "c", state: a, error: null }, `${a}.${a}.${a}`],
     ["no state", { code: "c", state: null, error: null }, cookie],
     ["another sign-in's state", { code: "c", state: other.state, error: null }, cookie],
     ["the verifier offered as the state", { code: "c", state: pending.verifier, error: null }, cookie],
@@ -227,40 +392,40 @@ test("an answer that does not match this browser's sign-in asks the provider not
   ];
   for (const [name, back, jar] of cases) {
     const { fetcher, calls } = answering(GOOD);
-    assert.deepEqual(await finish(S, E, back, jar, fetcher), { ok: false, problem: "restart" }, name);
+    const doc = known();
+    assert.deepEqual(await finish(S, doc.endpoints, back, jar, fetcher), { ok: false, matched: false, problem: "restart" }, name);
     assert.equal(calls.length, 0, name);
+    // Not even the provider's description is asked for.
+    assert.equal(doc.asked.times, 0, name);
   }
 });
 
 test("what the provider says went wrong is sorted, never repeated", async () => {
   const { cookie } = begin(S, E);
-  const state = readPending(cookie)!.state;
+  const state = readPending(S, cookie)!.state;
   const { fetcher, calls } = answering(GOOD);
-  assert.deepEqual(await finish(S, E, { code: null, state, error: "access_denied" }, cookie, fetcher), { ok: false, problem: "stopped" });
-  assert.deepEqual(await finish(S, E, { code: null, state, error: "<script>alert(1)</script>" }, cookie, fetcher), { ok: false, problem: "provider" });
+  const doc = known();
+  const end = async (back: { code: string | null; error: string | null }) => finish(S, doc.endpoints, { ...back, state }, cookie, fetcher);
+  assert.deepEqual(await end({ code: null, error: "access_denied" }), { ok: false, matched: true, problem: "stopped", why: undefined });
+  assert.deepEqual(await end({ code: null, error: "<script>alert(1)</script>" }), { ok: false, matched: true, problem: "provider", why: undefined });
   // An error wins over a code sent with it.
-  assert.deepEqual(await finish(S, E, { code: "c", state, error: "server_error" }, cookie, fetcher), { ok: false, problem: "provider" });
-  assert.deepEqual(await finish(S, E, { code: null, state, error: null }, cookie, fetcher), { ok: false, problem: "provider" });
-  assert.deepEqual(await finish(S, E, { code: "", state, error: null }, cookie, fetcher), { ok: false, problem: "provider" });
-  assert.deepEqual(await finish(S, E, { code: "c".repeat(2049), state, error: null }, cookie, fetcher), { ok: false, problem: "provider" });
+  assert.equal(((await end({ code: "c", error: "server_error" })) as { problem: string }).problem, "provider");
+  assert.equal(((await end({ code: null, error: null })) as { problem: string }).problem, "provider");
+  assert.equal(((await end({ code: "", error: null })) as { problem: string }).problem, "provider");
+  assert.equal(((await end({ code: "c".repeat(2049), error: null })) as { problem: string }).problem, "provider");
   assert.equal(calls.length, 0);
+  assert.equal(doc.asked.times, 0);
 });
 
 test("only a token the tracker could check starts a session", async () => {
   const { cookie } = begin(S, E);
-  const back = { code: "c", state: readPending(cookie)!.state, error: null };
+  const back = { code: "c", state: readPending(S, cookie)!.state, error: null };
   const bad: [string, unknown, number?][] = [
     ["the provider refused the code", { error: "invalid_grant" }, 403],
     ["a 200 with an error in it", { error: "invalid_grant" }],
     ["a token under an error status", GOOD, 403],
     ["no token", { ...GOOD, access_token: undefined }],
     ["a token that is not text", { ...GOOD, access_token: { a: 1 } }],
-    // What a provider gives when it was not told which API the token is for.
-    ["an opaque token", { ...GOOD, access_token: "kq3J9fZ0opaque" }],
-    ["a token in five parts", { ...GOOD, access_token: "a.b.c.d.e" }],
-    ["a token with a line break", { ...GOOD, access_token: "a.b.c\nset-cookie: x=y" }],
-    ["a token with a semicolon", { ...GOOD, access_token: "a.b.c; Path=/" }],
-    ["a token too long for a cookie", { ...GOOD, access_token: `a.b.${"c".repeat(MAX_TOKEN)}` }],
     ["another kind of token", { ...GOOD, token_type: "DPoP" }],
     ["no kind of token", { ...GOOD, token_type: undefined }],
     ["no lifetime", { ...GOOD, expires_in: undefined }],
@@ -271,38 +436,104 @@ test("only a token the tracker could check starts a session", async () => {
     ["more than it should ever be", { ...GOOD, padding: "x".repeat(70_000) }],
   ];
   for (const [name, body, status] of bad) {
-    assert.deepEqual(await finish(S, E, back, cookie, answering(body, status ?? 200).fetcher), { ok: false, problem: "provider" }, name);
+    assert.deepEqual(await finish(S, known().endpoints, back, cookie, answering(body, status ?? 200).fetcher), { ok: false, matched: true, problem: "provider", why: undefined }, name);
   }
-  const down: Fetcher = async () => {
-    throw new Error("no route");
-  };
-  assert.deepEqual(await finish(S, E, back, cookie, down), { ok: false, problem: "provider" }, "unreachable");
+  assert.equal(((await finish(S, known().endpoints, back, cookie, down)) as { problem: string }).problem, "provider", "unreachable");
 });
 
-test("a session lasts no longer than the token, and never more than 12 hours", async () => {
+test("a token this server will never take says so, with the reason for the log", async () => {
   const { cookie } = begin(S, E);
-  const back = { code: "c", state: readPending(cookie)!.state, error: null };
+  const back = { code: "c", state: readPending(S, cookie)!.state, error: null };
+  const never: [string, unknown, RegExp][] = [
+    // What a provider gives when it was not told which API the token is for.
+    ["an opaque token", { ...GOOD, access_token: "kq3J9fZ0opaque" }, /not a signed one/],
+    ["a token in five parts", { ...GOOD, access_token: "a.b.c.d.e" }, /not a signed one/],
+    ["a token with a line break", { ...GOOD, access_token: "a.b.c\nset-cookie: x=y" }, /not a signed one/],
+    ["a token with a semicolon", { ...GOOD, access_token: "a.b.c; Path=/" }, /not a signed one/],
+    ["a token too long for a cookie", { ...GOOD, access_token: `a.b.${"c".repeat(MAX_TOKEN)}` }, /more than a cookie holds/],
+    // A token outlives its cookie: a copy works at the tracker until the
+    // token itself expires. Auth0's own default is 24 hours.
+    ["a token that lasts a day", { ...GOOD, expires_in: 86_400 }, /lasts 86400 seconds; set the API's token lifetime at the provider to 43200 or less/],
+    ["a token that lasts one second over", { ...GOOD, expires_in: MAX_SECONDS + 1 }, /43200 or less/],
+    ["a token that lasts for ever", { ...GOOD, expires_in: 1e12 }, /43200 or less/],
+  ];
+  for (const [name, body, says] of never) {
+    const got = await finish(S, known().endpoints, back, cookie, answering(body).fetcher);
+    assert.equal(!got.ok && got.problem, "setup", name);
+    assert.match((!got.ok && got.why) || "", says, name);
+    // The reason never repeats the token.
+    assert.ok(!(!got.ok && got.why?.includes("kq3J9")), name);
+  }
+  // A provider whose description is unfit, or unread, gives its own reason.
+  const unfit: Found = { ok: false, problem: "setup", why: "no sign-out address" };
+  assert.deepEqual(await finish(S, known(unfit).endpoints, back, cookie, answering(GOOD).fetcher), { ok: false, matched: true, problem: "setup", why: "no sign-out address" });
+});
+
+test("a session lasts exactly as long as its token, 12 hours at most", async () => {
+  assert.equal(MAX_SECONDS, 43_200);
+  const { cookie } = begin(S, E);
+  const back = { code: "c", state: readPending(S, cookie)!.state, error: null };
   const seconds = async (expires_in: number) => {
-    const got = await finish(S, E, back, cookie, answering({ ...GOOD, expires_in }).fetcher);
+    const got = await finish(S, known().endpoints, back, cookie, answering({ ...GOOD, expires_in }).fetcher);
     return got.ok ? got.seconds : null;
   };
   assert.equal(await seconds(600.9), 600);
-  assert.equal(await seconds(86_400), 43_200);
-  assert.equal(await seconds(1e12), 43_200);
+  assert.equal(await seconds(43_200), 43_200);
   // The ID token is optional, and one too long to keep is dropped.
   for (const id_token of [undefined, 7, "opaque", `a.b.${"c".repeat(MAX_TOKEN)}`]) {
-    const got = await finish(S, E, back, cookie, answering({ ...GOOD, id_token }).fetcher);
+    const got = await finish(S, known().endpoints, back, cookie, answering({ ...GOOD, id_token }).fetcher);
     assert.equal(got.ok && got.idToken, "", String(id_token).slice(0, 20));
   }
 });
+
+test("one sign-in trades one code, and the server trades no more than its limit a minute", async () => {
+  let clock = 5_000_000;
+  const mayTrade = gate(3, () => clock);
+  const signIn = () => {
+    const { cookie } = begin(S, E);
+    return { cookie, back: { code: "c", state: readPending(S, cookie)!.state, error: null } };
+  };
+  const end = async (who: ReturnType<typeof signIn>, provider = answering(GOOD)) => {
+    const got = await finish(S, known().endpoints, who.back, who.cookie, provider.fetcher, mayTrade);
+    return { got, asked: provider.calls.length };
+  };
+  // The same sign-in, sent again: the provider is not asked a second time.
+  const first = signIn();
+  assert.equal((await end(first)).got.ok, true);
+  assert.deepEqual(await end(first), { got: { ok: false, matched: true, problem: "restart", why: undefined }, asked: 0 });
+  // Three in a minute are traded; the fourth is not, and asks nothing.
+  assert.equal((await end(signIn())).asked, 1);
+  assert.equal((await end(signIn())).asked, 1);
+  const fourth = signIn();
+  assert.deepEqual(await end(fourth), { got: { ok: false, matched: true, problem: "busy", why: undefined }, asked: 0 });
+  // It was turned away, not spent: a minute on, it is traded.
+  clock += 60_000;
+  assert.equal((await end(fourth)).got.ok, true);
+  // A sign-in is remembered as spent for as long as its cookie could live.
+  clock += 9 * 60_000;
+  assert.equal(((await end(fourth)).got as { problem: string }).problem, "restart");
+  assert.equal(TRADES_A_MINUTE, 60);
+  // An answer that does not match is never counted against the limit.
+  const strict = gate(1, () => clock);
+  const stranger = signIn();
+  for (let i = 0; i < 5; i++) await finish(S, known().endpoints, { ...stranger.back, state: "x" }, stranger.cookie, answering(GOOD).fetcher, strict);
+  assert.equal((await finish(S, known().endpoints, stranger.back, stranger.cookie, answering(GOOD).fetcher, strict)).ok, true);
+});
+
+// ---- names, sign-out, where a request came from, the tracker ----------------
 
 test("a name from the provider is made safe to show", () => {
   assert.equal(cleanName("  Ana   Reyes "), "Ana Reyes");
   assert.equal(cleanName("Ana\nReyes\t(admin)"), "Ana Reyes (admin)");
   assert.equal(cleanName("Ana\u202eseyeR\u200b\u0000"), "Ana seyeR");
   assert.equal([...cleanName("é".repeat(200))].length, 80);
-  assert.equal(cleanName("😀".repeat(81)), "😀".repeat(80));
-  for (const not of [undefined, null, 7, {}, ["Ana"], "", "   ", "\u200b"]) assert.equal(cleanName(not), "");
+  assert.equal(cleanName(`A${"😀".repeat(81)}`), `A${"😀".repeat(79)}`);
+  // A name nobody could see is no name.
+  for (const unseen of ["\u2060", "\u00ad", "\u061c", "\u3164", "\u115f\u1160", "\uffa0", "\u200b\u200d", "\u2060\u00ad\u061c\u3164"]) {
+    assert.equal(cleanName(unseen), "", JSON.stringify(unseen));
+    assert.equal(cleanName(`Ana${unseen}Reyes`), "Ana Reyes", JSON.stringify(unseen));
+  }
+  for (const not of [undefined, null, 7, {}, ["Ana"], "", "   ", "...", "— —", "😀"]) assert.equal(cleanName(not), "", JSON.stringify(not));
 });
 
 test("the provider is asked for a name with the person's own token", async () => {
@@ -313,15 +544,18 @@ test("the provider is asked for a name with the person's own token", async () =>
   assert.equal(calls[0]!.init.redirect, "error");
   assert.equal(await nameOf(E, TOKEN, answering({ nickname: "ana" }).fetcher), "ana");
   assert.equal(await nameOf(E, TOKEN, answering({ name: 7, preferred_username: "ana.r" }).fetcher), "ana.r");
+  assert.equal(await nameOf(E, TOKEN, answering({ name: "\u2060", nickname: "ana" }).fetcher), "ana");
   assert.equal(await nameOf(E, TOKEN, answering({ name: "Ana" }, 401).fetcher), "");
+  assert.equal(await nameOf(E, TOKEN, answering({ name: "Ana" }, 429).fetcher), "");
   assert.equal(await nameOf(E, TOKEN, answering("<html>").fetcher), "");
+  assert.equal(await nameOf(E, TOKEN, down), "");
   const none = answering({ name: "Ana" });
   assert.equal(await nameOf({ ...E, userinfo: null }, TOKEN, none.fetcher), "");
   assert.equal(none.calls.length, 0);
 });
 
 test("signing out sends the person to the provider's own sign-out", () => {
-  const url = new URL(signOutURL(S, E, ID_TOKEN)!);
+  const url = new URL(signOutURL(S, E, ID_TOKEN));
   assert.equal(`${url.origin}${url.pathname}`, E.endSession);
   assert.deepEqual(Object.fromEntries(url.searchParams), {
     id_token_hint: ID_TOKEN,
@@ -331,7 +565,55 @@ test("signing out sends the person to the provider's own sign-out", () => {
   assert.equal(afterSignOut(S), "https://zentik.example.com/sign-in");
   // A cookie that is not an ID token is not passed on.
   for (const junk of ["", null, undefined, "not a token", "a.b.c&client_id=other", `a.b.${"c".repeat(MAX_TOKEN)}`]) {
-    assert.equal(new URL(signOutURL(S, E, junk)!).searchParams.has("id_token_hint"), false, String(junk).slice(0, 20));
+    const out = new URL(signOutURL(S, E, junk));
+    assert.equal(out.searchParams.has("id_token_hint"), false, String(junk).slice(0, 20));
+    assert.equal(out.searchParams.get("client_id"), "client-abc");
   }
-  assert.equal(signOutURL(S, { ...E, endSession: null }, "a.b.c"), null);
+});
+
+test("a sign-in is begun from this app's own page, whatever a proxy writes", () => {
+  const from = (h: Record<string, string>) => ownPage((name) => h[name] ?? null, S);
+  assert.equal(from({ "sec-fetch-site": "same-origin" }), true);
+  assert.equal(from({ origin: "https://zentik.example.com" }), true);
+  assert.equal(from({}), true, "not a browser");
+  const elsewhere: Record<string, string>[] = [
+    { "sec-fetch-site": "cross-site" },
+    { "sec-fetch-site": "same-site" },
+    { "sec-fetch-site": "none" },
+    { "sec-fetch-site": "cross-site", origin: "https://zentik.example.com" },
+    { origin: "https://elsewhere.example.com" },
+    { origin: "http://zentik.example.com" },
+    { origin: "https://zentik.example.com:8443" },
+    { origin: "https://zentik.example.com.elsewhere.example" },
+    { origin: "null" },
+    // What a proxy says about the host is not asked.
+    { origin: "https://elsewhere.example.com", host: "elsewhere.example.com", "x-forwarded-host": "elsewhere.example.com" },
+  ];
+  for (const h of elsewhere) assert.equal(from(h), false, JSON.stringify(h));
+});
+
+test("a session begins only when the tracker itself takes the token", async () => {
+  const base = "https://api.zentik.example.com";
+  const { fetcher, calls } = answering({ name: "", workspaces: [] });
+  assert.equal(await trackerTakes(base, TOKEN, fetcher), "yes");
+  assert.equal(calls[0]!.url, `${base}/v1/me`);
+  assert.equal(new Headers(calls[0]!.init.headers).get("authorization"), `Bearer ${TOKEN}`);
+  assert.equal(calls[0]!.init.redirect, "error");
+  // The tracker's own refusal of a login it knows: an agent's. The front
+  // page then says so.
+  assert.equal(await trackerTakes(base, TOKEN, answering({ error: { code: "forbidden", message: "x" } }, 403).fetcher), "yes");
+  assert.equal(await trackerTakes(base, TOKEN, answering({ error: { code: "unauthenticated", message: "x" } }, 401).fetcher), "no");
+  const other: [string, unknown, number][] = [
+    // A 403 from whatever else answers at that address is not the tracker's.
+    ["a proxy's 403", { message: "Forbidden" }, 403],
+    ["a 403 with another code", { error: { code: "blocked" } }, 403],
+    ["a 403 with text for an error", { error: "forbidden" }, 403],
+    ["a 403 that is not JSON", "<html>403</html>", 403],
+    ["a 500", { error: { code: "internal" } }, 500],
+    ["a 503", { error: { code: "busy" } }, 503],
+    ["a 404", { error: { code: "not_found" } }, 404],
+    ["a 200 that is not JSON", "<html>", 200],
+  ];
+  for (const [name, body, status] of other) assert.equal(await trackerTakes(base, TOKEN, answering(body, status).fetcher), "unreachable", name);
+  assert.equal(await trackerTakes(base, TOKEN, down), "unreachable");
 });
