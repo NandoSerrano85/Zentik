@@ -17,8 +17,11 @@ test-web:
 	cd web && npm run typecheck && npm test
 
 # Starts the tracker and the web app, then drives them with a real browser.
+# Then once more as a deployment runs: a sign-in provider (a stand-in), the
+# tracker with ZENTIK_AUTH=oidc, and no development sign-in.
 e2e:
 	./scripts/e2e.sh
+	ZENTIK_E2E_SKIP_BUILD=1 ./scripts/e2e-oidc.sh
 
 dev:
 	./scripts/dev.sh
