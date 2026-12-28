@@ -155,7 +155,9 @@ signature, issuer, audience, expiry and lifetime on every request, and that
 it was issued to this application. Signing
 out removes the cookie and sends the browser to the provider's own sign-out,
 so the next person at that browser is asked who they are. A provider that
-offers no sign-out address is not used for sign-in at all.
+offers no sign-out address is not used for sign-in at all. The address is
+kept with the session, in a cookie with this app's mark on it, so signing
+out does not depend on reaching the provider's description on the day.
 
 | Rule | Held by |
 | --- | --- |
@@ -164,7 +166,11 @@ offers no sign-out address is not used for sign-in at all.
 | The provider's description must name the configured issuer letter for letter, offer a sign-out address, and name only `https` addresses (or `http` on this machine when the provider itself is there) | `test/oidc.test.ts`, "a description that is not this provider's" |
 | An answer whose state is not this browser's starts no session, sends the provider nothing, not even a read of its description, and leaves a sign-in in progress as it was. An error is believed no sooner than a code | `test/oidc.test.ts`, "an answer that does not match"; `e2e/oidc/signin.spec.mjs`, "an answer nobody in this browser asked for" |
 | A sign-in cookie this app did not write is not one, whatever its shape | `test/oidc.test.ts`, "only a cookie this app wrote"; `e2e/oidc/signin.spec.mjs`, "a caller with a cookie of their own making" |
-| One sign-in trades one code. The server trades 60 a minute at most | `test/oidc.test.ts`, "one sign-in trades one code"; `e2e/oidc/signin.spec.mjs`, the same check |
+| One sign-in trades one code, however many times and however close together its answer arrives. The server trades 60 a minute at most | `test/oidc.test.ts`, "one sign-in trades one code" and "the same answer arriving twice at one moment"; `e2e/oidc/signin.spec.mjs`, "a caller with a cookie of their own making" |
+| One caller trades 20 a minute at most, so it takes three to keep everyone else out. A caller is the address the nearest proxy wrote, the last in `X-Forwarded-For`; what a caller writes at the front of that list counts for nothing | `test/oidc.test.ts`, "one caller cannot use the whole server's share" and "who is asking"; `e2e/oidc/signin.spec.mjs`, "one caller is let trade so many codes a minute" |
+| Signing out goes to the provider's sign-out address as it was when the session began, whether or not the provider's description can be read now. Only this app's own note of that address is believed | `test/oidc.test.ts`, "signing out does not depend on reaching the provider's description" and "the sign-out address is kept with the session". That the cookie is set and removed: `e2e/oidc/signin.spec.mjs`, the first check. The one line that hands the cookie to that function is held by reading it, in `app/actions.ts` |
+| No token, code, verifier, cookie or secret is in anything written to the log | `test/oidc.test.ts`, "nothing secret is in a reason written to the log". The log has no other source: `logOnce` in `lib/server.ts` is the one place this app writes to it |
+| A name this app sends is one the tracker takes unchanged: the two count 80 characters the same way | `test/oidc.test.ts`, "a name this app sends is one the tracker takes as it is" |
 | However many ask, the provider's description is read once at a time, and a failed read waits five seconds | `test/oidc.test.ts`, "however many ask" |
 | Only a signed token of a size a cookie holds starts a session; an opaque one does not | `test/oidc.test.ts`, "a token this server will never take" |
 | A token that lasts longer than 12 hours starts no session, and the tracker refuses it wherever it came from | `test/oidc.test.ts`, the same; `e2e/oidc/signin.spec.mjs`, "the tracker itself refuses a token that lasts a day"; `TestOIDCAcceptsAGoodTokenAndRefusesTheRest` in the tracker |
@@ -179,6 +185,14 @@ offers no sign-out address is not used for sign-in at all.
 | The provider is asked for a name only after the tracker has taken the token | `e2e/oidc/signin.spec.mjs`, the last check |
 
 Each was broken once to see its test fail.
+
+**Behind a proxy.** This app is meant to sit behind one proxy that ends
+TLS, as on Railway. Nothing in sign-in reads `X-Forwarded-Proto` or
+`X-Forwarded-Host`: every redirect is built from `ZENTIK_PUBLIC_URL`, and
+cookies are `Secure` whatever the proxy says, so a proxy that writes those
+headers wrongly cannot cause a loop or a plain-http cookie. If
+`ZENTIK_PUBLIC_URL` is not the address people open, sign-in fails at the
+provider, which refuses the callback address, and nobody is signed in.
 
 **Setting up Auth0.** These steps have not been run against a real tenant,
 and Auth0's documentation could not be opened from where they were written.
@@ -205,15 +219,40 @@ Check each against Auth0's own pages.
    takes tokens issued to this application and refuses those issued to any
    other in the tenant; see [tracker/README.md](../tracker/README.md).
 
+**The first sign-in against a real tenant.** Do this before anyone else is
+given the address. It is the only test of what is said about Auth0 here.
+It can be run on one machine: the tracker and this app started as above,
+`ZENTIK_PUBLIC_URL=http://localhost:3000`, and
+`http://localhost:3000/sign-in/callback` and `http://localhost:3000/sign-in`
+added to the application's allowed callback and logout addresses. Use
+Chrome or Firefox for it: a browser that will not keep a `Secure` cookie
+from plain http, even on this machine, cannot hold the session.
+
+| Step | What should happen | If not |
+| --- | --- | --- |
+| Start the tracker | It starts | It names the setting that is wrong. "read the provider's configuration" means `ZENTIK_OIDC_ISSUER` is not the tenant's address with its final slash |
+| Open `/sign-in` | One "Sign in" button | "Sign-in is set up wrongly": the reason is in this app's log, once |
+| Press it | Auth0's own sign-in page | "not set up to work together": this app's log names what the tenant's description lacks, such as `end_session_endpoint`. An error page at Auth0: the callback address is not allowed there |
+| Sign in at Auth0 | The set-up page, or a workspace | "not set up to work together": this app's log says whether the token was opaque (no API with that identifier), too long, or lasts over 12 hours. "did not accept it": the **tracker's** log says why, in one line beginning "a sign-in token was refused": the audience or issuer, the lifetime, the clock, or `azp` |
+| Make a workspace | The workspace opens, and shows your name as Auth0 has it | "did not say what to call you": Auth0's user-info gave no name. An email address in place of a name: that is what the account holds |
+| Sign out | Auth0's sign-out, then `/sign-in` | An error page at Auth0: the logout address is not allowed there. A page asking you to confirm: the tenant did not take the ID token as proof |
+| Press "Sign in" again | Auth0 asks who you are | You are let in without being asked: Auth0 did not end its session, and a shared computer is not safe to leave |
+
+If "did not accept it" is shown and the tracker's log says the token "was
+not issued to the application named by ZENTIK_OIDC_CLIENT_ID", and the
+client ID is right, then Auth0 does not put `azp` in its token as this was
+built to expect. Stop there: do not remove the check to get past it.
+
 What is known not to be covered:
 
 - **Auth0 itself.** The stand-in follows the standard, and shapes its tokens
   as Auth0 is understood to. A real tenant may differ.
 - **Signing out at a real provider.** The stand-in signs in whoever the
   check names, so nothing here shows that a real provider asks again after
-  its sign-out address is opened. If this server is restarted while the
-  provider cannot be reached, a person signing out in that moment is signed
-  out here and not there.
+  its sign-out address is opened. If the provider cannot be reached when a
+  person signs out, their browser is sent there all the same and shows that
+  the page could not be opened; they are signed out here and not there, and
+  can see that something went wrong.
 - **The ID token in the address.** Signing out puts the provider's ID token,
   which holds the person's name, in the address of the provider's sign-out
   page, so it reaches the browser's history and the provider's log. That is
@@ -225,10 +264,16 @@ What is known not to be covered:
   address, and that is what the workspace will show. The answer is used as
   a name only; that it names the same person as the token is not checked,
   because this app reads no token.
-- **Keeping everyone out for a minute.** The limit of 60 codes a minute is
-  for the whole server. A caller who begins and finishes 60 sign-ins a
-  minute keeps others from signing in while they do. That was chosen over
-  letting the same caller spend the provider's own limit.
+- **Keeping everyone out for a minute.** One caller trades 20 codes a
+  minute and the whole server 60, so a caller with three addresses, each
+  finishing 20 sign-ins a minute, keeps others from signing in while they
+  do. People already signed in are not affected. That was chosen over
+  letting the same caller spend the provider's own limit, which keeps
+  everyone out for longer. A caller is told apart by the last address in
+  `X-Forwarded-For`. With no proxy in front, or with two, every caller
+  looks the same and the limit for one is the limit for all: 20 a minute.
+  A limit by address that holds against a determined caller belongs at
+  the proxy in front of this app.
 - **Renewal.** A session lasts as long as its token, 12 hours at most, and
   cannot be ended early from the server's side: signing out removes the
   token from the browser, and a copy taken before then works until it
