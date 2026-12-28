@@ -213,7 +213,7 @@ Four phases. None starts until the gate before it passes; inside a phase, the la
 | Decision | Recommendation | Why it matters |
 | --- | --- | --- |
 | Can agents merge their own pull requests? | No, until phase 3 passes | Merging moves an issue to Done, so an agent that can merge can finish work nobody reviewed |
-| Sign-in provider | A hosted OpenID Connect provider that supports logins for programs | People and agents both need accounts, and the MCP server expects an outside provider |
+| Sign-in provider | **Chosen: Auth0** (28 December 2026). A hosted OpenID Connect provider that supports logins for programs | People and agents both need accounts, and the MCP server expects an outside provider |
 | Where the code lives | One new repository for the tracker; the MCP server stays in its own | The MCP server is public and useful without the tracker |
 | Typeface and logo | Typeface chosen (Fira Sans, see DESIGN.md); logo before phase 4 | The name is Zentik. Phases 1 to 3 can use the name as plain text |
 | How long a claim lasts | 30 minutes | Too short interrupts long test runs; too long leaves crashed work stuck |

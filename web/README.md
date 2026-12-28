@@ -114,16 +114,88 @@ ZENTIK_TRACKER_URL=http://127.0.0.1:8080 npm run dev
 | --- | --- |
 | `ZENTIK_TRACKER_URL` | Where the tracker API is. Default `http://127.0.0.1:8080` |
 | `ZENTIK_APPROVALS_URL` | Where the MCP server's approval service is (`ticket-mcp approvals`). It is sent people's sign-in tokens, so it must be `https`, or `http` on this machine; any other address is refused and nothing is sent. Unset: this site cannot show or decide what agents propose. Agents can still propose through the MCP server, so where a team has agents the list says that proposed changes cannot be shown, never "Nothing needs you" |
-| `ZENTIK_DEV_SIGNIN=1` | Turns on the development sign-in: a name, no proof. Needs `ZENTIK_DEV_AUTH_SECRET`, the same value the tracker has |
-| `ZENTIK_INSECURE_COOKIE=1` | Lets the session cookie travel over plain HTTP, for a production build on localhost |
+| `ZENTIK_DEV_SIGNIN=1` | Turns on the development sign-in: a name, no proof. Needs `ZENTIK_DEV_AUTH_SECRET`, the same value the tracker has. Off whenever any `ZENTIK_OIDC_` setting is present |
+| `ZENTIK_INSECURE_COOKIE=1` | Lets the session cookie travel over plain HTTP, for a production build on localhost with the development sign-in. A fault beside a sign-in provider |
+| `ZENTIK_OIDC_ISSUER` | The sign-in provider, exactly as it names itself. Auth0's ends in a slash. The same value the tracker has |
+| `ZENTIK_OIDC_AUDIENCE` | The identifier of Zentik's API at the provider. The same value the tracker has |
+| `ZENTIK_OIDC_CLIENT_ID` | This app's client ID at the provider |
+| `ZENTIK_OIDC_CLIENT_SECRET` | This app's client secret at the provider, 32 characters or more. It is sent to the provider's token address and nowhere else |
+| `ZENTIK_PUBLIC_URL` | This app's own address as people open it, with nothing after it: `https://zentik.example.com` |
 
 The development sign-in answers only requests that reached this app from
 the machine it runs on: the address is `localhost` or `127.0.0.1` and no
 proxy header names another caller. Anyone else is told to open it locally.
 
-Without `ZENTIK_DEV_SIGNIN` the sign-in page says that sign-in is not set
-up. Sign-in through an OpenID Connect provider is not built, because the
-provider is not chosen.
+With neither sign-in set up, the sign-in page says so.
+
+### Sign-in through a provider
+
+The five settings above come together. With all five, the sign-in page is one
+button. With some and not others, or with the development sign-in beside
+them, the page says that sign-in is set up wrongly and nobody can sign in:
+this app never falls back to asking for a name.
+
+What happens when a person presses the button:
+
+1. This app makes a state and a PKCE verifier, keeps both in a cookie
+   scripts cannot read, and sends the browser to the provider.
+2. The person signs in there. The provider sends the browser back to
+   `/sign-in/callback` with a code.
+3. This app checks that the state is the one this browser was given, then
+   trades the code, the verifier and its client secret for an access token.
+4. It asks the tracker whether it takes that token. Only then does a session
+   begin: the token goes into a cookie scripts cannot read, and is sent to
+   the tracker with each request.
+
+This app never decides whether a token is good. The tracker checks its
+signature, issuer, audience and expiry on every request. Signing out removes
+the cookie and sends the browser to the provider's own sign-out, so the next
+person at that browser is asked who they are.
+
+| Rule | Held by |
+| --- | --- |
+| The development sign-in is off beside any provider setting, a wrong one included | `test/signin.test.ts` |
+| A half-made set-up signs nobody in | `test/oidc.test.ts`, "a half-made or unsafe set-up" |
+| The provider's addresses must be `https`, or `http` on this machine, and its description must name the configured issuer letter for letter | `test/oidc.test.ts`, "a description that is not this provider's" |
+| An answer whose state is not this browser's starts no session and sends the provider nothing; an error is believed no sooner than a code | `test/oidc.test.ts`, "an answer that does not match"; `e2e/oidc/signin.spec.mjs`, "an answer nobody in this browser asked for" |
+| Only a signed token of a size a cookie holds starts a session; an opaque one does not | `test/oidc.test.ts`, "only a token the tracker could check" |
+| A token the tracker refuses starts no session | `e2e/oidc/signin.spec.mjs`, "a token the tracker will not take" |
+| The token is never where a script can read it | `test/signin.test.ts`; `e2e/oidc/signin.spec.mjs`, the first check |
+| Nothing the provider or the address bar says is shown: each problem is one of five fixed sentences | `test/oidc.test.ts`, "what the provider says went wrong"; `e2e/oidc/signin.spec.mjs` |
+| A sign-in starts only from this site's own page | `e2e/oidc/signin.spec.mjs`, "a sign-in starts only from Zentik's own page" |
+| Answers from the provider are read to 64 KB, in 10 seconds, with no redirect followed | `test/oidc.test.ts` |
+| A name from the provider is one line of 80 characters at most, with no control characters | `test/oidc.test.ts`, "a name from the provider" |
+
+Each was broken once to see its test fail.
+
+**Setting up Auth0.** These steps have not been run against a real tenant,
+and Auth0's documentation could not be opened from where they were written.
+Check each against Auth0's own pages.
+
+1. In Auth0, make an **API**. Its identifier is `ZENTIK_OIDC_AUDIENCE`. Keep
+   RS256 as the signing algorithm.
+2. Make an **Application** of the kind "Regular Web Application". Its client
+   ID and client secret are the two settings above.
+3. On the application, set **Allowed Callback URLs** to
+   `https://your-address/sign-in/callback` and **Allowed Logout URLs** to
+   `https://your-address/sign-in`.
+4. `ZENTIK_OIDC_ISSUER` is `https://` then the tenant's domain then `/`.
+5. Decide who may have an account. Unless sign-ups are turned off at Auth0,
+   anyone can make one.
+
+What is known not to be covered:
+
+- **Auth0 itself.** The stand-in follows the standard, and shapes its tokens
+  as Auth0 is understood to. A real tenant may differ, for one in whether
+  its description offers a sign-out address at all; without one, signing
+  out ends the session here and leaves the person signed in at the provider.
+- **The name.** Auth0's token for an API carries no name, so when a person
+  makes their first workspace this app asks the provider what to call them.
+  Where an account has no name of its own, a provider may give the email
+  address, and that is what the workspace will show.
+- **Many sign-ins at once.** Each finished sign-in costs the provider one
+  request, and nothing here limits how many a caller starts.
+- **Renewal.** A session lasts as long as its token, 12 hours at most.
 
 `next dev` can write an `AGENTS.md` here with rules for coding agents. Both
 generated blocks are switched off in `next.config.ts`, so the only
@@ -146,6 +218,11 @@ each a real MCP server process:
 ```bash
 make e2e
 ```
+
+`make e2e` then runs `scripts/e2e-oidc.sh`, which starts a stand-in sign-in
+provider (`e2e/oidc/provider.mjs`), the tracker with `ZENTIK_AUTH=oidc` on a
+database login that owns nothing, and this app with no development sign-in,
+and runs `e2e/oidc/signin.spec.mjs`. It needs `psql`.
 
 - `e2e/keyboard.spec.mjs`: sign in, create, move, block and finish an issue
   with key presses alone, then approve, reject with a note, answer and take
