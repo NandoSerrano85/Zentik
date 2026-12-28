@@ -2,7 +2,8 @@
 
 import { redirect } from "next/navigation";
 
-import { devSignIn, devSignInHere, endSession, signDevToken, startSession, tracker } from "@/lib/server";
+import { nameOf, signOutURL } from "@/lib/oidc";
+import { devSignIn, devSignInHere, endSession, providerEndpoints, providerSignIn, sessionToken, signDevToken, startSession, tracker } from "@/lib/server";
 
 export interface FormState {
   error: string;
@@ -10,8 +11,9 @@ export interface FormState {
 }
 
 // Dev sign-in: a name is the whole login. It exists so the app can be run
-// on a laptop before a sign-in provider is chosen, and is off unless the
-// server was started with ZENTIK_DEV_SIGNIN=1.
+// on a laptop without a sign-in provider, and is off unless the server was
+// started with ZENTIK_DEV_SIGNIN=1 and no provider. Sign-in through a
+// provider does not pass through here; see app/sign-in/start.
 export async function signIn(_: FormState, form: FormData): Promise<FormState> {
   if (!devSignIn()) return { error: "Sign-in is not set up on this server.", field: "" };
   if (!(await devSignInHere())) {
@@ -26,9 +28,29 @@ export async function signIn(_: FormState, form: FormData): Promise<FormState> {
   redirect("/");
 }
 
+// Signing out ends this app's session first, whatever the provider then
+// does, and then asks the provider to end its own, so that the next person
+// at this browser is asked who they are.
 export async function signOut(): Promise<void> {
-  await endSession();
+  const idToken = await endSession();
+  const p = providerSignIn();
+  if (p.mode === "on") {
+    const endpoints = await providerEndpoints(p.settings);
+    const away = endpoints && signOutURL(p.settings, endpoints, idToken);
+    if (away) redirect(away);
+  }
   redirect("/sign-in");
+}
+
+// What the provider calls the signed-in person, for their first workspace.
+// A token from a provider often carries no name; without one the tracker
+// would have to call them by their login's identifier.
+async function nameFromProvider(): Promise<string> {
+  const p = providerSignIn();
+  const token = await sessionToken();
+  if (p.mode !== "on" || !token) return "";
+  const endpoints = await providerEndpoints(p.settings);
+  return endpoints ? nameOf(endpoints, token) : "";
 }
 
 // First run: a workspace, then its first project. When the workspace was
@@ -42,7 +64,11 @@ export async function setUp(_: FormState, form: FormData): Promise<FormState> {
     return { error: "Use 2 to 10 letters or digits for the key, starting with a letter, such as CHK.", field: "key" };
   }
   if (!slug) {
-    const made = await tracker<{ workspace: { slug: string } }>("/workspaces", { method: "POST", json: { name: text("team") } });
+    const member_name = await nameFromProvider();
+    const made = await tracker<{ workspace: { slug: string } }>("/workspaces", {
+      method: "POST",
+      json: member_name ? { name: text("team"), member_name } : { name: text("team") },
+    });
     if (made.status === 401) redirect("/sign-in");
     if (!made.data) {
       // The address is made from the name, so a taken address means the name.

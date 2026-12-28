@@ -1,23 +1,29 @@
 // Server-side only: the session cookie and calls to the tracker API. The
 // browser never talks to the tracker and never sees a token.
 
-import { createHmac } from "node:crypto";
 import { cookies, headers } from "next/headers";
 
 import { fromThisMachine, tokenSafeURL } from "./local.ts";
+import { discover, type Endpoints, type Settings } from "./oidc.ts";
+import { ID_COOKIE, SESSION_COOKIE, SESSION_SECONDS, cookieOptions, devSignIn } from "./signin.ts";
 import type { Inbox } from "./types.ts";
 
-export const SESSION_COOKIE = "zentik_session";
-const SESSION_SECONDS = 12 * 60 * 60;
+export { ID_COOKIE, PENDING_COOKIE, PENDING_SECONDS, SESSION_COOKIE, cookieOptions, devSignIn, providerSignIn, secureCookies, signDevToken } from "./signin.ts";
+
+let found: { issuer: string; at: number; endpoints: Endpoints } | null = null;
+const KEEP_MS = 10 * 60 * 1000;
+
+// The provider's addresses, read from the provider and kept for ten
+// minutes. A failed read is not kept: the next person tries again.
+export async function providerEndpoints(s: Settings): Promise<Endpoints | null> {
+  if (found && found.issuer === s.issuer && Date.now() - found.at < KEEP_MS) return found.endpoints;
+  const endpoints = await discover(s);
+  if (endpoints) found = { issuer: s.issuer, at: Date.now(), endpoints };
+  return endpoints;
+}
 
 export function trackerURL(): string {
   return (process.env.ZENTIK_TRACKER_URL ?? "http://127.0.0.1:8080").replace(/\/+$/, "");
-}
-
-// Dev sign-in lets anyone be anyone. It is on only when asked for by name,
-// and the tracker must be started in the same mode with the same secret.
-export function devSignIn(): boolean {
-  return process.env.ZENTIK_DEV_SIGNIN === "1" && (process.env.ZENTIK_DEV_AUTH_SECRET ?? "").length >= 32;
 }
 
 // On, and asked for from this machine. A request that came through a proxy
@@ -28,30 +34,35 @@ export async function devSignInHere(): Promise<boolean> {
   return fromThisMachine((name) => h.get(name));
 }
 
-const b64 = (s: string | Buffer) => Buffer.from(s).toString("base64url");
-
-export function signDevToken(subject: string, name: string): string {
-  const secret = process.env.ZENTIK_DEV_AUTH_SECRET ?? "";
-  if (!devSignIn()) throw new Error("dev sign-in is off");
-  const now = Math.floor(Date.now() / 1000);
-  const head = b64(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-  const body = b64(JSON.stringify({ iss: "zentik-dev", aud: "zentik-tracker", sub: subject, name, iat: now, exp: now + SESSION_SECONDS }));
-  const sig = createHmac("sha256", secret).update(`${head}.${body}`).digest("base64url");
-  return `${head}.${body}.${sig}`;
-}
-
 export async function startSession(token: string): Promise<void> {
-  (await cookies()).set(SESSION_COOKIE, token, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production" && process.env.ZENTIK_INSECURE_COOKIE !== "1",
-    path: "/",
-    maxAge: SESSION_SECONDS,
-  });
+  (await cookies()).set(SESSION_COOKIE, token, cookieOptions(SESSION_SECONDS));
 }
 
-export async function endSession(): Promise<void> {
-  (await cookies()).delete(SESSION_COOKIE);
+// Returns the ID token that was kept, for the provider's own sign-out.
+export async function endSession(): Promise<string> {
+  const jar = await cookies();
+  const id = jar.get(ID_COOKIE)?.value ?? "";
+  jar.delete(SESSION_COOKIE);
+  jar.delete(ID_COOKIE);
+  return id;
+}
+
+// Whether the tracker takes this token: 200 or 403 (a login it knows, an
+// agent's included) is yes, 401 is no, anything else is "not answering".
+export async function trackerTakes(token: string): Promise<"yes" | "no" | "unreachable"> {
+  try {
+    const res = await fetch(`${trackerURL()}/v1/me`, {
+      headers: { authorization: `Bearer ${token}` },
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+    });
+    await res.body?.cancel().catch(() => undefined);
+    if (res.status === 200 || res.status === 403) return "yes";
+    return res.status === 401 ? "no" : "unreachable";
+  } catch {
+    return "unreachable";
+  }
 }
 
 export async function sessionToken(): Promise<string | null> {
