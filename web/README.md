@@ -233,7 +233,7 @@ broken once in the file and `scripts/e2e-keycloak.sh` failed.
 | No refresh token, and no "offline" session | A session ends when its token does. With Keycloak's defaults a sign-in also gives a token that fetches new ones for 12 hours, and on request one that does so for 30 days and outlives sign-out. This app asks for neither; now Keycloak refuses to give them | Checked, each |
 | Only the name is in the token: no email, no roles | The token is in a cookie, and nothing reads more | Checked |
 | Sign-ups and password reset by email off; passwords of 12 characters or more | Who has an account is decided in the admin console | Checked, each |
-| https required for every request, unless `ZENTIK_KEYCLOAK_SSL=external` is given with an address on this machine | Keycloak's default lets plain http through from private addresses, which behind a proxy can be every request | The settings check is tested. That Keycloak then refuses plain http is not: the check here runs over plain http |
+| https required for every request, unless `ZENTIK_KEYCLOAK_SSL=external` is given with an address on this machine | Keycloak's default lets plain http through from private addresses, which behind a proxy can be every request | The settings check is tested. That Keycloak then refuses plain http was tried on the deployment's image and is not so: told that its public address is https, it takes every request as https. Plain http is kept out by the proxy in front; see [deploy/README.md](../deploy/README.md) |
 | Lockout after repeated wrong passwords: Keycloak's defaults, 30 wrong in a row, then up to 15 minutes | Slows guessing | Not checked |
 
 Two lines in the file say what is meant and change nothing if taken out,

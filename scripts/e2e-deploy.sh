@@ -65,9 +65,9 @@ done
 # Keycloak's start script refuses settings that would make a realm that
 # sends people to the wrong place. Each refusal is tried, with every other
 # setting right, and must stop before Keycloak itself starts.
-good=(-e ZENTIK_PUBLIC_URL=https://zentik.test -e ZENTIK_OIDC_CLIENT_ID=zentik-web -e "ZENTIK_OIDC_CLIENT_SECRET=$OIDC_CLIENT_SECRET"
+good=(-e ZENTIK_PUBLIC_URL=https://zentik.test -e ZENTIK_OIDC_CLIENT_ID=zentik-web -e "ZENTIK_OIDC_CLIENT_SECRET=$(random 32)"
   -e ZENTIK_OIDC_AUDIENCE=https://api.zentik.test/ -e KC_HOSTNAME=https://id.zentik.test -e KC_DB_URL=jdbc:postgresql://nowhere/none
-  -e KC_DB_USERNAME=nobody -e "KC_DB_PASSWORD=$ID_DB_PASSWORD")
+  -e KC_DB_USERNAME=nobody -e "KC_DB_PASSWORD=$(random 16)") # made for these tries alone, and used nowhere
 refused() { # the setting to spoil, what the refusal must say
   local said
   if said="$(docker run --rm --network none "${good[@]}" -e "$1" zentik-keycloak:e2e 2>&1)"; then
@@ -96,6 +96,8 @@ refused 'ZENTIK_OIDC_CLIENT_SECRET=${ZENTIK_PUBLIC_URL}0123456789abcdef012345678
 refused "ZENTIK_OIDC_AUDIENCE=" "ZENTIK_OIDC_AUDIENCE is not set"
 refused 'ZENTIK_OIDC_AUDIENCE=https://api.zentik.test/","x":"' "ZENTIK_OIDC_AUDIENCE may hold"
 refused "ZENTIK_OIDC_AUDIENCE=zentik-web" "ZENTIK_OIDC_AUDIENCE names Zentik's API"
+refused "ZENTIK_KEYCLOAK_SSL=external" "ZENTIK_KEYCLOAK_SSL must be unset or"
+refused "ZENTIK_PUBLIC_URL=http://127.0.0.1:3000" "ZENTIK_PUBLIC_URL must be https"
 refused "KC_DB_URL=" "KC_DB_URL is not set"
 refused "KC_DB_USERNAME=" "KC_DB_USERNAME is not set"
 refused "KC_DB_PASSWORD=" "KC_DB_PASSWORD is not set"
@@ -119,7 +121,7 @@ logs() { for s in prepare keycloak tracker web proxy; do echo "--- $s"; "${compo
 # can reach, it must refuse to start and say why.
 # A tracker that did start would serve until stopped, so it is given 30
 # seconds and a name to be stopped by.
-said="$(timeout 30 "${compose[@]}" run --rm --no-deps -T --name zentik-e2e-deploy-dev -e ZENTIK_AUTH=dev -e "ZENTIK_DEV_AUTH_SECRET=$OIDC_CLIENT_SECRET" tracker 2>&1)" && started=1 || started=$?
+said="$(timeout 30 "${compose[@]}" run --rm --no-deps -T --name zentik-e2e-deploy-dev -e ZENTIK_AUTH=dev -e "ZENTIK_DEV_AUTH_SECRET=$(random 32)" tracker 2>&1)" && started=1 || started=$?
 case "$started:$said" in
   1:*"ZENTIK_AUTH=dev serves this machine only"*) ;;
   *) docker rm -f zentik-e2e-deploy-dev >/dev/null 2>&1 || true
@@ -131,27 +133,35 @@ esac
   && { echo "the serving tracker holds the database owner's address"; exit 1; }
 
 # One person, and a second application let ask for tokens for the same
-# API: the same two that scripts/e2e-keycloak.sh makes.
-kcadm() { "${compose[@]}" exec -T keycloak /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config >>"$work/kcadm.log" 2>&1 || { tail -5 "$work/kcadm.log"; return 1; }; }
-"${compose[@]}" exec -T -e KC_ADMIN_PW="$ID_ADMIN_PASSWORD" keycloak bash -c \
-  '/opt/keycloak/bin/kcadm.sh config credentials --server http://127.0.0.1:8080 --realm master --user admin --password "$KC_ADMIN_PW" --config /tmp/kcadm.config' >>"$work/kcadm.log" 2>&1 \
+# API: the same two that scripts/e2e-keycloak.sh makes. No password is an
+# argument of a command: each goes in by the environment.
+kc() { "${compose[@]}" exec -T "$@"; }
+KC_CLI_PASSWORD="$ID_ADMIN_PASSWORD" kc -e KC_CLI_PASSWORD keycloak /opt/keycloak/bin/kcadm.sh config credentials \
+  --server http://127.0.0.1:8080 --realm master --user admin --config /tmp/kcadm.config >>"$work/kcadm.log" 2>&1 \
   || { echo "could not sign in to Keycloak as its administrator"; tail -5 "$work/kcadm.log"; exit 1; }
 export ZENTIK_E2E_KC_PASSWORD="$(random 12)"
-kcadm create users -r zentik -s username=ana -s enabled=true -s firstName=Ana -s lastName=Reyes -s email=ana@example.com -s emailVerified=true
-"${compose[@]}" exec -T -e PW="$ZENTIK_E2E_KC_PASSWORD" keycloak bash -c \
-  '/opt/keycloak/bin/kcadm.sh set-password -r zentik --username ana --new-password "$PW" --config /tmp/kcadm.config' >>"$work/kcadm.log" 2>&1
 export ZENTIK_E2E_KC_OTHER_ID="another-application" ZENTIK_E2E_KC_OTHER_SECRET="$(random 32)"
 export ZENTIK_OIDC_AUDIENCE="https://api.zentik.test/"
-"${compose[@]}" exec -T -e ID="$ZENTIK_E2E_KC_OTHER_ID" -e SECRET="$ZENTIK_E2E_KC_OTHER_SECRET" -e AUDIENCE="$ZENTIK_OIDC_AUDIENCE" keycloak bash -c '
-  printf "{\"clientId\":\"%s\",\"protocol\":\"openid-connect\",\"enabled\":true,\"publicClient\":false,\"secret\":\"%s\",\"standardFlowEnabled\":false,\"serviceAccountsEnabled\":true,\"protocolMappers\":[{\"name\":\"api\",\"protocol\":\"openid-connect\",\"protocolMapper\":\"oidc-audience-mapper\",\"config\":{\"included.custom.audience\":\"%s\",\"access.token.claim\":\"true\"}}]}" "$ID" "$SECRET" "$AUDIENCE" >/tmp/other.json
-  /opt/keycloak/bin/kcadm.sh create clients -r zentik -f /tmp/other.json --config /tmp/kcadm.config' >>"$work/kcadm.log" 2>&1 \
-  || { echo "could not make the second application"; tail -5 "$work/kcadm.log"; exit 1; }
+SHORT="$(random 5)a" kc -e SHORT -e ZENTIK_E2E_KC_PASSWORD -e ZENTIK_E2E_KC_OTHER_ID -e ZENTIK_E2E_KC_OTHER_SECRET -e ZENTIK_OIDC_AUDIENCE keycloak bash -c '
+  set -e
+  kcadm() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
+  kcadm create users -r zentik -s username=ana -s enabled=true -s firstName=Ana -s lastName=Reyes -s email=ana@example.com -s emailVerified=true
+  ana="$(kcadm get users -r zentik -q exact=true -q username=ana --fields id --format csv --noquotes)"
+  printf "{\"type\":\"password\",\"temporary\":false,\"value\":\"%s\"}" "$SHORT" >/tmp/short.json
+  if kcadm update "users/$ana/reset-password" -r zentik -n -f /tmp/short.json; then echo "Keycloak took a password of 11 characters"; exit 1; fi
+  printf "{\"type\":\"password\",\"temporary\":false,\"value\":\"%s\"}" "$ZENTIK_E2E_KC_PASSWORD" >/tmp/password.json
+  kcadm update "users/$ana/reset-password" -r zentik -n -f /tmp/password.json
+  printf "{\"clientId\":\"%s\",\"protocol\":\"openid-connect\",\"enabled\":true,\"publicClient\":false,\"secret\":\"%s\",\"standardFlowEnabled\":false,\"serviceAccountsEnabled\":true,\"protocolMappers\":[{\"name\":\"api\",\"protocol\":\"openid-connect\",\"protocolMapper\":\"oidc-audience-mapper\",\"config\":{\"included.custom.audience\":\"%s\",\"access.token.claim\":\"true\"}}]}" \
+    "$ZENTIK_E2E_KC_OTHER_ID" "$ZENTIK_E2E_KC_OTHER_SECRET" "$ZENTIK_OIDC_AUDIENCE" >/tmp/other.json
+  kcadm create clients -r zentik -f /tmp/other.json
+  rm -f /tmp/short.json /tmp/password.json /tmp/other.json' >>"$work/kcadm.log" 2>&1 \
+  || { echo "could not set up the person and the second application"; tail -8 "$work/kcadm.log"; exit 1; }
 
 "${compose[@]}" logs --no-log-prefix -f tracker >"$work/tracker.log" 2>&1 &
 pids+=($!)
 
 export ZENTIK_PUBLIC_URL="https://zentik.test:$PORT" ZENTIK_TRACKER_URL="https://api.zentik.test:$PORT"
-export ZENTIK_OIDC_ISSUER="https://id.zentik.test:$PORT/realms/zentik" ZENTIK_OIDC_CLIENT_ID="zentik-web"
+export ZENTIK_OIDC_ISSUER="https://id.zentik.test:$PORT/realms/zentik" ZENTIK_OIDC_CLIENT_ID="zentik-web" ZENTIK_OIDC_CLIENT_SECRET="$OIDC_CLIENT_SECRET"
 # The three names are this machine, for the browser and for the checks'
 # own requests, and both are told which authority signed the certificate.
 export ZENTIK_E2E_ALL_NAMES_ARE="127.0.0.1" NODE_EXTRA_CA_CERTS="$CERTS/ca.pem"

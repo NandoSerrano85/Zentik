@@ -72,7 +72,7 @@ Each of these stops the part from starting. None is a warning.
 | The tracker is missing the issuer, the audience or the client ID | It does not start | `TestOIDCFailsAtStartWhenTheIssuerIsWrong` |
 | Prepare is given no owner's address, or a short or odd password | It stops before touching the database | `TestPrepareNeedsTheOwnersAddressAndAPassword`, `TestTheLoginsPasswordIsLongAndPlain` |
 | A role named `zentik_login` already has rights of its own | Prepare stops and leaves it as it was | `TestALoginThatAlreadyHasRightsIsRefused` |
-| Keycloak is given an address that is not https, has a path or a pattern in it, a short secret, or an audience equal to the client ID | It does not start: it would import a realm that sends people to the wrong place | `scripts/e2e-deploy.sh`, 21 refusals |
+| Keycloak is given no client secret or a short one, an address that is not https or has a path or a pattern in it, an audience equal to the client ID, or the setting that allows plain http | It does not start: it would import a realm with a secret anyone can read, or one that sends people to the wrong place | `scripts/e2e-deploy.sh`, 23 refusals of the image; `scripts/e2e-keycloak.sh`, 24 of the check it runs |
 | The web app is missing a setting, or has a secret under 32 characters | Sign-in is closed, and its log says which setting | `web/test/oidc.test.ts` |
 
 The password prepare gives the login is never sent to the database server:
@@ -100,6 +100,8 @@ browser:
 - a person signs in, makes a workspace under the name Keycloak holds, signs
   out at both ends and is asked for a password again, with the session
   cookies `Secure` and `__Host-` over real https;
+- the realm lets a person in one way only, gives one token that ends 12
+  hours after the password was typed, and nothing to get another with;
 - a second application at the same Keycloak gets a token the tracker
   refuses.
 
@@ -127,6 +129,11 @@ own on every pull request.
   It is protected by the administrator's password and nothing else until
   step 1 above is done. Keeping it off the public address needs a proxy
   that can refuse paths, which is not built.
+- **Plain http is kept out by the platform's proxy, not by Keycloak.** The
+  realm asks for https on every request, and Keycloak, told that its
+  public address is https, takes every request it receives as https: one
+  made over plain http from inside the private network is answered. This
+  was tried. Nothing outside reaches Keycloak except through the proxy.
 - **Keycloak and the proxy's headers.** The image tells Keycloak to believe
   the proxy's `X-Forwarded` headers, which is what Keycloak's makers say to
   do behind a proxy that ends https. Here that decides only whose address

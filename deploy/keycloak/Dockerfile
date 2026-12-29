@@ -17,10 +17,9 @@ COPY --from=build /opt/keycloak/ /opt/keycloak/
 COPY deploy/keycloak/zentik-realm.json /opt/keycloak/data/import/zentik-realm.json
 COPY deploy/keycloak/check-settings.sh /opt/keycloak/bin/zentik-check-settings.sh
 COPY deploy/keycloak/start.sh /opt/keycloak/bin/zentik-start.sh
-# Plain http inside, because the proxy in front ends https. The realm
-# refuses any request that was not https, and Keycloak knows which were
-# from the proxy's X-Forwarded headers: without KC_PROXY_HEADERS nobody
-# could sign in.
+# Plain http inside, because the proxy in front ends https. Keycloak is
+# told to believe that proxy's X-Forwarded headers, as its makers say to
+# behind one; here that decides whose address it records for a sign-in.
 ENV KC_DB=postgres KC_HEALTH_ENABLED=true KC_HTTP_ENABLED=true KC_HTTP_PORT=8080 KC_PROXY_HEADERS=xforwarded
 EXPOSE 8080
 ENTRYPOINT ["/opt/keycloak/bin/zentik-start.sh"]
