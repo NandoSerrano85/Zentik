@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Proves the images a deployment runs, together, behind https: the tracker,
+# the web app and Keycloak in production mode, built from deploy/, with two
+# databases and a proxy standing where a hosting platform's edge stands
+# (deploy/local/compose.yaml). Then the same browser checks that
+# scripts/e2e-keycloak.sh runs.
+#
+#   ./scripts/e2e-deploy.sh
+#
+# Needs Docker with compose, openssl and Node with the web app's packages.
+# Every password, secret and certificate is made here and lives as long as
+# the run. Nothing is published beyond this machine.
+#
+# ZENTIK_DOCKER_BUILD_FLAGS is passed to each "docker build", for a machine
+# that reaches the network through a proxy.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+for tool in docker openssl node; do
+  command -v "$tool" >/dev/null || { echo "$tool is needed" >&2; exit 1; }
+done
+docker compose version >/dev/null 2>&1 || { echo "docker compose is needed" >&2; exit 1; }
+export PORT="${ZENTIK_E2E_DEPLOY_PORT:-18443}"
+if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
+  echo "port $PORT is in use; set ZENTIK_E2E_DEPLOY_PORT" >&2
+  exit 1
+fi
+
+work="$(mktemp -d)"
+compose=(docker compose -f "$PWD/deploy/local/compose.yaml")
+pids=()
+cleanup() {
+  for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+  "${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || echo "could not stop the containers; see: docker compose -p zentik-e2e-deploy ps" >&2
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+random() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+export DB_OWNER_PASSWORD="$(random 16)" ID_DB_PASSWORD="$(random 16)" DB_LOGIN_PASSWORD="$(random 16)"
+export ID_ADMIN_PASSWORD="$(random 16)" OIDC_CLIENT_SECRET="$(random 32)"
+
+# A certificate authority for this run, and one certificate for the three
+# names. The tracker and the web app are told to trust the authority, as
+# they trust the public ones on a deployment; nothing is told to skip the
+# check.
+export CERTS="$work/certs"
+mkdir "$CERTS"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj "/CN=zentik e2e" \
+  -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" \
+  -keyout "$work/ca.key" -out "$CERTS/ca.pem" 2>/dev/null
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=zentik.test" \
+  -keyout "$CERTS/leaf.key" -out "$work/leaf.csr" 2>/dev/null
+printf 'subjectAltName=DNS:zentik.test,DNS:api.zentik.test,DNS:id.zentik.test\nextendedKeyUsage=serverAuth\n' >"$work/leaf.ext"
+openssl x509 -req -in "$work/leaf.csr" -CA "$CERTS/ca.pem" -CAkey "$work/ca.key" -CAcreateserial -days 1 \
+  -extfile "$work/leaf.ext" -out "$CERTS/leaf.pem" 2>/dev/null
+chmod 755 "$CERTS" && chmod 644 "$CERTS"/*
+
+# shellcheck disable=SC2086
+for image in tracker web keycloak; do
+  docker build -q ${ZENTIK_DOCKER_BUILD_FLAGS:-} -f "deploy/$image/Dockerfile" -t "zentik-$image:e2e" . >"$work/build-$image.log" 2>&1 \
+    || { echo "the $image image did not build"; tail -30 "$work/build-$image.log"; exit 1; }
+done
+
+# Keycloak's start script refuses settings that would make a realm that
+# sends people to the wrong place. Each refusal is tried, with every other
+# setting right, and must stop before Keycloak itself starts.
+good=(-e ZENTIK_PUBLIC_URL=https://zentik.test -e ZENTIK_OIDC_CLIENT_ID=zentik-web -e "ZENTIK_OIDC_CLIENT_SECRET=$OIDC_CLIENT_SECRET"
+  -e ZENTIK_OIDC_AUDIENCE=https://api.zentik.test/ -e KC_HOSTNAME=https://id.zentik.test -e KC_DB_URL=jdbc:postgresql://nowhere/none
+  -e KC_DB_USERNAME=nobody -e "KC_DB_PASSWORD=$ID_DB_PASSWORD")
+refused() { # the setting to spoil, what the refusal must say
+  local said
+  if said="$(docker run --rm --network none "${good[@]}" -e "$1" zentik-keycloak:e2e 2>&1)"; then
+    echo "Keycloak started with $1"; exit 1
+  fi
+  case "$said" in
+    "zentik keycloak: $2"*) ;;
+    *) echo "with ${1%%=*} spoiled, Keycloak's start script said: $(echo "$said" | head -3)"; echo "wanted: zentik keycloak: $2"; exit 1 ;;
+  esac
+}
+refused "ZENTIK_PUBLIC_URL=" "ZENTIK_PUBLIC_URL is not set"
+refused "ZENTIK_PUBLIC_URL=http://zentik.test" "ZENTIK_PUBLIC_URL must be https"
+refused "ZENTIK_PUBLIC_URL=https://zentik.test/" "ZENTIK_PUBLIC_URL must be https"
+refused "ZENTIK_PUBLIC_URL=https://*.zentik.test" "ZENTIK_PUBLIC_URL must be https"
+refused "ZENTIK_PUBLIC_URL=https://zentik.test/*" "ZENTIK_PUBLIC_URL must be https"
+refused "ZENTIK_PUBLIC_URL=https://zentik.test https://elsewhere.test" "ZENTIK_PUBLIC_URL must be https"
+refused "KC_HOSTNAME=" "KC_HOSTNAME is not set"
+refused "KC_HOSTNAME=id.zentik.test" "KC_HOSTNAME must be this server's own public address"
+refused "KC_HOSTNAME=http://id.zentik.test" "KC_HOSTNAME must be this server's own public address"
+refused "ZENTIK_OIDC_CLIENT_ID=" "ZENTIK_OIDC_CLIENT_ID is not set"
+refused 'ZENTIK_OIDC_CLIENT_ID=zentik"web' "ZENTIK_OIDC_CLIENT_ID may hold"
+refused "ZENTIK_OIDC_CLIENT_SECRET=" "ZENTIK_OIDC_CLIENT_SECRET is not set"
+refused "ZENTIK_OIDC_CLIENT_SECRET=0123456789abcdef0123456789abcde" "ZENTIK_OIDC_CLIENT_SECRET must be 32 characters or more"
+refused 'ZENTIK_OIDC_CLIENT_SECRET=0123456789abcdef0123456789abcdef"' "ZENTIK_OIDC_CLIENT_SECRET may hold"
+refused 'ZENTIK_OIDC_CLIENT_SECRET=${ZENTIK_PUBLIC_URL}0123456789abcdef0123456789abcdef' "ZENTIK_OIDC_CLIENT_SECRET may hold"
+refused "ZENTIK_OIDC_AUDIENCE=" "ZENTIK_OIDC_AUDIENCE is not set"
+refused 'ZENTIK_OIDC_AUDIENCE=https://api.zentik.test/","x":"' "ZENTIK_OIDC_AUDIENCE may hold"
+refused "ZENTIK_OIDC_AUDIENCE=zentik-web" "ZENTIK_OIDC_AUDIENCE names Zentik's API"
+refused "KC_DB_URL=" "KC_DB_URL is not set"
+refused "KC_DB_USERNAME=" "KC_DB_USERNAME is not set"
+refused "KC_DB_PASSWORD=" "KC_DB_PASSWORD is not set"
+# And with nothing spoiled it gets as far as Keycloak, which then fails for
+# want of a database: the refusals above were the script's, not chance.
+said="$(docker run --rm --network none "${good[@]}" zentik-keycloak:e2e 2>&1 || true)"
+case "$said" in
+  "zentik keycloak:"*) echo "Keycloak's start script refused good settings: $(echo "$said" | head -2)"; exit 1 ;;
+esac
+
+# None of the images runs as root.
+for image in tracker web keycloak; do
+  [ "$(docker run --rm --network none --entrypoint id "zentik-$image:e2e" -u)" != "0" ] || { echo "the $image image runs as root"; exit 1; }
+done
+
+logs() { for s in prepare keycloak tracker web proxy; do echo "--- $s"; "${compose[@]}" logs --no-log-prefix --tail 25 "$s" 2>&1 | grep -v " INFO " | cut -c1-400; done; }
+"${compose[@]}" up -d --wait --quiet-pull >"$work/up.log" 2>&1 || { echo "the stack did not come up"; tail -15 "$work/up.log"; logs; exit 1; }
+
+# The tracker's image listens where others can reach it, which the tracker
+# allows only with a provider. Given development sign-in, and a database it
+# can reach, it must refuse to start and say why.
+# A tracker that did start would serve until stopped, so it is given 30
+# seconds and a name to be stopped by.
+said="$(timeout 30 "${compose[@]}" run --rm --no-deps -T --name zentik-e2e-deploy-dev -e ZENTIK_AUTH=dev -e "ZENTIK_DEV_AUTH_SECRET=$OIDC_CLIENT_SECRET" tracker 2>&1)" && started=1 || started=$?
+case "$started:$said" in
+  1:*"ZENTIK_AUTH=dev serves this machine only"*) ;;
+  *) docker rm -f zentik-e2e-deploy-dev >/dev/null 2>&1 || true
+     echo "the tracker's image, given development sign-in, did not refuse to start. It said: $(echo "$said" | tail -3)"; exit 1 ;;
+esac
+# And the address the database's owner signs in with is not among what the
+# tracker that serves was given.
+"${compose[@]}" exec -T tracker env | grep -q "ZENTIK_MIGRATE_DATABASE_URL\|$DB_OWNER_PASSWORD" \
+  && { echo "the serving tracker holds the database owner's address"; exit 1; }
+
+# One person, and a second application let ask for tokens for the same
+# API: the same two that scripts/e2e-keycloak.sh makes.
+kcadm() { "${compose[@]}" exec -T keycloak /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config >>"$work/kcadm.log" 2>&1 || { tail -5 "$work/kcadm.log"; return 1; }; }
+"${compose[@]}" exec -T -e KC_ADMIN_PW="$ID_ADMIN_PASSWORD" keycloak bash -c \
+  '/opt/keycloak/bin/kcadm.sh config credentials --server http://127.0.0.1:8080 --realm master --user admin --password "$KC_ADMIN_PW" --config /tmp/kcadm.config' >>"$work/kcadm.log" 2>&1 \
+  || { echo "could not sign in to Keycloak as its administrator"; tail -5 "$work/kcadm.log"; exit 1; }
+export ZENTIK_E2E_KC_PASSWORD="$(random 12)"
+kcadm create users -r zentik -s username=ana -s enabled=true -s firstName=Ana -s lastName=Reyes -s email=ana@example.com -s emailVerified=true
+"${compose[@]}" exec -T -e PW="$ZENTIK_E2E_KC_PASSWORD" keycloak bash -c \
+  '/opt/keycloak/bin/kcadm.sh set-password -r zentik --username ana --new-password "$PW" --config /tmp/kcadm.config' >>"$work/kcadm.log" 2>&1
+export ZENTIK_E2E_KC_OTHER_ID="another-application" ZENTIK_E2E_KC_OTHER_SECRET="$(random 32)"
+export ZENTIK_OIDC_AUDIENCE="https://api.zentik.test/"
+"${compose[@]}" exec -T -e ID="$ZENTIK_E2E_KC_OTHER_ID" -e SECRET="$ZENTIK_E2E_KC_OTHER_SECRET" -e AUDIENCE="$ZENTIK_OIDC_AUDIENCE" keycloak bash -c '
+  printf "{\"clientId\":\"%s\",\"protocol\":\"openid-connect\",\"enabled\":true,\"publicClient\":false,\"secret\":\"%s\",\"standardFlowEnabled\":false,\"serviceAccountsEnabled\":true,\"protocolMappers\":[{\"name\":\"api\",\"protocol\":\"openid-connect\",\"protocolMapper\":\"oidc-audience-mapper\",\"config\":{\"included.custom.audience\":\"%s\",\"access.token.claim\":\"true\"}}]}" "$ID" "$SECRET" "$AUDIENCE" >/tmp/other.json
+  /opt/keycloak/bin/kcadm.sh create clients -r zentik -f /tmp/other.json --config /tmp/kcadm.config' >>"$work/kcadm.log" 2>&1 \
+  || { echo "could not make the second application"; tail -5 "$work/kcadm.log"; exit 1; }
+
+"${compose[@]}" logs --no-log-prefix -f tracker >"$work/tracker.log" 2>&1 &
+pids+=($!)
+
+export ZENTIK_PUBLIC_URL="https://zentik.test:$PORT" ZENTIK_TRACKER_URL="https://api.zentik.test:$PORT"
+export ZENTIK_OIDC_ISSUER="https://id.zentik.test:$PORT/realms/zentik" ZENTIK_OIDC_CLIENT_ID="zentik-web"
+# The three names are this machine, for the browser and for the checks'
+# own requests, and both are told which authority signed the certificate.
+export ZENTIK_E2E_ALL_NAMES_ARE="127.0.0.1" NODE_EXTRA_CA_CERTS="$CERTS/ca.pem"
+cd web
+[ -d node_modules ] || npm ci --no-audit --no-fund
+ZENTIK_E2E_TRACKER_LOG="$work/tracker.log" node --test --test-concurrency=1 "e2e/keycloak/signin.spec.mjs" || { cd ..; logs; exit 1; }

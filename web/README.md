@@ -200,7 +200,10 @@ one, run beside Zentik. `deploy/keycloak/zentik-realm.json` sets it up, and
 from that file, in a browser, from the first press of "Sign in" to being
 asked for a password again.
 
-1. Give Keycloak these four in its environment, with the same values this
+1. A deployment builds `deploy/keycloak/Dockerfile`, which does steps 2
+   and 3 itself and refuses to start where the check refuses; see
+   [deploy/README.md](../deploy/README.md). By hand: give Keycloak these
+   four in its environment, with the same values this
    app has: `ZENTIK_PUBLIC_URL`, `ZENTIK_OIDC_CLIENT_ID`,
    `ZENTIK_OIDC_CLIENT_SECRET` and `ZENTIK_OIDC_AUDIENCE`. Keycloak writes
    them into the realm as it reads the file.
@@ -261,9 +264,9 @@ default token life is 86400 seconds and must be lowered, its issuer ends in
 a slash, and whether it writes `azp` is not known here.
 
 **The first sign-in on a new deployment.** Do this before anyone else is
-given the address. `scripts/e2e-keycloak.sh` runs these same steps against
-Keycloak on one machine; a deployment adds a proxy, https and Keycloak's
-production mode, which only the deployment itself can show. Against
+given the address. `scripts/e2e-keycloak.sh` and `scripts/e2e-deploy.sh`
+run these same steps against Keycloak on one machine; a deployment adds a
+real platform's proxy and certificates, which only it can show. Against
 another provider this is the only test there is. It can be tried on one
 machine first: the tracker and this app started as above,
 `ZENTIK_PUBLIC_URL=http://localhost:3000`, and
@@ -290,12 +293,12 @@ check to get past it.
 
 What is known not to be covered:
 
-- **Keycloak as a deployment runs it.** The check runs Keycloak in its
-  development mode, over plain http on one machine, with its database in
-  memory. Production mode, https, a proxy in front and a real database are
-  met for the first time on the deployment. The check is `make
-  e2e-keycloak`, apart from `make e2e`, because it needs a large download
-  and Java; CI runs both.
+- **Keycloak on a hosting platform.** `make e2e-keycloak` runs Keycloak in
+  its development mode over plain http. `scripts/e2e-deploy.sh` runs the
+  same checks against the image a deployment runs: production mode, a
+  PostgreSQL database, and a proxy in front that ends https. Both are on
+  one machine; a real platform's proxy and certificates are met for the
+  first time on the deployment. See [deploy/README.md](../deploy/README.md).
 - **Any provider but Keycloak.** Auth0 was never tried.
 - **Signing out when the provider is down.** The browser is sent to the
   provider all the same and shows that the page could not be opened. The

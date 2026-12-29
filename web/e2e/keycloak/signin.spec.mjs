@@ -7,16 +7,24 @@
 // what a real provider does is what this app and the tracker expect, from
 // the first press of "Sign in" to being asked for a password again.
 //
-// What this cannot show: it runs on this machine over plain http, in
-// Keycloak's development mode, with one person. A deployment runs Keycloak
-// in production mode behind a proxy, which this does not exercise.
+// It runs two ways. scripts/e2e-keycloak.sh starts Keycloak in its
+// development mode over plain http. scripts/e2e-deploy.sh starts the images
+// a deployment runs, Keycloak in production mode among them, behind a proxy
+// that ends https; there the three servers have names of their own, which
+// ZENTIK_E2E_ALL_NAMES_ARE says are this machine.
+//
+// What neither can show: a real hosting platform's proxy, real
+// certificates, and more than one person.
 
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { request } from "node:https";
 import { after, before, test } from "node:test";
 
-import { launch, newPage, unique, violations } from "../helpers.mjs";
+import { chromium } from "playwright";
+
+import { newPage, unique, violations } from "../helpers.mjs";
 
 const BASE = process.env.ZENTIK_PUBLIC_URL;
 const ISSUER = process.env.ZENTIK_OIDC_ISSUER;
@@ -47,6 +55,8 @@ function signInRequest(change = {}) {
   return { verifier, url: `${ISSUER}/protocol/openid-connect/auth?${new URLSearchParams(asked)}` };
 }
 
+const HERE = process.env.ZENTIK_E2E_ALL_NAMES_ARE;
+
 const SESSION = "__Host-zentik_session";
 const host = new URL(BASE).hostname;
 const cookiesOf = async (context) => Object.fromEntries((await context.cookies()).filter((c) => c.domain === host).map((c) => [c.name, c]));
@@ -56,18 +66,56 @@ const claimsOf = (token) => JSON.parse(Buffer.from(token.split(".")[1], "base64u
 const trackerLog = () => readFileSync(process.env.ZENTIK_E2E_TRACKER_LOG, "utf8");
 
 // A request made by the check itself, not the browser. Redirects are not
-// followed.
-async function ask(url, { method = "GET", headers = {}, body } = {}) {
-  const r = await fetch(url, { method, headers, body, redirect: "manual" });
-  return { status: r.status, text: await r.text(), location: r.headers.get("location") ?? "" };
+// followed. Behind https the certificate is checked against the authority
+// made for the run (NODE_EXTRA_CA_CERTS); only where the name leads is
+// given by hand.
+function ask(url, { method = "GET", headers = {}, body } = {}) {
+  if (!HERE) return fetch(url, { method, headers, body, redirect: "manual" }).then(async (r) => ({ status: r.status, text: await r.text(), location: r.headers.get("location") ?? "" }));
+  return new Promise((resolve, reject) => {
+    const req = request(url, { method, headers, lookup: (_name, _options, done) => done(null, [{ address: HERE, family: 4 }]) }, (res) => {
+      let text = "";
+      res.setEncoding("utf8").on("data", (part) => (text += part)).on("end", () => resolve({ status: res.statusCode, text, location: res.headers.location ?? "" }));
+    });
+    req.on("error", reject).end(body === undefined ? undefined : String(body));
+  });
 }
 
 let browser;
 before(async () => {
-  browser = await launch();
+  // Every name is this machine, so nothing goes by way of a proxy.
+  browser = await chromium.launch(HERE ? { args: [`--host-resolver-rules=MAP * ${HERE}`, "--proxy-server=direct://"] } : {});
 });
 after(async () => {
   await browser?.close();
+});
+
+// Behind https the browser is told to take the run's certificate: it has
+// no way to be given the authority. The servers are not told that; they
+// check it.
+async function open() {
+  if (!HERE) return newPage(browser);
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, ignoreHTTPSErrors: true });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  return { page, context, errors };
+}
+
+test("every address Keycloak gives for itself is its public one", async () => {
+  const got = await ask(`${ISSUER}/.well-known/openid-configuration`);
+  assert.equal(got.status, 200);
+  const says = JSON.parse(got.text);
+  assert.equal(says.issuer, ISSUER);
+  for (const name of ["authorization_endpoint", "token_endpoint", "userinfo_endpoint", "end_session_endpoint", "jwks_uri"]) {
+    assert.ok(String(says[name]).startsWith(`${ISSUER}/`), `${name} is ${says[name]}`);
+  }
+  assert.ok(says.code_challenge_methods_supported.includes("S256"));
+  // Behind a proxy that ends https, Keycloak is reached inside over plain
+  // http and must still give its public https address.
+  if (HERE) assert.ok(ISSUER.startsWith("https://"));
 });
 
 async function signInAtKeycloak(page, password = PASSWORD) {
@@ -78,7 +126,7 @@ async function signInAtKeycloak(page, password = PASSWORD) {
 }
 
 test("a wrong password at the provider signs nobody in", async () => {
-  const { page, context } = await newPage(browser);
+  const { page, context } = await open();
   await page.goto(`${BASE}/sign-in`);
   await signInAtKeycloak(page, `${PASSWORD}-wrong`);
   await page.locator("#input-error, .alert-error, [id^=input-error]").first().waitFor();
@@ -90,7 +138,7 @@ test("a wrong password at the provider signs nobody in", async () => {
 });
 
 test("a person signs in at Keycloak, makes a workspace under the name it holds, signs out there too, and is asked again", async () => {
-  const { page, context, errors } = await newPage(browser);
+  const { page, context, errors } = await open();
   await page.goto(`${BASE}/`);
   await page.waitForURL(`${BASE}/sign-in`);
   assert.deepEqual(await page.getByRole("button").allTextContents(), ["Sign in"]);
@@ -120,7 +168,7 @@ test("a person signs in at Keycloak, makes a workspace under the name it holds, 
   await page.waitForURL(/\/w\/[^/]+\/[A-Z]+$/);
   const home = page.url();
   const slug = new URL(home).pathname.split("/")[2];
-  const me = await (await fetch(`${TRACKER}/v1/workspaces/${slug}`, { headers: { authorization: `Bearer ${token}` } })).json();
+  const me = JSON.parse((await ask(`${TRACKER}/v1/workspaces/${slug}`, { headers: { authorization: `Bearer ${token}` } })).text);
   assert.equal(me.me.name, "Ana Reyes");
   assert.equal(me.me.kind, "person");
   await page.getByText("Signed in as Ana Reyes.").waitFor();
@@ -204,7 +252,7 @@ test("a sign-in gives one token, nothing to get another with, and no token that 
   // The web app's own sign-in, made by hand so that Keycloak's whole answer
   // can be read. The browser comes back to the web app, which did not start
   // this sign-in and so turns it away without spending the code.
-  const { page, context } = await newPage(browser);
+  const { page, context } = await open();
   const { verifier, url } = signInRequest();
   const returned = page.waitForRequest((r) => r.url().startsWith(`${CALLBACK}?`));
   await page.goto(url);
@@ -253,20 +301,20 @@ test("a sign-in gives one token, nothing to get another with, and no token that 
 
 test("another application at the same Keycloak, let ask for the same API, gets nothing the tracker takes", async () => {
   // A program with a login of its own, asking for itself: no person signed in.
-  const got = await fetch(`${ISSUER}/protocol/openid-connect/token`, {
+  const got = await ask(`${ISSUER}/protocol/openid-connect/token`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ grant_type: "client_credentials", client_id: process.env.ZENTIK_E2E_KC_OTHER_ID, client_secret: process.env.ZENTIK_E2E_KC_OTHER_SECRET }),
   });
   assert.equal(got.status, 200);
-  const { access_token: token } = await got.json();
+  const { access_token: token } = JSON.parse(got.text);
   const claims = claimsOf(token);
   // Keycloak signed it, for this API: everything but the application is right.
   assert.equal(claims.iss, ISSUER);
   assert.ok([claims.aud].flat().includes(process.env.ZENTIK_OIDC_AUDIENCE));
   assert.equal(claims.azp, process.env.ZENTIK_E2E_KC_OTHER_ID);
   for (const path of ["/v1/me", "/v1/workspaces"]) {
-    const res = await fetch(`${TRACKER}${path}`, { method: path === "/v1/me" ? "GET" : "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: path === "/v1/me" ? undefined : JSON.stringify({ name: "Theirs" }) });
+    const res = await ask(`${TRACKER}${path}`, { method: path === "/v1/me" ? "GET" : "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: path === "/v1/me" ? undefined : JSON.stringify({ name: "Theirs" }) });
     assert.equal(res.status, 401, path);
   }
   // The caller is told nothing; the tracker's log says which rule it was.

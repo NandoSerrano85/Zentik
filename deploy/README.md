@@ -1,0 +1,146 @@
+# Deploying Zentik
+
+What a deployment runs, and how it is proved before anything is hosted.
+Nothing here has been run on a hosting platform yet; "Not proved" below
+says what that leaves open.
+
+## What runs
+
+| Part | Built from | Reached by | Holds |
+| --- | --- | --- | --- |
+| Web app | `deploy/web/Dockerfile` | People, over https | The client secret |
+| Tracker | `deploy/tracker/Dockerfile`, `tracker serve` | The web app and agents, over https | A database login with no rights of its own |
+| Prepare | The tracker's image, `tracker prepare`. Runs once for each deploy and stops | Nobody | The address of the database's owner |
+| Keycloak | `deploy/keycloak/Dockerfile` | People, over https | The client secret, its administrator, its own database's login |
+| Zentik's database | PostgreSQL 16 | The tracker and prepare | |
+| Keycloak's database | PostgreSQL 16, a second server | Keycloak | |
+
+Each image is built from the repository's root, from base images named by
+digest, and none runs as root.
+
+Why two database servers: with one, Keycloak's login and the tracker's
+would be roles on the same server, and keeping each out of the other's
+data would rest on grants nobody tests. With two, neither holds a login to
+the other's.
+
+Why prepare is apart from the tracker: the tracker that serves never holds
+the owner's address. `tracker prepare` migrates, then makes sure the login
+`zentik_login` exists with the password given and nothing but the right to
+become `zentik_app`. If a role of that name already has rights of its own,
+prepare stops and changes nothing. The tracker in turn refuses to serve on
+a login that is a superuser, can bypass row-level security, or owns the
+tables.
+
+## Settings
+
+Every secret is made by the platform or at the moment of deploying. None
+is written in this repository, in a chat or in a ticket.
+
+| Setting | Web | Tracker | Prepare | Keycloak |
+| --- | --- | --- | --- | --- |
+| `ZENTIK_PUBLIC_URL`, the web app's https address | yes | | | yes |
+| `ZENTIK_OIDC_ISSUER`, Keycloak's https address then `/realms/zentik` | yes | yes | | |
+| `ZENTIK_OIDC_AUDIENCE`, a name for Zentik's API | yes | yes | | yes |
+| `ZENTIK_OIDC_CLIENT_ID`, `zentik-web` | yes | yes | | yes |
+| `ZENTIK_OIDC_CLIENT_SECRET`, 32 or more letters and digits | yes | | | yes |
+| `ZENTIK_TRACKER_URL`, the tracker's https address | yes | | | |
+| `ZENTIK_AUTH=oidc` | | yes | | |
+| `ZENTIK_DATABASE_URL`, as `zentik_login` with the password below | | yes | | |
+| `ZENTIK_MIGRATE_DATABASE_URL`, as the database's owner | | never | yes | |
+| `ZENTIK_LOGIN_PASSWORD`, 32 or more letters and digits | | | yes | |
+| `KC_HOSTNAME`, Keycloak's https address | | | | yes |
+| `KC_DB_URL`, `KC_DB_USERNAME`, `KC_DB_PASSWORD` | | | | yes |
+| `KC_BOOTSTRAP_ADMIN_USERNAME`, `KC_BOOTSTRAP_ADMIN_PASSWORD` | | | | first start only |
+
+The tracker's image listens on port 8080, the web app's on 3000 and
+Keycloak's on 8080, all plain http: the platform's proxy ends https and
+tells each in `X-Forwarded` headers what the browser asked for.
+
+Not set on a first deployment, and what that means: without
+`ZENTIK_MCP_TOKEN_SHA256` the tracker's routes for agents refuse everyone,
+and without `ZENTIK_GITHUB_WEBHOOK_SECRET_FILE` its address for GitHub
+does. People can sign in and work; agents and GitHub come after.
+
+## What stops a wrong deployment
+
+Each of these stops the part from starting. None is a warning.
+
+| If | Then | Held by |
+| --- | --- | --- |
+| The tracker is given development sign-in | It does not start: the image listens where others can reach it | `scripts/e2e-deploy.sh` |
+| The tracker is given the owner's database address to serve with | It does not start | `TestAPrivilegedDatabaseLoginIsRefusedOutsideDevelopment`; broken once in `deploy/local/compose.yaml` |
+| The tracker is missing the issuer, the audience or the client ID | It does not start | `TestOIDCFailsAtStartWhenTheIssuerIsWrong` |
+| Prepare is given no owner's address, or a short or odd password | It stops before touching the database | `TestPrepareNeedsTheOwnersAddressAndAPassword`, `TestTheLoginsPasswordIsLongAndPlain` |
+| A role named `zentik_login` already has rights of its own | Prepare stops and leaves it as it was | `TestALoginThatAlreadyHasRightsIsRefused` |
+| Keycloak is given an address that is not https, has a path or a pattern in it, a short secret, or an audience equal to the client ID | It does not start: it would import a realm that sends people to the wrong place | `scripts/e2e-deploy.sh`, 21 refusals |
+| The web app is missing a setting, or has a secret under 32 characters | Sign-in is closed, and its log says which setting | `web/test/oidc.test.ts` |
+
+The password prepare gives the login is never sent to the database server:
+the server is sent what PostgreSQL would have stored for it, so no setting
+of the server's can write the password to a log.
+`TestTheLoginPrepareMakesHasNoRightsOfItsOwn` records everything sent and
+looks for it.
+
+## Proving the images
+
+```sh
+./scripts/e2e-deploy.sh
+```
+
+builds the three images and starts `deploy/local/compose.yaml`: both
+databases, prepare, the tracker, the web app, Keycloak in production mode,
+and a proxy that ends https for three names with a certificate made for
+the run. The tracker and the web app check that certificate against the
+run's authority, as they check public ones on a deployment. Then, in a
+browser:
+
+- every address Keycloak gives for itself is its public https one, as
+  `KC_HOSTNAME` says, though it is reached inside over plain http;
+- a wrong password signs nobody in;
+- a person signs in, makes a workspace under the name Keycloak holds, signs
+  out at both ends and is asked for a password again, with the session
+  cookies `Secure` and `__Host-` over real https;
+- a second application at the same Keycloak gets a token the tracker
+  refuses.
+
+It needs Docker with compose, openssl and Node. CI runs it as a job of its
+own on every pull request.
+
+## After the first start
+
+1. Sign in to Keycloak's admin console, at Keycloak's address, as the
+   bootstrap administrator. Make a permanent administrator with a second
+   factor, sign in as them, and delete the bootstrap one. Keycloak marks
+   the bootstrap account as temporary for this reason.
+2. Add people under the realm `zentik`: Users, then Add user, then set a
+   password under Credentials. There is no self sign-up and no password
+   reset by email.
+3. Follow "The first sign-in on a new deployment" in
+   [web/README.md](../web/README.md).
+
+## Not proved, and known limits
+
+- **A hosting platform.** Its proxy, its certificates, its way of passing
+  settings and its order of starting things are met for the first time on
+  the deployment.
+- **Keycloak's admin console is on the same public address as sign-in.**
+  It is protected by the administrator's password and nothing else until
+  step 1 above is done. Keeping it off the public address needs a proxy
+  that can refuse paths, which is not built.
+- **Keycloak and the proxy's headers.** The image tells Keycloak to believe
+  the proxy's `X-Forwarded` headers, which is what Keycloak's makers say to
+  do behind a proxy that ends https. Here that decides only whose address
+  Keycloak records for a sign-in. Taking the setting out fails no check:
+  it was tried.
+- **The realm file is read once.** Keycloak imports it when the realm does
+  not exist and never again. A later change to the file, or to the client
+  secret, is made in the admin console.
+- **Order.** Nothing makes the tracker wait for prepare. On a first
+  deployment the tracker fails to start until the login exists, and is
+  started again by the platform. On a later one, a new tracker may serve
+  for a moment before a new migration has run.
+- **Backups and upgrades** of either database, and of Keycloak, are the
+  platform's and the owner's. Nothing here does them.
+- **Agents and GitHub** are not connected by this: see "Settings".
+- **Sizes.** The web app's image is about 930 MB; nothing has been done to
+  make it smaller.

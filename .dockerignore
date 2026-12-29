@@ -1,0 +1,9 @@
+# The images are built from the repository's root; see deploy/README.md.
+.git
+**/node_modules
+**/.next
+**/*.tsbuildinfo
+**/.env
+**/.env.*
+prototype
+docs
