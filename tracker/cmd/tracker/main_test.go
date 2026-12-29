@@ -143,3 +143,29 @@ func TestGitHubSecret(t *testing.T) {
 		t.Errorf("the refusal reads: %v", err)
 	}
 }
+
+// prepare takes the owner's address under its own name only, so that the
+// address serve uses is never the owner's by accident, and stops before
+// touching a database when either setting is missing.
+func TestPrepareNeedsTheOwnersAddressAndAPassword(t *testing.T) {
+	for name, env := range map[string][3]string{
+		"no owner's address":       {"", strings.Repeat("a1", 16), "set ZENTIK_MIGRATE_DATABASE_URL"},
+		"no password":              {"postgres://nobody@127.0.0.1:1/none", "", "set ZENTIK_LOGIN_PASSWORD"},
+		"a password that is short": {"postgres://nobody@127.0.0.1:1/none", "short", "ZENTIK_LOGIN_PASSWORD: the login's password must be 32 characters or more"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// What serve uses is set, and must not be taken for the owner's.
+			t.Setenv("ZENTIK_DATABASE_URL", "postgres://nobody@127.0.0.1:1/none")
+			t.Setenv("ZENTIK_MIGRATE_DATABASE_URL", env[0])
+			t.Setenv("ZENTIK_LOGIN_PASSWORD", env[1])
+			var out strings.Builder
+			err := prepare(t.Context(), &out)
+			if err == nil || out.Len() != 0 {
+				t.Fatalf("got %v and output %q, want a refusal and nothing done", err, out.String())
+			}
+			if !strings.Contains(err.Error(), env[2]) {
+				t.Errorf("got %q, want a refusal that says %q", err, env[2])
+			}
+		})
+	}
+}

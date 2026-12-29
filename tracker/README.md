@@ -114,6 +114,27 @@ CREATE ROLE zentik_login LOGIN NOINHERIT PASSWORD '...' IN ROLE zentik_app;
 Then run `migrate` with the owner's address in `ZENTIK_MIGRATE_DATABASE_URL`
 and `serve` with this login's address in `ZENTIK_DATABASE_URL`.
 
+A deployment does both steps with one command, run as the owner before the
+tracker starts:
+
+```sh
+ZENTIK_MIGRATE_DATABASE_URL=postgres://owner... ZENTIK_LOGIN_PASSWORD=... tracker prepare
+```
+
+It migrates, then makes sure `zentik_login` exists, can sign in with the
+password given, and can become `zentik_app` and nothing else. Run again,
+it changes only the password. It gives no role rights and takes none away:
+if a role of that name is already a superuser, can bypass row-level
+security, can create roles or databases, is a member of another role or
+owns a table, it stops and leaves the role as it was. The password is 32
+or more letters and digits, because it goes into the tracker's database
+address. It is never sent to the database server: the server is sent what
+PostgreSQL would have stored for it. `prepare` takes the owner's address
+only as `ZENTIK_MIGRATE_DATABASE_URL`, so that the address `serve` uses is
+never taken for it. `TestTheLoginPrepareMakesHasNoRightsOfItsOwn`,
+`TestALoginThatAlreadyHasRightsIsRefused` and
+`TestTheLoginsPasswordIsLongAndPlain` hold this.
+
 `serve` refuses to start on a login that is a superuser, can bypass
 row-level security, or owns the tables. With `ZENTIK_AUTH=dev` it starts
 and logs a warning instead, so that one local address is enough on a

@@ -32,6 +32,9 @@ import (
 const usage = `Usage: tracker <command>
 
   migrate      Apply database migrations. Connects as the role that owns the schema.
+  prepare      Run before the tracker is deployed, as the role that owns the schema:
+               migrate, then make sure the login serve connects with (zentik_login)
+               exists, has the password given, and has no rights of its own.
   serve        Serve the API.
   add-member   Add a person or an agent to a workspace.
   gate-report  Say what a workspace's history shows for the phase 3 gate: the issues
@@ -50,6 +53,9 @@ Settings come from the environment:
 
   ZENTIK_DATABASE_URL          PostgreSQL address (all commands)
   ZENTIK_MIGRATE_DATABASE_URL  Address for migrate, if it differs from the one above
+  ZENTIK_LOGIN_PASSWORD        The password prepare gives zentik_login: letters and
+                               digits, 32 or more. serve then connects as zentik_login
+                               with it, in ZENTIK_DATABASE_URL
   ZENTIK_LISTEN_ADDR           Where serve listens (default 127.0.0.1:8080)
   ZENTIK_AUTH                  "oidc" or "dev" (serve)
   ZENTIK_OIDC_ISSUER           The provider's issuer address (oidc)
@@ -78,6 +84,8 @@ func main() {
 	switch os.Args[1] {
 	case "migrate":
 		err = migrate(ctx)
+	case "prepare":
+		err = prepare(ctx, os.Stdout)
 	case "serve":
 		err = serve(ctx)
 	case "gate-report":
@@ -128,6 +136,38 @@ func migrate(ctx context.Context) error {
 		fmt.Println("nothing to apply")
 	}
 	return err
+}
+
+// prepare is everything a deployment does as the database's owner, in one
+// command, so that the owner's address is given to this and to nothing
+// that serves. It takes that address under its own name only: the address
+// serve uses must never be the owner's.
+func prepare(ctx context.Context, out io.Writer) error {
+	u := os.Getenv("ZENTIK_MIGRATE_DATABASE_URL")
+	if u == "" {
+		return errors.New("set ZENTIK_MIGRATE_DATABASE_URL to the address of the role that owns the schema")
+	}
+	password := os.Getenv("ZENTIK_LOGIN_PASSWORD")
+	if password == "" {
+		return errors.New("set ZENTIK_LOGIN_PASSWORD to the password for the login serve connects with")
+	}
+	// Before anything is changed: a password that will be refused should
+	// not leave a migrated database and no login.
+	if err := postgres.CheckLoginPassword(password); err != nil {
+		return fmt.Errorf("ZENTIK_LOGIN_PASSWORD: %w", err)
+	}
+	applied, err := postgres.Migrate(ctx, u)
+	for _, name := range applied {
+		fmt.Fprintln(out, "applied", name)
+	}
+	if err != nil {
+		return err
+	}
+	if err := postgres.EnsureLogin(ctx, u, password); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "the login %s is ready\n", postgres.ServeLogin)
+	return nil
 }
 
 func openStore(ctx context.Context) (*postgres.Store, error) {
