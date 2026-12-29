@@ -12,6 +12,7 @@
 // in production mode behind a proxy, which this does not exercise.
 
 import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 
@@ -21,7 +22,30 @@ const BASE = process.env.ZENTIK_PUBLIC_URL;
 const ISSUER = process.env.ZENTIK_OIDC_ISSUER;
 const TRACKER = process.env.ZENTIK_TRACKER_URL;
 const PASSWORD = process.env.ZENTIK_E2E_KC_PASSWORD;
-assert.ok(BASE && ISSUER && TRACKER && PASSWORD, "run this through scripts/e2e-keycloak.sh");
+const CLIENT = process.env.ZENTIK_OIDC_CLIENT_ID;
+const SECRET = process.env.ZENTIK_OIDC_CLIENT_SECRET;
+assert.ok(BASE && ISSUER && TRACKER && PASSWORD && CLIENT && SECRET, "run this through scripts/e2e-keycloak.sh");
+
+const CALLBACK = `${BASE}/sign-in/callback`;
+const form = (fields) => ({ method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields).toString() });
+// A request to sign in as the web app makes it, with one part changed or
+// (given undefined) left out. Redirects are not followed: where Keycloak
+// sends the browser is the answer.
+function signInRequest(change = {}) {
+  const verifier = randomBytes(32).toString("base64url");
+  const asked = {
+    client_id: CLIENT,
+    redirect_uri: CALLBACK,
+    response_type: "code",
+    scope: "openid profile",
+    state: randomBytes(8).toString("hex"),
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    code_challenge_method: "S256",
+    ...change,
+  };
+  for (const name of Object.keys(asked)) if (asked[name] === undefined) delete asked[name];
+  return { verifier, url: `${ISSUER}/protocol/openid-connect/auth?${new URLSearchParams(asked)}` };
+}
 
 const SESSION = "__Host-zentik_session";
 const host = new URL(BASE).hostname;
@@ -30,6 +54,13 @@ const cookiesOf = async (context) => Object.fromEntries((await context.cookies()
 // a token.
 const claimsOf = (token) => JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
 const trackerLog = () => readFileSync(process.env.ZENTIK_E2E_TRACKER_LOG, "utf8");
+
+// A request made by the check itself, not the browser. Redirects are not
+// followed.
+async function ask(url, { method = "GET", headers = {}, body } = {}) {
+  const r = await fetch(url, { method, headers, body, redirect: "manual" });
+  return { status: r.status, text: await r.text(), location: r.headers.get("location") ?? "" };
+}
 
 let browser;
 before(async () => {
@@ -51,6 +82,8 @@ test("a wrong password at the provider signs nobody in", async () => {
   await page.goto(`${BASE}/sign-in`);
   await signInAtKeycloak(page, `${PASSWORD}-wrong`);
   await page.locator("#input-error, .alert-error, [id^=input-error]").first().waitFor();
+  // Its page offers no way to make an account or to reset a password by email.
+  assert.equal(await page.locator('a[href*="registration"], a[href*="reset-credentials"]').count(), 0);
   assert.ok(page.url().startsWith(ISSUER), "the person is still at the provider");
   assert.equal((await cookiesOf(context))[SESSION], undefined);
   await context.close();
@@ -94,6 +127,7 @@ test("a person signs in at Keycloak, makes a workspace under the name it holds, 
   assert.deepEqual(await violations(page), []);
 
   // Signing out: the session here ends, and Keycloak's own does too.
+  assert.equal((await context.cookies()).some((c) => c.name === "KEYCLOAK_IDENTITY"), true, "Keycloak knows this browser before sign-out");
   await page.getByRole("button", { name: /Sign out/ }).click();
   await page.waitForURL(`${BASE}/sign-in`);
   const left = await context.cookies();
@@ -114,6 +148,106 @@ test("a person signs in at Keycloak, makes a workspace under the name it holds, 
   await page.waitForURL(home);
   await page.getByText("Signed in as Ana Reyes.").waitFor();
   assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("the realm lets a person in one way: the web app's, back to the web app's address", async () => {
+  // As the web app asks: Keycloak shows its sign-in page.
+  assert.equal((await ask(signInRequest().url)).status, 200);
+
+  // Each of these it sends back to the web app with an error and no code.
+  for (const [what, change, error] of [
+    ["no PKCE", { code_challenge: undefined, code_challenge_method: undefined }, "invalid_request"],
+    ["PKCE that proves nothing", { code_challenge_method: "plain" }, "invalid_request"],
+    ["a token in the address, with no code", { response_type: "token" }, "unauthorized_client"],
+    ["a session that outlives sign-out", { scope: "openid profile offline_access" }, "invalid_scope"],
+  ]) {
+    const got = await ask(signInRequest(change).url);
+    assert.equal(got.status, 302, `${what}: ${got.status}`);
+    assert.ok(got.location.startsWith(CALLBACK), `${what}: sent to ${got.location}`);
+    const back = new URLSearchParams(got.location.split(/[?#]/)[1]);
+    assert.equal(back.get("error"), error, `${what}: ${got.location}`);
+    assert.equal(back.get("code"), null, what);
+  }
+
+  // And for any other address it sends the browser nowhere at all.
+  for (const address of [`${CALLBACK}/more`, `${CALLBACK}?next=elsewhere`, `${BASE}/sign-in`, `${BASE}/`, "https://elsewhere.example.com/sign-in/callback", CALLBACK.replace("://", "://elsewhere.example.com@"), `${CALLBACK}/../../elsewhere`]) {
+    const got = await ask(signInRequest({ redirect_uri: address }).url);
+    assert.equal(got.status, 400, `${address}: ${got.status}`);
+    assert.equal(got.location, "", address);
+  }
+
+  // The application's secret alone gets nothing: not with a person's
+  // password, and not for the application itself.
+  const token = `${ISSUER}/protocol/openid-connect/token`;
+  for (const [what, fields] of [
+    ["a person's password, sent by the application", { grant_type: "password", username: "ana", password: PASSWORD, scope: "openid" }],
+    ["the application asking for itself", { grant_type: "client_credentials" }],
+  ]) {
+    const got = await ask(token, form({ client_id: CLIENT, client_secret: SECRET, ...fields }));
+    assert.ok(got.status === 400 || got.status === 401, `${what}: ${got.status} ${got.text}`);
+    assert.equal(JSON.parse(got.text).error, "unauthorized_client", `${what}: ${got.text}`);
+    assert.equal(JSON.parse(got.text).access_token, undefined, what);
+  }
+  // That those refusals are about the rule and not a wrong secret: a wrong
+  // secret is answered differently.
+  const wrong = await ask(token, form({ client_id: CLIENT, client_secret: `${SECRET}x`, grant_type: "client_credentials" }));
+  assert.equal(JSON.parse(wrong.text).error, "unauthorized_client");
+  assert.notEqual(JSON.parse(wrong.text).error_description, JSON.parse((await ask(token, form({ client_id: CLIENT, client_secret: SECRET, grant_type: "client_credentials" }))).text).error_description);
+
+  // Nobody makes their own account.
+  const signUp = await ask(signInRequest().url.replace("/auth?", "/registrations?"));
+  assert.ok(signUp.status >= 400, `the sign-up address answered ${signUp.status}`);
+});
+
+test("a sign-in gives one token, nothing to get another with, and no token that ends later than 12 hours after the password", async () => {
+  // The web app's own sign-in, made by hand so that Keycloak's whole answer
+  // can be read. The browser comes back to the web app, which did not start
+  // this sign-in and so turns it away without spending the code.
+  const { page, context } = await newPage(browser);
+  const { verifier, url } = signInRequest();
+  const returned = page.waitForRequest((r) => r.url().startsWith(`${CALLBACK}?`));
+  await page.goto(url);
+  await page.locator("#username").fill("ana");
+  await page.locator("#password").fill(PASSWORD);
+  await page.locator("#kc-login").click();
+  const back = (await returned).url();
+  const code = new URL(back).searchParams.get("code");
+  assert.ok(code, `Keycloak sent the browser to ${back}`);
+
+  const got = await ask(`${ISSUER}/protocol/openid-connect/token`, form({ grant_type: "authorization_code", code, redirect_uri: CALLBACK, client_id: CLIENT, client_secret: SECRET, code_verifier: verifier }));
+  assert.equal(got.status, 200, got.text);
+  const answer = JSON.parse(got.text);
+  assert.deepEqual(Object.keys(answer).filter((name) => name.endsWith("_token")).sort(), ["access_token", "id_token"], "no refresh token");
+  assert.equal(answer.refresh_expires_in ?? 0, 0);
+  const claims = claimsOf(answer.access_token);
+  // To the second: Keycloak ends the token with its own session, which
+  // began a moment before the token was made.
+  assert.ok(claims.exp - claims.iat <= 43_200 && claims.exp - claims.iat >= 43_190, `the token lives ${claims.exp - claims.iat} seconds`);
+  assert.equal(claims.azp, CLIENT);
+  assert.equal(claims.name, "Ana Reyes");
+  // Nothing the app does not use rides in the cookie.
+  assert.equal(claims.email, undefined);
+  assert.equal(claims.realm_access, undefined);
+
+  // The code was for one use, and the proof of who asked is checked.
+  const again = await ask(`${ISSUER}/protocol/openid-connect/token`, form({ grant_type: "authorization_code", code, redirect_uri: CALLBACK, client_id: CLIENT, client_secret: SECRET, code_verifier: verifier }));
+  assert.equal(JSON.parse(again.text).error, "invalid_grant");
+
+  // Keycloak still knows this browser, so a second sign-in asks for no
+  // password. The token it gives must end when the first does: 12 hours
+  // after the password was typed, however many times the app comes back.
+  await page.waitForTimeout(2500);
+  const later = signInRequest();
+  const returnedAgain = page.waitForRequest((r) => r.url().startsWith(`${CALLBACK}?`));
+  await page.goto(later.url);
+  const laterCode = new URL((await returnedAgain).url()).searchParams.get("code");
+  assert.ok(laterCode);
+  const second = await ask(`${ISSUER}/protocol/openid-connect/token`, form({ grant_type: "authorization_code", code: laterCode, redirect_uri: CALLBACK, client_id: CLIENT, client_secret: SECRET, code_verifier: later.verifier }));
+  assert.equal(second.status, 200, second.text);
+  const laterClaims = claimsOf(JSON.parse(second.text).access_token);
+  assert.ok(laterClaims.iat >= claims.iat + 2, "the second token was made later");
+  assert.ok(laterClaims.exp <= claims.exp, `a token got ${laterClaims.iat - claims.iat} seconds later ends ${laterClaims.exp - claims.exp} seconds after the first`);
   await context.close();
 });
 

@@ -8,9 +8,11 @@
 #   export KEYCLOAK_HOME=/path/to/keycloak-26.x     # unpacked; needs Java 21
 #   ./scripts/e2e-keycloak.sh
 #
-# Nothing is written into KEYCLOAK_HOME: Keycloak runs from a folder made
-# for this run, with its database in memory. Every password and secret is
-# made here and lives only as long as the run.
+# Nothing is written into KEYCLOAK_HOME: Keycloak is copied to a folder
+# made for this run, and runs there with its database in memory. Every
+# password and secret is made here, lives only as long as the run, and is
+# given to a program in a file or its environment, never as an argument
+# others on this machine could read.
 #
 # ZENTIK_E2E_SKIP_BUILD=1 uses the web app as scripts/e2e.sh last built it.
 set -euo pipefail
@@ -53,17 +55,57 @@ export ZENTIK_OIDC_CLIENT_SECRET
 export ZENTIK_PUBLIC_URL="http://127.0.0.1:$WEB_PORT"
 export ZENTIK_TRACKER_URL="http://127.0.0.1:$API_PORT"
 unset ZENTIK_DEV_SIGNIN ZENTIK_DEV_AUTH_SECRET ZENTIK_INSECURE_COOKIE ZENTIK_APPROVALS_URL
+# Plain http, which Keycloak allows the realm only from this machine and
+# only when told to.
+export ZENTIK_KEYCLOAK_SSL="external"
 
-# Keycloak, from a folder of its own that points at the one given. Its
-# start script finds its home from where the script itself really is, so
-# that part is copied and the rest is linked.
+# Keycloak writes four of these settings into the realm as it imports it,
+# and would import a missing or malformed one without a word. The check
+# that stops that is tried first: each setting spoiled in turn, with every
+# other one right.
+refused() { # the setting to spoil, what the refusal must say
+  local said
+  if said="$(env "$1" deploy/keycloak/check-settings.sh 2>&1)"; then
+    echo "check-settings.sh accepted $1"; exit 1
+  fi
+  [ "${said#"zentik keycloak: $2"}" != "$said" ] || { echo "with ${1%%=*} spoiled, check-settings.sh said: $said"; echo "wanted: zentik keycloak: $2"; exit 1; }
+}
+refused "ZENTIK_OIDC_CLIENT_SECRET=" "ZENTIK_OIDC_CLIENT_SECRET is not set"
+refused "ZENTIK_OIDC_CLIENT_SECRET=0123456789abcdef0123456789abcde" "ZENTIK_OIDC_CLIENT_SECRET must be 32 characters or more"
+refused 'ZENTIK_OIDC_CLIENT_SECRET=0123456789abcdef0123456789abcdef"' "ZENTIK_OIDC_CLIENT_SECRET may hold"
+refused 'ZENTIK_OIDC_CLIENT_SECRET=${ZENTIK_PUBLIC_URL}0123456789abcdef0123456789abcdef' "ZENTIK_OIDC_CLIENT_SECRET may hold"
+refused "ZENTIK_PUBLIC_URL=" "ZENTIK_PUBLIC_URL is not set"
+refused "ZENTIK_PUBLIC_URL=http://zentik.example.com" "ZENTIK_KEYCLOAK_SSL=external is for trying Keycloak on this machine"
+refused "ZENTIK_PUBLIC_URL=https://zentik.example.com" "ZENTIK_KEYCLOAK_SSL=external is for trying Keycloak on this machine"
+refused "ZENTIK_PUBLIC_URL=http://127.0.0.1:3000/" "ZENTIK_KEYCLOAK_SSL=external is for trying Keycloak on this machine"
+refused "ZENTIK_PUBLIC_URL=http://127.0.0.1:3000/*" "ZENTIK_KEYCLOAK_SSL=external is for trying Keycloak on this machine"
+refused "ZENTIK_PUBLIC_URL=http://127.0.0.1.example.com" "ZENTIK_KEYCLOAK_SSL=external is for trying Keycloak on this machine"
+refused "ZENTIK_KEYCLOAK_SSL=none" "ZENTIK_KEYCLOAK_SSL is"
+refused "ZENTIK_KEYCLOAK_SSL=all" "ZENTIK_PUBLIC_URL must be https"
+refused "ZENTIK_KEYCLOAK_SSL=" "ZENTIK_PUBLIC_URL must be https"
+refused "ZENTIK_OIDC_CLIENT_ID=" "ZENTIK_OIDC_CLIENT_ID is not set"
+refused 'ZENTIK_OIDC_CLIENT_ID=zentik"web' "ZENTIK_OIDC_CLIENT_ID may hold"
+refused "ZENTIK_OIDC_AUDIENCE=" "ZENTIK_OIDC_AUDIENCE is not set"
+refused 'ZENTIK_OIDC_AUDIENCE=https://zentik.example.com/api","x":"' "ZENTIK_OIDC_AUDIENCE may hold"
+refused "ZENTIK_OIDC_AUDIENCE=$ZENTIK_OIDC_CLIENT_ID" "ZENTIK_OIDC_AUDIENCE names Zentik's API"
+# For a deployment, where plain http is refused whatever the address.
+for url in "http://zentik.example.com" "https://zentik.example.com/" "https://*.example.com" "https://zentik.example.com/*" "https://zentik.example.com https://elsewhere.example.com" "http://127.0.0.1:3000"; do
+  said="$(env ZENTIK_KEYCLOAK_SSL=all "ZENTIK_PUBLIC_URL=$url" deploy/keycloak/check-settings.sh 2>&1)" && { echo "check-settings.sh accepted $url for a deployment"; exit 1; }
+  [ "${said#"zentik keycloak: ZENTIK_PUBLIC_URL must be https"}" != "$said" ] || { echo "for $url, check-settings.sh said: $said"; exit 1; }
+done
+env ZENTIK_KEYCLOAK_SSL=all ZENTIK_PUBLIC_URL=https://zentik.example.com deploy/keycloak/check-settings.sh
+env -u ZENTIK_KEYCLOAK_SSL ZENTIK_PUBLIC_URL=https://zentik.example.com:8443 deploy/keycloak/check-settings.sh
+deploy/keycloak/check-settings.sh
+
+# Keycloak, copied whole to a folder of its own: it rewrites files under
+# its lib folder as it starts, and the one given must stay as it was.
 kc="$work/keycloak"
 mkdir -p "$kc/data/import"
-cp -R "$KEYCLOAK_HOME/bin" "$kc/bin"
-for part in lib conf providers themes; do ln -s "$(cd "$KEYCLOAK_HOME" && pwd)/$part" "$kc/$part"; done
+for part in bin lib conf providers themes; do cp -R "$KEYCLOAK_HOME/$part" "$kc/$part"; done
 cp deploy/keycloak/zentik-realm.json "$kc/data/import/"
 admin_password="$(random 16)"
-KC_BOOTSTRAP_ADMIN_USERNAME=admin KC_BOOTSTRAP_ADMIN_PASSWORD="$admin_password" \
+# Keycloak is given what it needs and not the test database's address.
+env -u ZENTIK_TEST_DATABASE_URL KC_BOOTSTRAP_ADMIN_USERNAME=admin KC_BOOTSTRAP_ADMIN_PASSWORD="$admin_password" \
   "$kc/bin/kc.sh" start-dev --db dev-mem --import-realm --http-host 127.0.0.1 --http-port "$PROVIDER_PORT" >"$work/keycloak.log" 2>&1 &
 pids+=($!)
 
@@ -90,12 +132,20 @@ grep -q "Importing from directory $kc/" "$work/keycloak.log" || { echo "Keycloak
 # One person, and a second application with a login of its own that is let
 # ask for tokens for the same API. The second is the test of the tracker's
 # rule that only the web app's tokens are taken.
-admin() { "$kc/bin/kcadm.sh" "$@" --config "$work/kcadm.config" >>"$work/kcadm.log" 2>&1 || { tail -5 "$work/kcadm.log"; return 1; }; }
-admin config credentials --server "http://127.0.0.1:$PROVIDER_PORT" --realm master --user admin --password "$admin_password"
+kcadm() { "$kc/bin/kcadm.sh" "$@" --config "$work/kcadm.config"; }
+admin() { kcadm "$@" >>"$work/kcadm.log" 2>&1 || { tail -5 "$work/kcadm.log"; return 1; }; }
+KC_CLI_PASSWORD="$admin_password" admin config credentials --server "http://127.0.0.1:$PROVIDER_PORT" --realm master --user admin
 ZENTIK_E2E_KC_PASSWORD="$(random 12)"
 export ZENTIK_E2E_KC_PASSWORD
 admin create users -r zentik -s username=ana -s enabled=true -s firstName=Ana -s lastName=Reyes -s email=ana@example.com -s emailVerified=true
-admin set-password -r zentik --username ana --new-password "$ZENTIK_E2E_KC_PASSWORD"
+ana="$(kcadm get users -r zentik -q exact=true -q username=ana --fields id --format csv --noquotes 2>>"$work/kcadm.log")"
+# The realm's rule for passwords holds: one of 11 characters is refused.
+printf '{"type":"password","temporary":false,"value":"%s"}' "$(random 5)a" >"$work/short.json"
+if kcadm update "users/$ana/reset-password" -r zentik -n -f "$work/short.json" >>"$work/kcadm.log" 2>&1; then
+  echo "Keycloak took a password of 11 characters"; exit 1
+fi
+printf '{"type":"password","temporary":false,"value":"%s"}' "$ZENTIK_E2E_KC_PASSWORD" >"$work/password.json"
+admin update "users/$ana/reset-password" -r zentik -n -f "$work/password.json"
 export ZENTIK_E2E_KC_OTHER_ID="another-application"
 ZENTIK_E2E_KC_OTHER_SECRET="$(random 32)"
 export ZENTIK_E2E_KC_OTHER_SECRET
@@ -107,7 +157,9 @@ cat >"$work/other.json" <<JSON
 JSON
 admin create clients -r zentik -f "$work/other.json"
 
-ZENTIK_DATABASE_URL="postgres://$login:$password@$rest" ZENTIK_AUTH=oidc ZENTIK_LISTEN_ADDR="127.0.0.1:$API_PORT" \
+# The tracker has no use for the client secret, and is not given it.
+env -u ZENTIK_OIDC_CLIENT_SECRET -u ZENTIK_E2E_KC_PASSWORD -u ZENTIK_E2E_KC_OTHER_SECRET -u ZENTIK_TEST_DATABASE_URL \
+  ZENTIK_DATABASE_URL="postgres://$login:$password@$rest" ZENTIK_AUTH=oidc ZENTIK_LISTEN_ADDR="127.0.0.1:$API_PORT" \
   "$work/tracker" serve >"$work/tracker.log" 2>&1 &
 pids+=($!)
 
@@ -116,7 +168,8 @@ cd web
 if [ "${ZENTIK_E2E_SKIP_BUILD:-}" != "1" ] || [ ! -d .next ]; then
   npx next build >"$work/build.log" 2>&1 || { cat "$work/build.log"; exit 1; }
 fi
-node node_modules/next/dist/bin/next start -H 127.0.0.1 -p "$WEB_PORT" >"$work/web.log" 2>&1 &
+env -u ZENTIK_TEST_DATABASE_URL -u ZENTIK_E2E_KC_PASSWORD -u ZENTIK_E2E_KC_OTHER_SECRET \
+  node node_modules/next/dist/bin/next start -H 127.0.0.1 -p "$WEB_PORT" >"$work/web.log" 2>&1 &
 pids+=($!)
 
 up=""

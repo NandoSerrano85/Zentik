@@ -90,9 +90,10 @@ the tracker starts, so a wrong value stops it there.
 `TestOIDCAcceptsAGoodTokenAndRefusesTheRest` and
 `TestOIDCFailsAtStartWhenTheIssuerIsWrong` hold the first five, and the
 sentence for each refusal, with tokens made for the tests.
-`scripts/e2e-keycloak.sh` holds them against tokens from a real Keycloak:
-a person's is taken, and one that a second application at the same
-Keycloak obtained for the same API is refused.
+`scripts/e2e-keycloak.sh` adds what a real Keycloak's tokens show, which is
+less: a person's token is taken, one that a second application at the same
+Keycloak obtained for the same API is refused, and with the realm set to
+give 24-hour tokens nobody can sign in.
 
 `migrate` connects as the role that owns the schema and creates a second
 role, `zentik_app`, with no login and the least it needs. `serve` switches

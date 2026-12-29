@@ -196,33 +196,60 @@ provider, which refuses the callback address, and nobody is signed in.
 
 **Setting up Keycloak.** Keycloak is the provider chosen: an open-source
 one, run beside Zentik. `deploy/keycloak/zentik-realm.json` sets it up, and
-`scripts/e2e-keycloak.sh` proves that set-up against a real Keycloak (26.8),
-in a browser, from the first press of "Sign in" to being asked for a
-password again.
+`scripts/e2e-keycloak.sh` signs in through a real Keycloak (26.8) set up
+from that file, in a browser, from the first press of "Sign in" to being
+asked for a password again.
 
-1. Start Keycloak with `--import-realm` and that file in its `data/import`
-   folder, and these four in its environment, with the same values this app
-   has: `ZENTIK_PUBLIC_URL`, `ZENTIK_OIDC_CLIENT_ID`,
+1. Give Keycloak these four in its environment, with the same values this
+   app has: `ZENTIK_PUBLIC_URL`, `ZENTIK_OIDC_CLIENT_ID`,
    `ZENTIK_OIDC_CLIENT_SECRET` and `ZENTIK_OIDC_AUDIENCE`. Keycloak writes
-   them into the realm as it reads the file. A realm that already exists is
-   left as it is.
-2. `ZENTIK_OIDC_ISSUER` is Keycloak's address, then `/realms/zentik`, with
+   them into the realm as it reads the file.
+2. Run `deploy/keycloak/check-settings.sh` with those settings, and go on
+   only if it says nothing. Keycloak does not check them: with no client
+   secret set it imports the realm with the text
+   `${ZENTIK_OIDC_CLIENT_SECRET}` as the secret, which anyone can read in
+   the file, and starts without a word.
+3. Start Keycloak with `--import-realm` and the file in its `data/import`
+   folder. It imports the realm once. A realm that already exists is left
+   as it is, so one imported wrongly has to be deleted in the admin
+   console, not restarted, and a later change to the secret is made there.
+4. `ZENTIK_OIDC_ISSUER` is Keycloak's address, then `/realms/zentik`, with
    no slash after it.
-3. Add people in Keycloak's admin console, under the realm `zentik`. Nobody
+5. Add people in Keycloak's admin console, under the realm `zentik`. Nobody
    can make their own account: the file turns sign-ups off.
 
-What the file sets, and why each matters here:
+What the file sets, why, and what holds each. "Checked" means it was
+broken once in the file and `scripts/e2e-keycloak.sh` failed.
 
-| In the file | Why |
-| --- | --- |
-| Tokens and sessions last 43200 seconds | Keycloak's own default for a token is five minutes, and a session here lasts as long as its token. Longer than 43200 and nobody can sign in: the tracker refuses the token |
-| An audience mapper naming `ZENTIK_OIDC_AUDIENCE` | Without it Keycloak's token is not for Zentik's API, and the tracker refuses it |
-| The callback and the sign-out address, and no others | Keycloak sends a person back only to these |
-| PKCE with S256 required; no password grant, no implicit flow, no login for the application itself | The one way in is the one this app uses |
-| Sign-ups and password reset by email off; lockout after repeated wrong passwords on; passwords of 12 characters or more | Who has an account is decided in the admin console |
+| In the file | Why | Held |
+| --- | --- | --- |
+| The web app's token lasts 43200 seconds, and Keycloak's own session ends 43200 seconds after the password was typed | Keycloak's default for a token is five minutes, and a session here lasts as long as its token. Keycloak ends every token with its session, so a second sign-in in the same session, which asks for no password, gets a token that ends when the first does. Other applications in the realm, the admin console's among them, keep the five minutes | Checked: the token's setting too short; the session's longer, shorter and left out. The token's setting made longer changes nothing while the session's stands |
+| An audience mapper naming `ZENTIK_OIDC_AUDIENCE` | Without it Keycloak's token is not for Zentik's API, and the tracker refuses it | Checked |
+| The callback and the sign-out address, and no others | Keycloak sends a person back only to these | Checked: seven other addresses are tried and refused |
+| PKCE with S256 required; no password grant, no implicit flow, no login for the application itself | The one way in is the one this app uses | Checked, each |
+| No refresh token, and no "offline" session | A session ends when its token does. With Keycloak's defaults a sign-in also gives a token that fetches new ones for 12 hours, and on request one that does so for 30 days and outlives sign-out. This app asks for neither; now Keycloak refuses to give them | Checked, each |
+| Only the name is in the token: no email, no roles | The token is in a cookie, and nothing reads more | Checked |
+| Sign-ups and password reset by email off; passwords of 12 characters or more | Who has an account is decided in the admin console | Checked, each |
+| https required for every request, unless `ZENTIK_KEYCLOAK_SSL=external` is given with an address on this machine | Keycloak's default lets plain http through from private addresses, which behind a proxy can be every request | The settings check is tested. That Keycloak then refuses plain http is not: the check here runs over plain http |
+| Lockout after repeated wrong passwords: Keycloak's defaults, 30 wrong in a row, then up to 15 minutes | Slows guessing | Not checked |
 
-Each of the first three, the client secret and the callback address was
-broken once in the file to see the checks fail.
+Two lines in the file say what is meant and change nothing if taken out,
+which was tried: `optionalClientScopes` is already empty once the default
+scopes are named, and `fullScopeAllowed` has nothing to allow while the
+token carries no roles.
+
+What the file leaves as Keycloak has it, and is known:
+
+- Keycloak's own applications in the realm stay as they are. Its command
+  line's (`admin-cli`) takes a person's password directly; the token it
+  gives is not for Zentik's API and the tracker refuses it.
+- A person can open Keycloak's account page and change their own name
+  there. Zentik asks for the name once, at their first workspace.
+- Keycloak keeps no record of sign-ins or of administrators' changes.
+  Turning that on stores each person's address with each sign-in, for as
+  long as it is set to; it is the owner's to decide.
+- Keycloak asks `config.liquibase.com` something each time it starts. It
+  is its database library's doing, not this file's.
 
 **Another provider.** The code names no provider, so any that follows the
 standard needs settings and no code. What it must do: publish an
@@ -247,9 +274,9 @@ from plain http, even on this machine, cannot hold the session.
 
 | Step | What should happen | If not |
 | --- | --- | --- |
-| Start the tracker | It starts | It names the setting that is wrong. "read the provider's configuration" means `ZENTIK_OIDC_ISSUER` is not the tenant's address with its final slash |
+| Start the tracker | It starts | It names the setting that is wrong. "read the provider's configuration" means `ZENTIK_OIDC_ISSUER` is not the provider's address exactly as it writes it: Keycloak's has no slash at the end |
 | Open `/sign-in` | One "Sign in" button | "Sign-in is set up wrongly": the reason is in this app's log, once |
-| Press it | The provider's own sign-in page | "not set up to work together": this app's log names what the tenant's description lacks, such as `end_session_endpoint`. An error page at the provider: the callback address is not allowed there |
+| Press it | The provider's own sign-in page | "not set up to work together": this app's log names what the provider's description of itself lacks, such as `end_session_endpoint`. An error page at the provider: the callback address is not allowed there |
 | Sign in there | The set-up page, or a workspace | "not set up to work together": this app's log says whether the token was opaque (no API with that identifier), too long, or lasts over 12 hours. "did not accept it": the **tracker's** log says why, in one line beginning "a sign-in token was refused": the audience or issuer, the lifetime, the clock, or `azp` |
 | Make a workspace | The workspace opens, and shows your name as the provider has it | "did not say what to call you": the provider's user-info gave no name. An email address in place of a name: that is what the account holds |
 | Sign out | The provider's sign-out, then `/sign-in` | An error page at the provider: the sign-out address is not allowed there. A page asking you to confirm: the provider did not take the ID token as proof |
@@ -331,8 +358,9 @@ database login it makes.
 `make e2e-keycloak` does the same against a real Keycloak, and runs
 `e2e/keycloak/signin.spec.mjs`. It needs Java 21. `scripts/keycloak.sh`
 fetches Keycloak once, 174 MB, and checks it against the digest it keeps;
-`KEYCLOAK_HOME` names one already unpacked instead. Nothing is written
-into that folder. CI runs it on every pull request.
+`KEYCLOAK_HOME` names one already unpacked instead. That folder is copied
+for each run and left as it was: Keycloak rewrites its own files as it
+starts. CI runs it on every pull request.
 
 - `e2e/keyboard.spec.mjs`: sign in, create, move, block and finish an issue
   with key presses alone, then approve, reject with a note, answer and take

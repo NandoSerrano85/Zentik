@@ -1,12 +1,12 @@
 {
   "realm": "zentik",
   "enabled": true,
+  "sslRequired": "${ZENTIK_KEYCLOAK_SSL:all}",
   "registrationAllowed": false,
   "resetPasswordAllowed": false,
   "rememberMe": false,
   "bruteForceProtected": true,
   "passwordPolicy": "length(12) and notUsername",
-  "accessTokenLifespan": 43200,
   "ssoSessionIdleTimeout": 43200,
   "ssoSessionMaxLifespan": 43200,
   "clients": [
@@ -22,10 +22,14 @@
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
       "fullScopeAllowed": false,
+      "defaultClientScopes": ["basic", "profile"],
+      "optionalClientScopes": [],
       "redirectUris": ["${ZENTIK_PUBLIC_URL}/sign-in/callback"],
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "${ZENTIK_PUBLIC_URL}/sign-in"
+        "post.logout.redirect.uris": "${ZENTIK_PUBLIC_URL}/sign-in",
+        "access.token.lifespan": "43200",
+        "use.refresh.tokens": "false"
       },
       "protocolMappers": [
         {
