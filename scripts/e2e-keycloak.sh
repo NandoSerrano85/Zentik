@@ -18,7 +18,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-: "${ZENTIK_TEST_DATABASE_URL:?set ZENTIK_TEST_DATABASE_URL to a PostgreSQL 16 database for tests}"
+: "${ZENTIK_TEST_DATABASE_URL:?set ZENTIK_TEST_DATABASE_URL to a PostgreSQL database for tests, 16 or newer}"
 : "${KEYCLOAK_HOME:?set KEYCLOAK_HOME to an unpacked Keycloak (keycloak.org/downloads)}"
 [ -x "$KEYCLOAK_HOME/bin/kc.sh" ] || { echo "KEYCLOAK_HOME has no bin/kc.sh" >&2; exit 1; }
 command -v psql >/dev/null || { echo "psql is needed to make the tracker's database login" >&2; exit 1; }

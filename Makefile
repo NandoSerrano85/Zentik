@@ -1,4 +1,4 @@
-# Checks and local runs. The database ones need PostgreSQL 16:
+# Checks and local runs. The database ones need PostgreSQL 16 or newer (CI runs 18):
 #   export ZENTIK_TEST_DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/zentik_test?sslmode=disable'
 
 .PHONY: test test-tracker test-web e2e e2e-keycloak dev

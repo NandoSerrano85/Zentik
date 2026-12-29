@@ -12,8 +12,8 @@ says what that leaves open.
 | Tracker | `deploy/tracker/Dockerfile`, `tracker serve` | The web app and agents, over https | A database login with no rights of its own |
 | Prepare | The tracker's image, `tracker prepare`. Runs once for each deploy and stops | Nobody | The address of the database's owner |
 | Keycloak | `deploy/keycloak/Dockerfile` | People, over https | The client secret, its administrator, its own database's login |
-| Zentik's database | PostgreSQL 16 | The tracker and prepare | |
-| Keycloak's database | PostgreSQL 16, a second server | Keycloak | |
+| Zentik's database | PostgreSQL 18 | The tracker and prepare | |
+| Keycloak's database | PostgreSQL 18, a second server | Keycloak | |
 
 Each image is built from the repository's root, from base images named by
 digest, and none runs as root.

@@ -3,7 +3,7 @@
 # server's approval service and the web app, with the development sign-in
 # (a name, no password).
 #
-#   ZENTIK_DATABASE_URL   a PostgreSQL 16 database you may create tables in
+#   ZENTIK_DATABASE_URL   a PostgreSQL database, 16 or newer, you may create tables in
 #   ZENTIK_SEED=1         also add the invented "Sample team" workspace
 #
 # Then open http://127.0.0.1:3000. With the sample data, sign in as "Ana".

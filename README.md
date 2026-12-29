@@ -252,7 +252,7 @@ issue back from it.
 
 ## Run it
 
-You need Go 1.26 or newer, Node 22.18 or newer, and PostgreSQL 16. The MCP
+You need Go 1.26 or newer, Node 22.18 or newer, and PostgreSQL 16 or newer; CI and the deployment run 18. The MCP
 server is built from [its own repository](https://github.com/NandoSerrano85/permission-aware-MCP-server)
 at the commit named in `scripts/mcp-server.ref`; it asks for a newer Go,
 which the Go command downloads by itself.

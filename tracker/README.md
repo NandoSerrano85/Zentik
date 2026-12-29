@@ -1,7 +1,7 @@
 # Tracker API
 
 The service that owns issues: workspaces, projects, issues with criteria and
-blockers, comments, history, and Jira CSV import. Go, PostgreSQL 16.
+blockers, comments, history, and Jira CSV import. Go, PostgreSQL 16 or newer; CI and the deployment run 18.
 
 This is phase 1 of [the design doc](../docs/design-doc.md). Claims,
 proposals and GitHub are later phases; their tables exist and nothing writes

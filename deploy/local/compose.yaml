@@ -17,7 +17,7 @@ x-oidc: &oidc
 
 services:
   db:
-    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
     environment:
       POSTGRES_PASSWORD: ${DB_OWNER_PASSWORD}
     healthcheck:
@@ -28,7 +28,7 @@ services:
   # Keycloak's own database: a second server, so that neither Keycloak nor
   # the tracker holds a login to the other's data.
   id-db:
-    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
     environment:
       POSTGRES_PASSWORD: ${ID_DB_PASSWORD}
     healthcheck:
