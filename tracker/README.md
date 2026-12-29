@@ -33,7 +33,7 @@ go run ./cmd/tracker migrate
 ```
 
 ```bash
-ZENTIK_AUTH=oidc ZENTIK_OIDC_ISSUER=https://your-tenant.eu.auth0.com/ ZENTIK_OIDC_AUDIENCE=https://zentik.example.com/api ZENTIK_OIDC_CLIENT_ID=the-web-apps-client-id go run ./cmd/tracker serve
+ZENTIK_AUTH=oidc ZENTIK_OIDC_ISSUER=https://id.example.com/realms/zentik ZENTIK_OIDC_AUDIENCE=https://zentik.example.com/api ZENTIK_OIDC_CLIENT_ID=zentik-web go run ./cmd/tracker serve
 ```
 
 `go run ./cmd/tracker help` lists every command and setting.
@@ -45,23 +45,23 @@ by `ZENTIK_OIDC_CLIENT_ID`. All three settings are needed: with one missing
 the tracker does not start. The issuer is checked against the provider when
 the tracker starts, so a wrong value stops it there.
 
-- **The issuer is written exactly as the provider writes it.** Auth0's ends
-  in a slash: `https://your-tenant.eu.auth0.com/`. Without the slash the
-  tracker does not start.
+- **The issuer is written exactly as the provider writes it.** Keycloak's
+  is its address and `/realms/zentik`, with no slash at the end; some
+  providers' end in one. Written any other way, the tracker does not start.
 - **The audience is the identifier of the API**, the name Zentik's API was
   given at the provider, such as `https://zentik.example.com/api`. It is not
   the web app's client ID. The ID token a sign-in also produces names the
   web app, so the tracker refuses it.
 - **A person's sign-in subject is the issuer, a bar, and the provider's own
-  identifier for them**: `https://your-tenant.eu.auth0.com/|auth0|6502f1c0…`.
+  identifier for them**: `https://id.example.com/realms/zentik|d158cfef-938c-…`.
   That whole text is what `add-member --subject` takes. The identifier is
   shown beside each person in the provider's list of users.
 
 - **A token may live 12 hours at most**, from when it was issued to when it
   expires. A token cannot be taken back, so a copy of one works until it
-  expires; this is how long that can be. Auth0's default for an API is 24
-  hours, so the API's token lifetime must be set to 43200 seconds or less
-  there, or the tracker refuses every token. The life is counted from the
+  expires; this is how long that can be. The provider must be set to give
+  tokens of 43200 seconds or less, or the tracker refuses every token;
+  `deploy/keycloak/zentik-realm.json` sets Keycloak so. The life is counted from the
   date the token gives, so that date must have come: a token dated more
   than five minutes ahead of this server's clock is refused, and so is one
   that expires before it was issued. The five minutes are for a provider
@@ -88,11 +88,11 @@ the tracker starts, so a wrong value stops it there.
 
 `TestOIDCTakesATokenShapedLikeAuth0s`,
 `TestOIDCAcceptsAGoodTokenAndRefusesTheRest` and
-`TestOIDCFailsAtStartWhenTheIssuerIsWrong` hold the first five, and the sentence for each refusal, for a token
-shaped as Auth0's are understood to be. No token from a real tenant has been
-through them. In particular, that Auth0 puts `azp` in the token it gives for
-an API is understood, not seen: if it does not, the tracker refuses every
-token and nobody can sign in.
+`TestOIDCFailsAtStartWhenTheIssuerIsWrong` hold the first five, and the
+sentence for each refusal, with tokens made for the tests.
+`scripts/e2e-keycloak.sh` holds them against tokens from a real Keycloak:
+a person's is taken, and one that a second application at the same
+Keycloak obtained for the same API is refused.
 
 `migrate` connects as the role that owns the schema and creates a second
 role, `zentik_app`, with no login and the least it needs. `serve` switches

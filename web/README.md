@@ -116,7 +116,7 @@ ZENTIK_TRACKER_URL=http://127.0.0.1:8080 npm run dev
 | `ZENTIK_APPROVALS_URL` | Where the MCP server's approval service is (`ticket-mcp approvals`). It is sent people's sign-in tokens, so it must be `https`, or `http` on this machine; any other address is refused and nothing is sent. Unset: this site cannot show or decide what agents propose. Agents can still propose through the MCP server, so where a team has agents the list says that proposed changes cannot be shown, never "Nothing needs you" |
 | `ZENTIK_DEV_SIGNIN=1` | Turns on the development sign-in: a name, no proof. Needs `ZENTIK_DEV_AUTH_SECRET`, the same value the tracker has. Off whenever any setting whose name starts with `ZENTIK_OIDC_` is present |
 | `ZENTIK_INSECURE_COOKIE=1` | Lets the session cookie travel over plain HTTP, for a production build on localhost with the development sign-in. A fault beside a sign-in provider |
-| `ZENTIK_OIDC_ISSUER` | The sign-in provider, exactly as it names itself. Auth0's ends in a slash. The same value the tracker has |
+| `ZENTIK_OIDC_ISSUER` | The sign-in provider, exactly as it names itself. Keycloak's is its address and `/realms/zentik`, with no slash at the end. The same value the tracker has |
 | `ZENTIK_OIDC_AUDIENCE` | The identifier of Zentik's API at the provider. The same value the tracker has. Never the client ID |
 | `ZENTIK_OIDC_CLIENT_ID` | This app's client ID at the provider. The same value the tracker has: it takes tokens issued to this application and no other |
 | `ZENTIK_OIDC_CLIENT_SECRET` | This app's client secret at the provider, 32 characters or more. It is sent to the provider's token address and nowhere else |
@@ -194,37 +194,54 @@ headers wrongly cannot cause a loop or a plain-http cookie. If
 `ZENTIK_PUBLIC_URL` is not the address people open, sign-in fails at the
 provider, which refuses the callback address, and nobody is signed in.
 
-**Setting up Auth0.** These steps have not been run against a real tenant,
-and Auth0's documentation could not be opened from where they were written.
-Check each against Auth0's own pages.
+**Setting up Keycloak.** Keycloak is the provider chosen: an open-source
+one, run beside Zentik. `deploy/keycloak/zentik-realm.json` sets it up, and
+`scripts/e2e-keycloak.sh` proves that set-up against a real Keycloak (26.8),
+in a browser, from the first press of "Sign in" to being asked for a
+password again.
 
-1. In Auth0, make an **API**. Its identifier is `ZENTIK_OIDC_AUDIENCE`. Keep
-   RS256 as the signing algorithm.
-2. On that API, set the **token lifetime to 43200 seconds or less**. Auth0's
-   default is 86400. With the default, nobody can sign in: this app says
-   the two are not set up to work together, and the tracker refuses the
-   token.
-3. Make an **Application** of the kind "Regular Web Application". Its client
-   ID and client secret are the two settings above.
-4. On the application, set **Allowed Callback URLs** to
-   `https://your-address/sign-in/callback` and **Allowed Logout URLs** to
-   `https://your-address/sign-in`.
-5. `ZENTIK_OIDC_ISSUER` is `https://` then the tenant's domain then `/`.
-6. Check that the tenant's description of itself, at
-   `/.well-known/openid-configuration`, has an `end_session_endpoint`. On
-   older tenants it is a tenant setting. Without it nobody can sign in.
-7. Decide who may have an account. Unless sign-ups are turned off at Auth0,
-   anyone can make one.
-8. Give the tracker the same client ID, as `ZENTIK_OIDC_CLIENT_ID`. It
-   takes tokens issued to this application and refuses those issued to any
-   other in the tenant; see [tracker/README.md](../tracker/README.md).
+1. Start Keycloak with `--import-realm` and that file in its `data/import`
+   folder, and these four in its environment, with the same values this app
+   has: `ZENTIK_PUBLIC_URL`, `ZENTIK_OIDC_CLIENT_ID`,
+   `ZENTIK_OIDC_CLIENT_SECRET` and `ZENTIK_OIDC_AUDIENCE`. Keycloak writes
+   them into the realm as it reads the file. A realm that already exists is
+   left as it is.
+2. `ZENTIK_OIDC_ISSUER` is Keycloak's address, then `/realms/zentik`, with
+   no slash after it.
+3. Add people in Keycloak's admin console, under the realm `zentik`. Nobody
+   can make their own account: the file turns sign-ups off.
 
-**The first sign-in against a real tenant.** Do this before anyone else is
-given the address. It is the only test of what is said about Auth0 here.
-It can be run on one machine: the tracker and this app started as above,
+What the file sets, and why each matters here:
+
+| In the file | Why |
+| --- | --- |
+| Tokens and sessions last 43200 seconds | Keycloak's own default for a token is five minutes, and a session here lasts as long as its token. Longer than 43200 and nobody can sign in: the tracker refuses the token |
+| An audience mapper naming `ZENTIK_OIDC_AUDIENCE` | Without it Keycloak's token is not for Zentik's API, and the tracker refuses it |
+| The callback and the sign-out address, and no others | Keycloak sends a person back only to these |
+| PKCE with S256 required; no password grant, no implicit flow, no login for the application itself | The one way in is the one this app uses |
+| Sign-ups and password reset by email off; lockout after repeated wrong passwords on; passwords of 12 characters or more | Who has an account is decided in the admin console |
+
+Each of the first three, the client secret and the callback address was
+broken once in the file to see the checks fail.
+
+**Another provider.** The code names no provider, so any that follows the
+standard needs settings and no code. What it must do: publish an
+`end_session_endpoint`; give a signed (JWT) access token for Zentik's API
+that says in `azp` which application it was issued to; and let that
+token's life be set to 12 hours or less. Auth0 was the first choice and
+was never tried: its API takes an identifier as `ZENTIK_OIDC_AUDIENCE`, its
+default token life is 86400 seconds and must be lowered, its issuer ends in
+a slash, and whether it writes `azp` is not known here.
+
+**The first sign-in on a new deployment.** Do this before anyone else is
+given the address. `scripts/e2e-keycloak.sh` runs these same steps against
+Keycloak on one machine; a deployment adds a proxy, https and Keycloak's
+production mode, which only the deployment itself can show. Against
+another provider this is the only test there is. It can be tried on one
+machine first: the tracker and this app started as above,
 `ZENTIK_PUBLIC_URL=http://localhost:3000`, and
 `http://localhost:3000/sign-in/callback` and `http://localhost:3000/sign-in`
-added to the application's allowed callback and logout addresses. Use
+allowed at the provider as the callback and sign-out addresses. Use
 Chrome or Firefox for it: a browser that will not keep a `Secure` cookie
 from plain http, even on this machine, cannot hold the session.
 
@@ -232,34 +249,38 @@ from plain http, even on this machine, cannot hold the session.
 | --- | --- | --- |
 | Start the tracker | It starts | It names the setting that is wrong. "read the provider's configuration" means `ZENTIK_OIDC_ISSUER` is not the tenant's address with its final slash |
 | Open `/sign-in` | One "Sign in" button | "Sign-in is set up wrongly": the reason is in this app's log, once |
-| Press it | Auth0's own sign-in page | "not set up to work together": this app's log names what the tenant's description lacks, such as `end_session_endpoint`. An error page at Auth0: the callback address is not allowed there |
-| Sign in at Auth0 | The set-up page, or a workspace | "not set up to work together": this app's log says whether the token was opaque (no API with that identifier), too long, or lasts over 12 hours. "did not accept it": the **tracker's** log says why, in one line beginning "a sign-in token was refused": the audience or issuer, the lifetime, the clock, or `azp` |
-| Make a workspace | The workspace opens, and shows your name as Auth0 has it | "did not say what to call you": Auth0's user-info gave no name. An email address in place of a name: that is what the account holds |
-| Sign out | Auth0's sign-out, then `/sign-in` | An error page at Auth0: the logout address is not allowed there. A page asking you to confirm: the tenant did not take the ID token as proof |
-| Press "Sign in" again | Auth0 asks who you are | You are let in without being asked: Auth0 did not end its session, and a shared computer is not safe to leave |
+| Press it | The provider's own sign-in page | "not set up to work together": this app's log names what the tenant's description lacks, such as `end_session_endpoint`. An error page at the provider: the callback address is not allowed there |
+| Sign in there | The set-up page, or a workspace | "not set up to work together": this app's log says whether the token was opaque (no API with that identifier), too long, or lasts over 12 hours. "did not accept it": the **tracker's** log says why, in one line beginning "a sign-in token was refused": the audience or issuer, the lifetime, the clock, or `azp` |
+| Make a workspace | The workspace opens, and shows your name as the provider has it | "did not say what to call you": the provider's user-info gave no name. An email address in place of a name: that is what the account holds |
+| Sign out | The provider's sign-out, then `/sign-in` | An error page at the provider: the sign-out address is not allowed there. A page asking you to confirm: the provider did not take the ID token as proof |
+| Press "Sign in" again | The provider asks who you are | You are let in without being asked: the provider did not end its session, and a shared computer is not safe to leave |
 
 If "did not accept it" is shown and the tracker's log says the token "was
 not issued to the application named by ZENTIK_OIDC_CLIENT_ID", and the
-client ID is right, then Auth0 does not put `azp` in its token as this was
-built to expect. Stop there: do not remove the check to get past it.
+client ID is right, then the provider does not put `azp` in its token as
+this was built to expect. Keycloak does. Stop there: do not remove the
+check to get past it.
 
 What is known not to be covered:
 
-- **Auth0 itself.** The stand-in follows the standard, and shapes its tokens
-  as Auth0 is understood to. A real tenant may differ.
-- **Signing out at a real provider.** The stand-in signs in whoever the
-  check names, so nothing here shows that a real provider asks again after
-  its sign-out address is opened. If the provider cannot be reached when a
-  person signs out, their browser is sent there all the same and shows that
-  the page could not be opened; they are signed out here and not there, and
-  can see that something went wrong.
+- **Keycloak as a deployment runs it.** The check runs Keycloak in its
+  development mode, over plain http on one machine, with its database in
+  memory. Production mode, https, a proxy in front and a real database are
+  met for the first time on the deployment. The check is `make
+  e2e-keycloak`, apart from `make e2e`, because it needs a large download
+  and Java; CI runs both.
+- **Any provider but Keycloak.** Auth0 was never tried.
+- **Signing out when the provider is down.** The browser is sent to the
+  provider all the same and shows that the page could not be opened. The
+  person is signed out here and not there, and can see that something went
+  wrong.
 - **The ID token in the address.** Signing out puts the provider's ID token,
   which holds the person's name, in the address of the provider's sign-out
   page, so it reaches the browser's history and the provider's log. That is
-  how the standard sign-out works; without it Auth0 asks the person to
-  confirm.
-- **The name.** Auth0's token for an API carries no name, so when a person
-  makes their first workspace this app asks the provider what to call them.
+  how the standard sign-out works; without it a provider may ask the person
+  to confirm.
+- **The name.** A token need not carry a name, so when a person makes their
+  first workspace this app asks the provider what to call them.
   Where an account has no name of its own, a provider may give the email
   address, and that is what the workspace will show. The answer is used as
   a name only; that it names the same person as the token is not checked,
@@ -306,6 +327,12 @@ provider (`e2e/oidc/provider.mjs`), the tracker with `ZENTIK_AUTH=oidc` on a
 database login that owns nothing, and this app with no development sign-in,
 and runs `e2e/oidc/signin.spec.mjs`. It needs `psql`, and removes the
 database login it makes.
+
+`make e2e-keycloak` does the same against a real Keycloak, and runs
+`e2e/keycloak/signin.spec.mjs`. It needs Java 21. `scripts/keycloak.sh`
+fetches Keycloak once, 174 MB, and checks it against the digest it keeps;
+`KEYCLOAK_HOME` names one already unpacked instead. Nothing is written
+into that folder. CI runs it on every pull request.
 
 - `e2e/keyboard.spec.mjs`: sign in, create, move, block and finish an issue
   with key presses alone, then approve, reject with a note, answer and take
