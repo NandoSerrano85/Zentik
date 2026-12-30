@@ -169,6 +169,10 @@ a project, so a person meets the product's shape before they are in it.
   left, where the list sits. In the page, and on a phone, the task comes first and the
   words after it. The words hold nothing to press, so on sign-in the first stop of the
   Tab key is the way in.
+- **Keycloak's pages** (password, new password, second factor, errors) are the same two
+  sheets, words and controls, from the theme in `deploy/keycloak/theme`. The password is
+  typed there and never in Zentik. A change to a colour, a size or the words here is made
+  there too; a test fails until it is.
 - **Front page:** the first screen is the two sheets again. What Zentik is, in a display
   line and one sentence, is on the ground with the one primary button. One example of a
   proposed change is on paper beside it, drawn with the real change block and labelled

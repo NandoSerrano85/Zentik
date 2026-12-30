@@ -256,10 +256,13 @@ leads to Keycloak, and a wrong password still signs nobody in.
    once the bootstrap account is deleted. Make a permanent administrator with a second
    factor, sign in as them, and delete the bootstrap one. Keycloak marks
    the bootstrap account as temporary for this reason.
-2. Add people under the realm `zentik`: Users, then Add user, then set a
+2. For a realm made before Zentik's look for these pages existed, as the one
+   on Railway was: in the realm `zentik`, Realm settings, Themes, set Login
+   theme to `zentik`. A realm made since has it from its file.
+3. Add people under the realm `zentik`: Users, then Add user, then set a
    password under Credentials. There is no self sign-up and no password
    reset by email.
-3. Follow "The first sign-in on a new deployment" in
+4. Follow "The first sign-in on a new deployment" in
    [web/README.md](../web/README.md).
 
 ## Not proved, and known limits
@@ -294,6 +297,13 @@ leads to Keycloak, and a wrong password still signs nobody in.
 - **The realm file is read once.** Keycloak imports it when the realm does
   not exist and never again. A later change to the file, or to the client
   secret, is made in the admin console.
+- **The look of Keycloak's pages.** `deploy/keycloak/theme` holds a
+  stylesheet, Zentik's fonts, the wording, a short script and a footer. The
+  pages are Keycloak's own, so a new version of it brings its own fixes to
+  them. A page this theme does not name keeps Keycloak's words, in Zentik's
+  look. The admin console and its sign-in keep Keycloak's look. The address
+  bar still changes to Keycloak's address: one name for both, such as
+  `app.` and `id.` in front of it, needs a domain.
 - **Order.** On a first deployment the tracker fails to start until prepare
   has made the login, and is started again by the platform; on Railway the
   first deployment was started by hand in order. On a later one it waits

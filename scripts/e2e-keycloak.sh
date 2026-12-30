@@ -103,6 +103,7 @@ kc="$work/keycloak"
 mkdir -p "$kc/data/import"
 for part in bin lib conf providers themes; do cp -R "$KEYCLOAK_HOME/$part" "$kc/$part"; done
 cp deploy/keycloak/zentik-realm.json "$kc/data/import/"
+cp -R deploy/keycloak/theme/zentik "$kc/themes/zentik"
 admin_password="$(random 16)"
 # Keycloak is given what it needs and not the test database's address.
 env -u ZENTIK_TEST_DATABASE_URL KC_BOOTSTRAP_ADMIN_USERNAME=admin KC_BOOTSTRAP_ADMIN_PASSWORD="$admin_password" \
@@ -146,6 +147,14 @@ if kcadm update "users/$ana/reset-password" -r zentik -n -f "$work/short.json" >
 fi
 printf '{"type":"password","temporary":false,"value":"%s"}' "$ZENTIK_E2E_KC_PASSWORD" >"$work/password.json"
 admin update "users/$ana/reset-password" -r zentik -n -f "$work/password.json"
+# And one who has just been added: a password somebody else chose, which
+# they must change, and a second factor to set up.
+ZENTIK_E2E_KC_NEW_PASSWORD="$(random 12)"
+export ZENTIK_E2E_KC_NEW_PASSWORD
+admin create users -r zentik -s username=ben -s enabled=true -s firstName=Ben -s lastName=Ito -s email=ben@example.com -s emailVerified=true -s 'requiredActions=["CONFIGURE_TOTP"]'
+ben="$(kcadm get users -r zentik -q exact=true -q username=ben --fields id --format csv --noquotes 2>>"$work/kcadm.log")"
+printf '{"type":"password","temporary":true,"value":"%s"}' "$ZENTIK_E2E_KC_NEW_PASSWORD" >"$work/new.json"
+admin update "users/$ben/reset-password" -r zentik -n -f "$work/new.json"
 export ZENTIK_E2E_KC_OTHER_ID="another-application"
 ZENTIK_E2E_KC_OTHER_SECRET="$(random 32)"
 export ZENTIK_E2E_KC_OTHER_SECRET
@@ -158,7 +167,7 @@ JSON
 admin create clients -r zentik -f "$work/other.json"
 
 # The tracker has no use for the client secret, and is not given it.
-env -u ZENTIK_OIDC_CLIENT_SECRET -u ZENTIK_E2E_KC_PASSWORD -u ZENTIK_E2E_KC_OTHER_SECRET -u ZENTIK_TEST_DATABASE_URL \
+env -u ZENTIK_OIDC_CLIENT_SECRET -u ZENTIK_E2E_KC_PASSWORD -u ZENTIK_E2E_KC_NEW_PASSWORD -u ZENTIK_E2E_KC_OTHER_SECRET -u ZENTIK_TEST_DATABASE_URL \
   ZENTIK_DATABASE_URL="postgres://$login:$password@$rest" ZENTIK_AUTH=oidc ZENTIK_LISTEN_ADDR="127.0.0.1:$API_PORT" \
   "$work/tracker" serve >"$work/tracker.log" 2>&1 &
 pids+=($!)
@@ -168,7 +177,7 @@ cd web
 if [ "${ZENTIK_E2E_SKIP_BUILD:-}" != "1" ] || [ ! -d .next ]; then
   npx next build >"$work/build.log" 2>&1 || { cat "$work/build.log"; exit 1; }
 fi
-env -u ZENTIK_TEST_DATABASE_URL -u ZENTIK_E2E_KC_PASSWORD -u ZENTIK_E2E_KC_OTHER_SECRET \
+env -u ZENTIK_TEST_DATABASE_URL -u ZENTIK_E2E_KC_PASSWORD -u ZENTIK_E2E_KC_NEW_PASSWORD -u ZENTIK_E2E_KC_OTHER_SECRET \
   node node_modules/next/dist/bin/next start -H 127.0.0.1 -p "$WEB_PORT" >"$work/web.log" 2>&1 &
 pids+=($!)
 

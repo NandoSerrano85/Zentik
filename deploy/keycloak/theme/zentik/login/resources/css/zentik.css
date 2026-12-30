@@ -1,0 +1,442 @@
+/* Zentik's sheets on Keycloak's pages: words on the ground at the left, the
+   one thing to do on paper at the right, under the same one-line header.
+   DESIGN.md is the authority and web/app/globals.css its other half;
+   web/test/keycloak-theme.test.ts holds the two to the same values. */
+
+@font-face {
+  font-family: "Fira Sans";
+  font-weight: 400;
+  font-display: swap;
+  src: url("../fonts/fira-sans-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Fira Sans";
+  font-weight: 500;
+  font-display: swap;
+  src: url("../fonts/fira-sans-latin-500-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Fira Sans";
+  font-weight: 600;
+  font-display: swap;
+  src: url("../fonts/fira-sans-latin-600-normal.woff2") format("woff2");
+}
+
+:root {
+  color-scheme: light;
+  --ground: #e8ebe2;
+  --paper: #fcfdfb;
+  --band: #f2f4ed;
+  --rule: #d2d7ca;
+  --rule-strong: #98a08f;
+  --rule-control: #79836f;
+  --ink: #172015;
+  --ink-2: #4a5546;
+  --action-hover: #2e3c2a;
+  --blocked: #a3211a;
+  --focus: #0b57d0;
+  --sans: "Fira Sans", "Segoe UI", Helvetica, Arial, sans-serif;
+  --fs: 14px;
+  --fs-lg: 15px;
+  --fs-head: 24px;
+  --front-x: 40px;
+
+  /* What Keycloak's own components read. */
+  --pf-v5-global--FontFamily--text: var(--sans);
+  --pf-v5-global--FontFamily--heading: var(--sans);
+  --pf-v5-global--Color--100: var(--ink);
+  --pf-v5-global--Color--200: var(--ink-2);
+  --pf-v5-global--link--Color: var(--ink);
+  --pf-v5-global--link--Color--hover: var(--ink);
+  --pf-v5-global--danger-color--100: var(--blocked);
+  --pf-v5-global--danger-color--200: var(--blocked);
+  --pf-v5-global--BorderColor--100: var(--rule-control);
+  --pf-v5-global--BorderRadius--sm: 3px;
+}
+@media (max-width: 760px) {
+  :root {
+    --fs: 16px;
+    --fs-lg: 17px;
+    --fs-head: 22px;
+    --front-x: 16px;
+  }
+}
+
+.login-pf body {
+  height: auto;
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: var(--fs);
+  line-height: 1.45;
+}
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* The page: header, then the two sheets to the foot of the window. */
+.pf-v5-c-login {
+  display: block;
+  min-height: 0;
+  padding: 0;
+  background: none;
+}
+.pf-v5-c-login__container {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  min-height: 100vh;
+  min-height: 100dvh;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+.pf-v5-c-login__header {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 4px var(--front-x);
+  border-bottom: 1px solid var(--rule-strong);
+}
+#kc-header-wrapper {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  color: var(--ink) !important;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: 0;
+  text-align: left;
+  text-transform: none;
+}
+.pf-v5-c-login__main {
+  flex: 1;
+  width: 100%;
+  max-width: none;
+  display: grid;
+  grid-template-columns: minmax(0, min(760px, 80px + (100% - 160px) * 0.5595)) minmax(0, 1fr);
+  align-self: stretch;
+  grid-template-rows: auto auto 1fr;
+  margin: 0;
+  background: none;
+  box-shadow: none;
+}
+.pf-v5-c-login__main-header,
+.pf-v5-c-login__main-body,
+.zk-more {
+  grid-column: 2;
+  background: var(--paper);
+  padding-inline: var(--front-x);
+}
+.pf-v5-c-login__main-header {
+  display: block;
+  border: 0;
+  padding-block: 28px 0;
+}
+.pf-v5-c-login__main-body {
+  padding-block: 0;
+}
+.pf-v5-c-login__main-body > * {
+  max-width: 400px;
+}
+.pf-v5-c-login__main > .pf-v5-c-login__main-footer {
+  display: contents;
+}
+.pf-v5-c-login__main-body .pf-v5-c-login__main-footer {
+  padding: 0;
+}
+.zk-side {
+  grid-column: 1;
+  grid-row: 1 / 4;
+  box-sizing: border-box;
+  padding: 28px var(--front-x) 40px;
+  box-shadow: inset -1px 0 var(--rule-strong);
+}
+.zk-side p {
+  margin: 0;
+}
+.zk-side .zk-side-title {
+  font-size: 17px;
+  font-weight: 600;
+}
+.zk-side .zk-side-say {
+  margin-top: 10px;
+  max-width: 44ch;
+  color: var(--ink-2);
+  font-size: var(--fs-lg);
+  text-wrap: pretty;
+}
+.zk-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 0 24px;
+  padding-block: 28px 56px;
+}
+.zk-more::before {
+  content: "";
+  flex: 0 0 100%;
+  height: 9px;
+  background: linear-gradient(var(--rule), var(--rule)) 0 0 / min(640px, 100%) 1px no-repeat;
+}
+.zk-more a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+/* Words. */
+#kc-page-title {
+  max-width: 28ch;
+  font-family: var(--sans);
+  font-size: var(--fs-head);
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+.login-pf a:not(.pf-v5-c-button) {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.login-pf a:not(.pf-v5-c-button):hover {
+  text-decoration-thickness: 2px;
+}
+.instruction {
+  margin: 6px 0 0;
+  max-width: 64ch;
+}
+
+/* Fields: a label above, paper fill, a rule that can be seen, 44px. */
+.pf-v5-c-form {
+  gap: 18px;
+  margin-top: 18px;
+}
+.pf-v5-c-form__group-label {
+  padding: 0 0 6px !important;
+}
+.pf-v5-c-form__label,
+.pf-v5-c-form__label-text {
+  color: var(--ink);
+  font-size: var(--fs);
+  font-weight: 500;
+  line-height: 1.45;
+}
+.pf-v5-c-form-control {
+  --pf-v5-c-form-control--before--BorderColor: transparent;
+  --pf-v5-c-form-control--after--BorderColor: transparent;
+  height: 44px;
+  box-sizing: border-box;
+  border: 1px solid var(--rule-control);
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: var(--fs);
+}
+.pf-v5-c-form-control::before,
+.pf-v5-c-form-control::after {
+  border: 0 !important;
+}
+.pf-v5-c-form-control.pf-m-error {
+  border-color: var(--blocked);
+}
+.pf-v5-c-form-control.pf-m-readonly {
+  background: var(--band);
+}
+.pf-v5-c-form-control > input {
+  height: 100%;
+  padding: 0 11px;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: inherit;
+}
+.pf-v5-c-form-control > input:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+  border-radius: 1px;
+}
+.pf-v5-c-input-group {
+  gap: 8px;
+}
+.pf-v5-c-input-group .pf-v5-c-button.pf-m-control {
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid var(--rule-control);
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+}
+.pf-v5-c-input-group .pf-v5-c-button.pf-m-control:hover {
+  background: var(--band);
+}
+.pf-v5-c-button.pf-m-control::after {
+  border: 0 !important;
+}
+.pf-v5-c-helper-text__item-text,
+.pf-v5-c-helper-text__item.pf-m-error .pf-v5-c-helper-text__item-text {
+  font-size: var(--fs);
+}
+.pf-v5-c-helper-text__item.pf-m-error .pf-v5-c-helper-text__item-text {
+  color: var(--blocked);
+  font-weight: 500;
+}
+
+.pf-v5-c-form-control__utilities {
+  align-self: stretch;
+  align-items: center;
+  grid-row: 1 / -1;
+}
+.pf-v5-c-form-control__icon {
+  padding: 0;
+}
+label.pf-v5-c-check {
+  align-items: center;
+  min-height: 44px;
+}
+.pf-v5-c-check__input {
+  align-self: center;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  transform: none;
+  accent-color: var(--ink);
+}
+.pf-v5-c-check__label {
+  font-size: var(--fs);
+}
+
+/* The one filled action, and the outlined one beside it. */
+.pf-v5-c-form__actions {
+  margin: 0;
+  padding: 0 !important;
+}
+.pf-v5-c-form__actions > * {
+  margin: 0;
+}
+.pf-v5-c-button {
+  font-family: var(--sans);
+  font-size: var(--fs);
+}
+.pf-v5-c-button.pf-m-primary,
+.pf-v5-c-button.pf-m-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-height: 44px;
+  padding: 0 19px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  font-weight: 600;
+}
+.pf-v5-c-button.pf-m-primary {
+  background: var(--ink);
+  color: var(--paper);
+}
+.pf-v5-c-button.pf-m-primary:hover {
+  background: var(--action-hover);
+}
+.pf-v5-c-button.pf-m-secondary {
+  border-color: var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 500;
+}
+.pf-v5-c-button.pf-m-secondary:hover {
+  background: var(--band);
+}
+.pf-v5-c-button.pf-m-primary::after,
+.pf-v5-c-button.pf-m-secondary::after {
+  border: 0;
+}
+
+/* What happened, as a line of text and not a coloured box. */
+.pf-v5-c-alert.pf-m-inline {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0 0 !important;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+.pf-v5-c-alert__icon {
+  margin: 2px 0 0;
+  padding: 0;
+  font-size: var(--fs);
+}
+.pf-v5-c-alert__title,
+.pf-v5-c-alert.pf-m-danger .pf-v5-c-alert__title {
+  color: var(--ink);
+  font-size: var(--fs);
+  font-weight: 500;
+}
+.pf-v5-c-alert.pf-m-danger .pf-v5-c-alert__icon,
+.pf-v5-c-alert.pf-m-danger .pf-v5-c-alert__title {
+  color: var(--blocked);
+}
+.pf-v5-c-alert:not(.pf-m-danger) .pf-v5-c-alert__icon {
+  display: none;
+}
+.pf-v5-c-alert:not(.pf-m-danger) .pf-v5-c-alert__title {
+  color: var(--ink-2);
+  font-weight: 400;
+}
+
+.kc-login-tooltip .kc-tooltip-text {
+  display: none;
+}
+#kc-totp-settings {
+  margin-top: 12px;
+  padding-inline-start: 20px;
+}
+#mode-manual,
+#mode-barcode {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+#kc-totp-secret-key {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.kc-qr-code {
+  align-items: flex-start !important;
+}
+.kc-qr-code img {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* Under 760px, one sheet after the other: the task, then the words. */
+@media (max-width: 760px) {
+  .pf-v5-c-login__main {
+    display: flex;
+    flex-direction: column;
+  }
+  .pf-v5-c-login__main-header {
+    padding-top: 20px;
+  }
+  .zk-more {
+    padding-bottom: 40px;
+  }
+  .zk-side {
+    flex: 1 0 auto;
+    padding: 20px var(--front-x) 32px;
+    box-shadow: inset 0 1px var(--rule-strong);
+  }
+  .pf-v5-c-button.pf-m-primary,
+  .pf-v5-c-button.pf-m-secondary {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+}

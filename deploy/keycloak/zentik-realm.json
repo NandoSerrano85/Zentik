@@ -1,5 +1,6 @@
 {
   "realm": "zentik",
+  "loginTheme": "zentik",
   "enabled": true,
   "sslRequired": "${ZENTIK_KEYCLOAK_SSL:all}",
   "registrationAllowed": false,
