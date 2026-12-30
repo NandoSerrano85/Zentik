@@ -176,12 +176,26 @@ export function nextLabel(w: Waiting, agents: (id: string) => string): string {
   return `Next: ${waitingName(w, agents)}`;
 }
 
+export interface WaitingPrompt {
+  head: string;
+  say: string;
+  open: string;
+}
+
 // What the open pane says when nothing is open and something waits: how
-// much, and a button to the first of it, in the order of the list.
-export function waitingPrompt(items: Waiting[], agents: (id: string) => string): { head: string; open: string } | null {
+// much, what becomes of it, and a button to the first of it, in the order of
+// the list. A change does not wait for ever, and only an approver decides
+// it; a question waits for anyone on the team. When the changes could not be
+// read, the number is not the whole, and it says so.
+export function waitingPrompt(items: Waiting[], agents: (id: string) => string, { mayDecide, unread }: { mayDecide: boolean; unread: boolean }): WaitingPrompt | null {
   if (items.length === 0) return null;
+  const say = [];
+  if (unread) say.push("Changes that agents proposed could not be checked, so more may be waiting.");
+  if (items.some((w) => w.kind === "change")) say.push(`${mayDecide ? "" : "An approver on this team decides changes. "}A change expires after 72 hours if nobody decides.`);
+  if (items.some((w) => w.kind === "question")) say.push("A question waits until someone on the team answers it.");
   return {
     head: items.length === 1 ? "1 item needs you" : `${items.length.toLocaleString("en-GB")} items need you`,
+    say: say.join(" "),
     open: `Open ${waitingName(items[0]!, agents)}`,
   };
 }

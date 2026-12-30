@@ -69,6 +69,13 @@ test("a void proposal and an approval service that is down are said plainly, and
     assert.equal(await heading(page), "Could not check what needs you");
     assert.match(await text(page, ".list p.err[role=alert], main p.err[role=alert]"), /approval service is not answering/);
     assert.equal(await page.getByText("Nothing needs you").count(), 0);
+    // With a question waiting, the open pane counts it, and says that the
+    // number is not the whole.
+    await planner.ok("claim_issue", { issue: second });
+    await planner.ok("ask_person", { issue: second, question: "Should this wait?" });
+    await page.reload();
+    assert.equal(await text(page, "#pane-head"), "1 item needs you");
+    assert.match(await text(page, ".detail .sub"), /^Changes that agents proposed could not be checked, so more may be waiting\./);
     assert.deepEqual(await violations(page), [], "the list without the approval service has accessibility violations");
 
     // Back again: the proposal is still there, and is decided once.
@@ -82,6 +89,33 @@ test("a void proposal and an approval service that is down are said plainly, and
     assert.deepEqual(errors.filter((e) => !/Failed to load resource/.test(e)), [], "nothing was thrown in the browser");
   } finally {
     if (down) await startApprovals();
+    planner.stop();
+    await context.close();
+  }
+});
+
+// The first issue of a project may be one an agent proposed. The open pane
+// leads to it before it offers a blank form, and when somebody else decides
+// it, a keyboard that was on the button is not sent to the top of the page.
+test("in an empty project the open pane leads to what waits, and keeps the keyboard when it goes", async () => {
+  const { page, context, errors } = await newPage(browser);
+  const team = await freshTeamAs(page, unique("Lead"));
+  const planner = await startAgent(team, "planner");
+  try {
+    assert.equal(await text(page, "#pane-head"), "No issues yet");
+    const made = await planner.ok("propose_change", { kind: "create", project: team.base.split("/")[3], title: "Write the first check", reason: "There is none." });
+    await page.goto(`${BASE}${team.base}`);
+    assert.equal(await text(page, "#pane-head"), "1 item needs you");
+    assert.deepEqual(await violations(page), [], "an empty project with a change waiting has accessibility violations");
+    await page.getByRole("button", { name: "Open planner\u2019s new issue" }).focus();
+    const status = await page.evaluate(async ([slug, id]) => (await fetch(`/api/a/${slug}/proposals/${id}/reject`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ note: "Not yet." }) })).status, [team.slug, made.change_id]);
+    assert.equal(status, 200, "the decision made elsewhere");
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.getByRole("heading", { level: 2, name: "No issues yet" }).waitFor();
+    await page.waitForFunction(() => document.activeElement !== document.body);
+    assert.equal(await page.evaluate(() => document.activeElement.id), "pane-head");
+    assert.deepEqual(errors, []);
+  } finally {
     planner.stop();
     await context.close();
   }

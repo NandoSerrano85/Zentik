@@ -100,9 +100,17 @@ test("what waits on a person: proposals by expiry, then questions", () => {
   assert.deepEqual(proposalsOn([later, raise], "CHK-2"), [later]);
   // With nothing open, the open pane leads to the first of them, and says
   // nothing about waiting when nothing waits.
-  assert.deepEqual(waitingPrompt(items, () => "planner"), { head: "3 items need you", open: "Open planner\u2019s change" });
-  assert.deepEqual(waitingPrompt(items.slice(2), () => "planner"), { head: "1 item needs you", open: "Open planner\u2019s question" });
-  assert.equal(waitingPrompt([], () => "planner"), null);
+  // It says only the half that applies, whose decision it is, and when the
+  // number is not the whole.
+  const expires = "A change expires after 72 hours if nobody decides.";
+  const waits = "A question waits until someone on the team answers it.";
+  const approver = { mayDecide: true, unread: false };
+  assert.deepEqual(waitingPrompt(items, () => "planner", approver), { head: "3 items need you", say: `${expires} ${waits}`, open: "Open planner\u2019s change" });
+  assert.deepEqual(waitingPrompt(items.slice(2), () => "planner", approver), { head: "1 item needs you", say: waits, open: "Open planner\u2019s question" });
+  assert.equal(waitingPrompt(items.slice(0, 1), () => "planner", approver)?.say, expires);
+  assert.equal(waitingPrompt(items.slice(0, 1), () => "planner", { mayDecide: false, unread: false })?.say, `An approver on this team decides changes. ${expires}`);
+  assert.equal(waitingPrompt(items.slice(2), () => "planner", { mayDecide: false, unread: true })?.say, `Changes that agents proposed could not be checked, so more may be waiting. ${waits}`);
+  assert.equal(waitingPrompt([], () => "planner", approver), null);
 });
 
 test("history names the approver of a change an agent proposed", () => {

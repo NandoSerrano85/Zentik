@@ -155,7 +155,7 @@ It is not made here because it could not be compared with the project from
 where this was written, and applying a wrong one changes or removes what
 is live. Do not leave out `--variables=unmanaged`.
 
-| Service | Dockerfile | Start command | Public address | Health check | Restarts | Redeploys when these change |
+| Service | Dockerfile | Start command | Public address | Health check | Restarts | Would redeploy for, if it followed a branch |
 | --- | --- | --- | --- | --- | --- | --- |
 | `web` | `deploy/web/Dockerfile` | the image's | yes, port 3000 | `/healthz` | on failure | `web/**`, `deploy/web/**` |
 | `tracker` | `deploy/tracker/Dockerfile` | the image's | yes, port 8080 | `/healthz` | on failure | `tracker/**`, `deploy/tracker/**` |
@@ -171,9 +171,10 @@ live when somebody moves the pin. In this order, waiting for each:
 waits, then refuses, and Railway keeps the version before it. Afterwards,
 go through the list under "Seen on the deployment" again.
 
-They could follow `main` instead. Then every merge deploys at once, without
-waiting for CI unless "Wait for CI" is turned on for each service, and
-nothing keeps `prepare` ahead of `tracker` but the tracker's own wait.
+They could follow `main` instead. Then a merge deploys each service whose
+files it changes (the table's last column) at once, without waiting for CI
+unless "Wait for CI" is turned on for each service, and nothing keeps
+`prepare` ahead of `tracker` but the tracker's own wait.
 
 To go back, pin the commit before. The versions deployed so far have the
 same three migrations; before going back over a new one, check that the
@@ -240,8 +241,10 @@ After the pull requests were merged, the same day, all four were moved to
 `main` in the order above. Each public address was asked every two seconds
 while its service was replaced and answered every time. The new tracker
 found its migrations at once, and Keycloak started with only the settings
-its start script takes. The whole list above was gone through again, with
-the same answers.
+its start script takes. Asked again, with the same answers: Keycloak's
+addresses for itself, each request it must refuse, the hand-over and the
+wrong password in a browser, the tracker's 401s and plain http. A whole
+sign-in was not: nobody is in the realm yet.
 
 ## After the first start
 

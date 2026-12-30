@@ -153,8 +153,11 @@ priority and state; title; holder. This is a container rule, so it holds on a ph
 in a split tablet view alike.
 
 When nothing is open, the open pane answers the product's question. If something waits on
-a person it says how many items need them and its one button opens the first; otherwise it
-says that no issue is open. It is never amber: the list beside it already is.
+a person it says how many items need them, what becomes of them, and its one button opens
+the first. It says so in an empty project too, tells someone who may not decide that an
+approver does, and says when the changes could not be checked. Otherwise it says that no
+issue is open. It is never amber: the list beside it already is. On a phone the list is
+shown alone.
 
 The list reads top to bottom: Needs you, In review, In progress, Ready, then Backlog and
 Done folded. Any section folds. The open item's text is capped at 64ch and its blocks at

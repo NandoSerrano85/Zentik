@@ -15,6 +15,7 @@ import { ImportPane } from "./ImportPane";
 import { IssueList } from "./IssueList";
 import { IssuePane, type Patch } from "./IssuePane";
 import { NewIssuePane } from "./NewIssuePane";
+import { WaitingPane } from "./WaitingPane";
 
 type Pane = { kind: "none" } | { kind: "issue"; key: string } | { kind: "change"; id: string } | { kind: "new" } | { kind: "import" };
 
@@ -366,7 +367,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
     if (nx) return { label: nextLabel(nx, agentName), go: () => openWaiting(nx) };
     return { label: "Back to the list", go: backToList };
   };
-  const prompt = waitingPrompt(waitingNow, agentName);
+  const prompt = waitingPrompt(waitingNow, agentName, { mayDecide: inbox.may_decide, unread: inboxFault(inbox, hasAgents) !== "" });
 
   const more = (status: Status) => {
     extra.current[status] = (extra.current[status] ?? 0) + 100;
@@ -516,7 +517,9 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
             <ImportPane apiPath={`${apiWs}/projects/${project.key}/imports/jira-csv`} projectName={project.name} onImported={() => void loadList(queryRef.current)} onOpen={openIssue} onBack={backToList} />
           )}
           {pane.kind === "none" &&
-            (total === 0 && !query.trim() ? (
+            (prompt ? (
+              <WaitingPane prompt={prompt} hasIssues={total > 0} onOpen={() => openWaiting(waitingNow[0]!)} />
+            ) : total === 0 && !query.trim() ? (
               <>
                 <h2 id="pane-head" className="head" tabIndex={-1}>
                   No issues yet
@@ -528,18 +531,6 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
                   </button>
                   <button type="button" className="lnk" onClick={() => go(`${base}/import`, "#pane-head")}>
                     Import from Jira
-                  </button>
-                </div>
-              </>
-            ) : prompt ? (
-              <>
-                <h2 id="pane-head" className="head" tabIndex={-1}>
-                  {prompt.head}
-                </h2>
-                <p className="sub">This waits until a person decides or answers. You can also choose any issue from the list to read it here.</p>
-                <div className="actions">
-                  <button type="button" className="go" onClick={() => openWaiting(waitingNow[0]!)}>
-                    {prompt.open}
                   </button>
                 </div>
               </>
