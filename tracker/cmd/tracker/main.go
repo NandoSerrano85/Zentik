@@ -183,7 +183,7 @@ func verifier(ctx context.Context) (ports.IdentityVerifier, error) {
 	case "oidc":
 		return identity.NewOIDC(ctx, os.Getenv("ZENTIK_OIDC_ISSUER"), os.Getenv("ZENTIK_OIDC_AUDIENCE"), os.Getenv("ZENTIK_OIDC_CLIENT_ID"))
 	case "dev":
-		return identity.NewDev(os.Getenv("ZENTIK_DEV_AUTH_SECRET"))
+		return devVerifier(os.Getenv("ZENTIK_DEV_AUTH_SECRET"))
 	default:
 		return nil, errors.New(`set ZENTIK_AUTH to "oidc", or to "dev" on a development machine`)
 	}
@@ -219,6 +219,35 @@ func ownersSettings(auth string, getenv func(string) string) error {
 		}
 	}
 	return nil
+}
+
+// waitForSchema returns once the database has had every migration this
+// program was built with, so that nothing is served on an older one. It
+// asks every so often and gives up after the limit: waiting is for a
+// prepare that is on its way, not for one nobody started.
+func waitForSchema(ctx context.Context, missing func(context.Context) (string, error), limit, every time.Duration, waiting func(name string)) error {
+	deadline := time.Now().Add(limit)
+	for said := false; ; {
+		name, err := missing(ctx)
+		if err != nil {
+			return err
+		}
+		if name == "" {
+			return nil
+		}
+		if !said {
+			waiting(name)
+			said = true
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the database has not had the migration %s, and this tracker does not serve without it. Run tracker prepare, or tracker migrate on a development machine", name)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(every):
+		}
+	}
 }
 
 // loopback reports whether a listen address can be reached from this
@@ -267,6 +296,13 @@ func serve(ctx context.Context) error {
 	}
 	if warning != "" {
 		log.Warn("the database login is privileged; this is accepted with dev sign-in only", "why", warning)
+	}
+
+	// Prepare may still be running, beside this server or not yet started.
+	if err := waitForSchema(ctx, store.MissingMigration, time.Minute, time.Second, func(name string) {
+		log.Warn("waiting for the database: prepare has not applied a migration this tracker needs", "migration", name)
+	}); err != nil {
+		return err
 	}
 
 	addr := os.Getenv("ZENTIK_LISTEN_ADDR")

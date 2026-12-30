@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/httpapi"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/postgres"
@@ -201,5 +202,39 @@ func TestPrepareNeedsTheOwnersAddressAndAPassword(t *testing.T) {
 				t.Errorf("got %q, want a refusal that says %q", err, env[2])
 			}
 		})
+	}
+}
+
+// A tracker that starts before prepare has finished waits, and one whose
+// prepare never comes does not serve.
+func TestServeWaitsForTheMigrationsItNeeds(t *testing.T) {
+	ctx := context.Background()
+	asked, said := 0, 0
+	ready := func(after int) func(context.Context) (string, error) {
+		asked, said = 0, 0
+		return func(context.Context) (string, error) {
+			if asked++; asked > after {
+				return "", nil
+			}
+			return "0009_next.sql", nil
+		}
+	}
+	waiting := func(string) { said++ }
+	if err := waitForSchema(ctx, ready(0), time.Minute, time.Millisecond, waiting); err != nil || said != 0 {
+		t.Errorf("with a database that is ready: error %v, said it waits %d times", err, said)
+	}
+	if err := waitForSchema(ctx, ready(3), time.Minute, time.Millisecond, waiting); err != nil || asked != 4 || said != 1 {
+		t.Errorf("with prepare on its way: error %v, asked %d times, said so %d times; want none, 4, 1", err, asked, said)
+	}
+	if err := waitForSchema(ctx, ready(1<<30), 20*time.Millisecond, time.Millisecond, waiting); err == nil || !strings.Contains(err.Error(), "0009_next.sql") {
+		t.Errorf("with a prepare that never comes: got %v, want a refusal that names the migration", err)
+	}
+	if err := waitForSchema(ctx, func(context.Context) (string, error) { return "", os.ErrClosed }, time.Minute, time.Millisecond, waiting); err != os.ErrClosed {
+		t.Errorf("with a database that does not answer: got %v", err)
+	}
+	stopped, stop := context.WithCancel(ctx)
+	stop()
+	if err := waitForSchema(stopped, ready(1<<30), time.Minute, time.Minute, waiting); err != context.Canceled {
+		t.Errorf("told to stop while waiting: got %v", err)
 	}
 }
