@@ -10,7 +10,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { after, before, test } from "node:test";
 
-import { BASE, freshTeamAs, launch, newPage, startAgent, unique, writeIssue } from "./helpers.mjs";
+import { BASE, addMember, freshTeamAs, launch, newPage, startAgent, unique, writeIssue } from "./helpers.mjs";
 
 let browser;
 before(async () => (browser = await launch()));
@@ -284,6 +284,37 @@ test("with a session that has ended, the front page is still the front page", as
 
 // The web app is started once more, against a stand-in for the tracker that
 // counts what it is asked.
+test("an agent's login is told so on the front page, and no page before sign-in leads round in a circle", async () => {
+  const owner = await newPage(browser);
+  const team = await freshTeamAs(owner.page, unique("Owner"));
+  const robot = unique("Robot");
+  addMember(team, "agent", robot, `dev:${robot.toLowerCase().replace(/ /g, "-")}`);
+  await owner.context.close();
+
+  const { page, context } = await newPage(browser);
+  const told = async (from) => {
+    await page.getByRole("heading", { level: 1, name: "Agents do the routine work. People decide what changes." }).waitFor();
+    assert.equal(page.url(), `${BASE}/`, `from ${from}`);
+    assert.match(await page.locator('main [role="alert"]').textContent(), /^That login belongs to an agent\./);
+    assert.equal(await page.title(), "Not signed in · Zentik");
+  };
+  await page.goto(`${BASE}/sign-in`);
+  await tabTo(page, "Your name");
+  await page.keyboard.type(robot);
+  await page.keyboard.press("Enter");
+  await told("signing in");
+  for (const from of ["/register", "/sign-in", "/sign-in?refused=agent"]) {
+    await page.goto(`${BASE}${from}`);
+    await tabTo(page, "What Zentik is");
+    await page.keyboard.press("Enter");
+    await told(from);
+  }
+  // A project is not shown to it either.
+  await page.goto(`${BASE}${team.base}`);
+  await page.waitForURL(`${BASE}/sign-in?refused=agent`);
+  await context.close();
+});
+
 test("for someone with no session, the front page and the page about accounts ask the tracker nothing", async () => {
   const asked = [];
   const stand = createServer((req, res) => {

@@ -1,4 +1,4 @@
-import { AboutZentik, Front } from "@/components/Front";
+import { AboutZentik, AgentLogin, Front } from "@/components/Front";
 import { PROBLEMS, type Problem } from "@/lib/oidc";
 import { devSignIn, devSignInHere, providerSignIn } from "@/lib/server";
 
@@ -38,11 +38,7 @@ export default async function SignIn({ searchParams }: { searchParams: Search })
   return (
     <Front home={false} side={<AboutZentik />}>
       <h1 className="head">Sign in</h1>
-      {refused === "agent" && (
-        <p className="err" role="alert">
-          That login belongs to an agent. Agents reach Zentik through its MCP server; this screen is for people.
-        </p>
-      )}
+      {refused === "agent" && <AgentLogin />}
       {why && (
         <p className="err" role="alert">
           {why}
@@ -78,12 +74,9 @@ export default async function SignIn({ searchParams }: { searchParams: Search })
         <a className="lnk" href="/register">
           Get an account
         </a>
-        {/* For an agent's login "/" leads straight back here. */}
-        {refused !== "agent" && (
-          <a className="lnk" href="/">
-            What Zentik is
-          </a>
-        )}
+        <a className="lnk" href="/">
+          What Zentik is
+        </a>
       </nav>
     </Front>
   );

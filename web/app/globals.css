@@ -514,6 +514,7 @@ p {
   border-radius: 3px;
   overflow: hidden;
   font-size: var(--fs-lg);
+  container-type: inline-size;
 }
 .block.past {
   margin: 6px 0 0 30px;
@@ -522,7 +523,8 @@ p {
 }
 .ln {
   display: grid;
-  grid-template-columns: 30px 96px minmax(0, 1fr) auto;
+  /* The label column grows with the text, for someone who enlarges only that. */
+  grid-template-columns: 30px max(96px, 5.6em) minmax(0, 1fr) auto;
   column-gap: 12px;
   align-items: start;
 }
@@ -579,6 +581,25 @@ p {
   display: block;
   color: var(--ink-2);
   font-size: var(--fs-label);
+}
+/* With text so large that label and value do not fit side by side, the value
+   goes under its label. No screen at the ordinary size is this narrow. */
+@container (max-width: 15em) {
+  .ln {
+    grid-template-columns: 30px minmax(0, 1fr);
+  }
+  .ln .g {
+    grid-row: 1 / 3;
+  }
+  .ln .val,
+  .ln .val.wide,
+  .ln.note .val {
+    grid-column: 2;
+  }
+  .ln .lb {
+    padding-bottom: 0;
+    overflow-wrap: anywhere;
+  }
 }
 /* A waiting question: the agent's words on an amber band. */
 .ask {

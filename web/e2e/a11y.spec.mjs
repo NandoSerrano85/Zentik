@@ -71,12 +71,46 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["ta
   });
 }
 
+// Some people enlarge the text and nothing else. A label must not run into
+// the value beside it, and the change block must not grow past its box.
+test("on the front page with text at twice the size, no label runs into its value", async () => {
+  for (const width of [320, 390, 834, 1440]) {
+    const { page, context } = await newPage(browser, { width, height: 900 });
+    await page.goto(`${BASE}/`);
+    const { lines, over, wide } = await page.evaluate(() => {
+      const all = [...document.querySelectorAll("body, body *")];
+      const sizes = all.map((el) => parseFloat(getComputedStyle(el).fontSize));
+      all.forEach((el, k) => (el.style.fontSize = `${sizes[k] * 2}px`));
+      const box = (el) => {
+        const range = document.createRange();
+        range.selectNodeContents([...el.childNodes].findLast((n) => n.nodeType === Node.TEXT_NODE));
+        return range.getBoundingClientRect();
+      };
+      const lines = [...document.querySelectorAll(".block .ln")].filter((ln) => ln.querySelector(".lb"));
+      const over = lines
+        .filter((ln) => {
+          const a = box(ln.querySelector(".lb"));
+          const b = box(ln.querySelector(".val"));
+          return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        })
+        .map((ln) => ln.textContent);
+      const block = document.querySelector(".block");
+      return { lines: lines.length, over, wide: block.scrollWidth - block.clientWidth };
+    });
+    assert.ok(lines >= 2, "there are lines to look at");
+    assert.deepEqual(over, [], `at ${width} px a label runs into its value`);
+    assert.equal(wide, 0, `at ${width} px the change block is wider than its box`);
+    await context.close();
+  }
+});
+
 // In forced colours every fill is taken away. A button and an agent's mark
 // are fills, so an edge has to be left.
 test("in forced colours the main button and the agent mark can still be seen", async () => {
   const { page, context } = await newPage(browser);
   await page.emulateMedia({ forcedColors: "active" });
   await page.goto(`${BASE}/`);
+  assert.ok(await page.evaluate(() => matchMedia("(forced-colors: active)").matches), "forced colours are on");
   for (const what of [".lead .go", ".mk.agent"]) {
     const edge = await page.locator(what).first().evaluate((el) => {
       const s = getComputedStyle(el);
