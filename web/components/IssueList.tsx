@@ -21,7 +21,8 @@ interface Props {
   members: Map<string, Member>;
   hasAgents: boolean;
   now: Date | null;
-  waiting: Waiting[]; // what waits on a person: proposals, then questions
+  waiting: Waiting[]; // what this person can act on: proposals, then questions
+  forApprover: Waiting[]; // proposals, for someone who may not decide them
   inboxFault: string; // why proposals could not be read, if they could not
   pending: Map<string, Proposal[]>; // waiting proposals, by the issue they would change
   tellers: Tellers;
@@ -59,10 +60,14 @@ export function IssueList(p: Props) {
     p.onPick(key);
   };
 
+  const queued = (w: Waiting) => (w.kind === "change" ? <ChangeRow key={w.id} proposal={w.proposal} p={p} /> : <QuestionRow key={w.id} row={w.row} p={p} onClick={pick(w.row.key)} />);
+
   return (
     <nav className="list" aria-label="Issues" onKeyDown={onKeyDown}>
-      {/* The top of the list is what waits on a person. When nothing does,
-          it says so, and nothing on the screen is amber. */}
+      {/* The top of the list is what waits on this person, and it says so
+          when nothing does. What only an approver can decide comes after it,
+          for someone who is not one. When nothing waits on anybody, nothing
+          on the screen is amber. */}
       {p.waiting.length > 0 ? (
         <section aria-labelledby="needs-head">
           <h2 className="needs" id="needs-head">
@@ -72,14 +77,14 @@ export function IssueList(p: Props) {
               <span className="sr"> {p.waiting.length === 1 ? "item" : "items"}</span>
             </span>
           </h2>
-          {p.waiting.map((w) => (w.kind === "change" ? <ChangeRow key={w.id} proposal={w.proposal} p={p} /> : <QuestionRow key={w.id} row={w.row} p={p} onClick={pick(w.row.key)} />))}
+          {p.waiting.map(queued)}
         </section>
       ) : p.inboxFault ? (
         <h2 className="needs">Could not check what needs you</h2>
       ) : (
         <>
           <h2 className="needs">Nothing needs you</h2>
-          {p.hasAgents && <p className="needs-note">Agents are carrying on with their work.</p>}
+          {p.hasAgents && p.forApprover.length === 0 && <p className="needs-note">Agents are carrying on with their work.</p>}
         </>
       )}
       {p.inboxFault && (
@@ -87,6 +92,19 @@ export function IssueList(p: Props) {
           <StopIcon />
           {p.inboxFault}
         </p>
+      )}
+
+      {p.forApprover.length > 0 && (
+        <section aria-labelledby="approver-head">
+          <h2 className="needs theirs" id="approver-head">
+            Waiting for an approver
+            <span className="count">
+              {p.forApprover.length.toLocaleString("en-GB")}
+              <span className="sr"> {p.forApprover.length === 1 ? "item" : "items"}</span>
+            </span>
+          </h2>
+          {p.forApprover.map(queued)}
+        </section>
       )}
 
       {LIST_ORDER.map((status) => {

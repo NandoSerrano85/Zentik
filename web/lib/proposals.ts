@@ -166,6 +166,14 @@ export function waitingItems(proposals: Proposal[], rows: IssueRow[], asked: Iss
   return [...changes, ...questions];
 }
 
+// "Needs you" holds only what this person can act on. Anyone on the team can
+// answer a question; only an approver decides a change, so for anybody else
+// the changes are listed apart, as waiting for one.
+export function splitWaiting(items: Waiting[], mayDecide: boolean): { mine: Waiting[]; approvers: Waiting[] } {
+  if (mayDecide) return { mine: items, approvers: [] };
+  return { mine: items.filter((w) => w.kind === "question"), approvers: items.filter((w) => w.kind === "change") };
+}
+
 // Whose it is and what it is, for a button that opens it.
 function waitingName(w: Waiting, agents: (id: string) => string): string {
   if (w.kind === "question") return `${agents(w.row.claimed_by ?? "")}\u2019s question`;
@@ -191,18 +199,18 @@ export interface WaitingPrompt {
 
 // What the open pane says when nothing is open and something waits: how
 // much, what becomes of it, and a button to the first of it, in the order of
-// the list. A change does not wait for ever, and only an approver decides
-// it; a question waits for anyone on the team. When the changes could not be
+// the list. It is given only what this person can act on. A change does not
+// wait for ever; a question does. When the changes could not be
 // read, the number is not the whole, and it says so. Changes are those of the
 // whole workspace, so it says which of them this project is not about.
-export function waitingPrompt(items: Waiting[], agents: (id: string) => string, { project, mayDecide, unread }: { project: string; mayDecide: boolean; unread: boolean }): WaitingPrompt | null {
+export function waitingPrompt(items: Waiting[], agents: (id: string) => string, { project, unread }: { project: string; unread: boolean }): WaitingPrompt | null {
   if (items.length === 0) return null;
   const say = [];
   const away = items.filter((w) => projectOf(w) !== project).length;
   if (away === items.length) say.push(away === 1 ? "It is about another project in this workspace." : "They are about other projects in this workspace.");
   else if (away > 0) say.push(`${away.toLocaleString("en-GB")} of them ${away === 1 ? "is about another project" : "are about other projects"} in this workspace.`);
   if (unread) say.push("Changes that agents proposed could not be checked, so more may be waiting.");
-  if (items.some((w) => w.kind === "change")) say.push(`${mayDecide ? "" : "An approver on this team decides changes. "}A change expires after 72 hours if nobody decides.`);
+  if (items.some((w) => w.kind === "change")) say.push("A change expires after 72 hours if nobody decides.");
   if (items.some((w) => w.kind === "question")) say.push("A question waits until someone on the team answers it.");
   return {
     head: items.length === 1 ? "1 item needs you" : `${items.length.toLocaleString("en-GB")} items need you`,

@@ -332,12 +332,10 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["ta
       assert.equal(await other.page.getByRole("button", { name: `Mark ${first} Done` }).count(), 0);
       assert.equal(await other.page.getByRole("button", { name: "Reject with a note" }).count(), 0);
       await clean(other.page, "a waiting change, for someone who cannot decide it");
-      if (size !== "phone") {
-        await other.page.goto(`${BASE}${team.base}`);
-        assert.equal(await other.page.locator("#pane-head").innerText(), "1 item needs you");
-        assert.match(await other.page.locator(".detail .sub").first().innerText(), /^An approver on this team decides changes\. A change expires after 72 hours/);
-        await clean(other.page, "nothing open, for someone who cannot decide what waits");
-      }
+      await other.page.goto(`${BASE}${team.base}`);
+      await other.page.getByRole("heading", { level: 2, name: "Waiting for an approver 1 item" }).waitFor();
+      assert.equal(await other.page.locator("h2.needs").first().innerText(), "Nothing needs you");
+      await clean(other.page, "the list, for someone who cannot decide what waits");
       await other.context.close();
 
       // Decide the last one; nothing waits, and nothing is amber.

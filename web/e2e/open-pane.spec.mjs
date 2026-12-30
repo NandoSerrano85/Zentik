@@ -1,5 +1,5 @@
-// The open pane when nothing is open and something waits on a person: whose
-// decision it is, which project it is about, and where the keyboard goes
+// The open pane when nothing is open and something waits on a person: who
+// can act on it, which project it is about, and where the keyboard goes
 // when what waits comes, changes and goes while somebody is looking. CI runs
 // this in Firefox and WebKit too. On a phone the list is shown alone, which
 // a11y.spec.mjs holds.
@@ -71,32 +71,69 @@ test("the open pane leads to a question when a question is all that waits", asyn
   }
 });
 
-test("the open pane tells someone who may not decide that an approver does", async () => {
+test("the open pane and the list say that something needs only somebody who can act on it", async () => {
   const { page, context } = await newPage(browser);
   const team = await freshTeamAs(page, unique("Lead"));
   const issue = await writeIssue(page, "Retry failed webhooks with backoff", { priority: "High", ready: true });
+  const asking = await writeIssue(page, "Log the reason for each refund", { priority: "Medium", ready: true });
   const planner = await startAgent(team, "planner");
+  const builder = await startAgent(team, "builder-1");
+  const heads = (of) => of.locator("h2.needs").evaluateAll((all) => all.map((h) => h.textContent.trim()));
   try {
     await planner.ok("propose_change", { kind: "update", issue, priority: "urgent", reason: "It blocks three others." });
     const bo = unique("Bo");
     addMember(team, "person", bo, `dev:${bo.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`);
+    const other = await newPage(browser);
+    await other.page.goto(`${BASE}/sign-in`);
+    await other.page.getByLabel("Your name").fill(bo);
+    await other.page.getByRole("button", { name: "Sign in" }).click();
+    await other.page.waitForURL(/\/w\//);
+    const none = async (what) => {
+      assert.deepEqual(await heads(other.page), ["Nothing needs you", "Waiting for an approver1 item"], what);
+      assert.equal(await head(other.page), "No issue is open", what);
+      assert.equal(await other.page.locator(".detail .go").count(), 0, `${what}: the pane offers nothing`);
+      assert.equal(await other.page.getByText("Agents are carrying on").count(), 0, what);
+      assert.deepEqual(await violations(other.page), [], what);
+    };
     for (const viewport of [DESK, TABLET]) {
-      const other = await newPage(browser, viewport);
-      await other.page.goto(`${BASE}/sign-in`);
-      await other.page.getByLabel("Your name").fill(bo);
-      await other.page.getByRole("button", { name: "Sign in" }).click();
-      await other.page.waitForURL(/\/w\//);
+      await other.page.setViewportSize(viewport);
       await go(other.page, team.base);
-      assert.equal(await say(other.page), "An approver on this team decides changes. A change expires after 72 hours if nobody decides.");
-      await fits(other.page, "for someone who may not decide");
-      await other.page.getByRole("button", { name: "Open planner\u2019s change" }).click();
-      await other.page.getByText("An approver on this team decides this.").waitFor();
-      assert.equal(await other.page.getByRole("button", { name: /Raise|Reject/ }).count(), 0);
-      assert.deepEqual(other.errors, []);
-      await other.context.close();
+      await none(`${viewport.width} wide`);
     }
+    // The count is not amber, which would say that it needs them.
+    assert.equal(await other.page.locator("#approver-head .count").evaluate((el) => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
+    // It can still be read, and offers them no decision.
+    await other.page.getByRole("link", { name: `planner wants to change ${issue}` }).click();
+    await other.page.getByText("An approver on this team decides this.").waitFor();
+    assert.equal(await other.page.getByRole("button", { name: /Raise|Reject/ }).count(), 0);
+
+    // A question is anyone's to answer, so it does need them. It is counted
+    // alone, and opened first.
+    await builder.ok("claim_issue", { issue: asking });
+    await builder.ok("ask_person", { issue: asking, question: "Can customers see this reason?" });
+    await go(other.page, team.base);
+    assert.deepEqual(await heads(other.page), ["Needs you1 item", "Waiting for an approver1 item"]);
+    assert.equal(await head(other.page), "1 item needs you");
+    assert.equal(await say(other.page), "A question waits until someone on the team answers it.");
+    await fits(other.page, "a question, for someone who may not decide changes");
+    await other.page.getByRole("button", { name: "Open builder-1\u2019s question" }).click();
+    await other.page.getByLabel("Your answer").fill("No. Only support staff see it.");
+    await other.page.getByRole("button", { name: "Answer", exact: true }).click();
+    await other.page.locator(".status-line", { hasText: "Answered." }).waitFor();
+    // Nothing else is theirs, so the change is not offered as the next.
+    assert.equal(await other.page.getByRole("button", { name: /^Next:/ }).count(), 0);
+    await go(other.page, team.base);
+    await none("after the answer");
+    assert.deepEqual(other.errors, []);
+    await other.context.close();
+
+    // For the approver the same change is counted with what needs them.
+    await go(page, team.base);
+    assert.deepEqual(await heads(page), ["Needs you1 item"]);
+    assert.equal(await head(page), "1 item needs you");
   } finally {
     planner.stop();
+    builder.stop();
     await context.close();
   }
 });

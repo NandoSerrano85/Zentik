@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { signOut } from "@/app/actions";
 import { ApiError, api, call, messageOf } from "@/lib/client";
 import { placeRow, rowOf } from "@/lib/list";
-import { type Waiting, inboxFault, nextLabel, waitingItems, waitingPrompt } from "@/lib/proposals";
+import { type Waiting, inboxFault, nextLabel, splitWaiting, waitingItems, waitingPrompt } from "@/lib/proposals";
 import type { Boot, Inbox, Issue, IssueRow, Project, Proposal, Section, Status, Verdict } from "@/lib/types";
 
 import { BackIcon, useNow } from "./bits";
@@ -352,7 +352,10 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
   };
 
   const tellers = useMemo(() => ({ me: boot.me.id, members }), [boot.me.id, members]);
-  const waitingNow: Waiting[] = useMemo(() => waitingItems(inbox.proposals, sections.flatMap((s) => s.issues), asked), [inbox.proposals, sections, asked]);
+  const { mine: waitingNow, approvers: forApprover } = useMemo(
+    () => splitWaiting(waitingItems(inbox.proposals, sections.flatMap((s) => s.issues), asked), inbox.may_decide),
+    [inbox.proposals, inbox.may_decide, sections, asked],
+  );
   const pending = useMemo(() => {
     const by = new Map<string, Proposal[]>();
     for (const x of inbox.proposals) if (x.issue) by.set(x.issue, [...(by.get(x.issue) ?? []), x]);
@@ -367,7 +370,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
     if (nx) return { label: nextLabel(nx, agentName), go: () => openWaiting(nx) };
     return { label: "Back to the list", go: backToList };
   };
-  const prompt = waitingPrompt(waitingNow, agentName, { project: project.key, mayDecide: inbox.may_decide, unread: inboxFault(inbox, hasAgents) !== "" });
+  const prompt = waitingPrompt(waitingNow, agentName, { project: project.key, unread: inboxFault(inbox, hasAgents) !== "" });
 
   const more = (status: Status) => {
     extra.current[status] = (extra.current[status] ?? 0) + 100;
@@ -422,6 +425,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
           hasAgents={hasAgents}
           now={now}
           waiting={waitingNow}
+          forApprover={forApprover}
           inboxFault={inboxFault(inbox, hasAgents)}
           pending={pending}
           tellers={tellers}
