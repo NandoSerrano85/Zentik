@@ -164,27 +164,16 @@ is live. Do not leave out `--variables=unmanaged`.
 | `zentik-db` | Railway's PostgreSQL 18, with a volume | | no | | | |
 | `keycloak-db` | Railway's PostgreSQL 18, with a volume | | no | | | |
 
-**Which code runs.** Each of the four services is pinned to one commit that CI
-passed: `web` to one of the branch `claude/landing-and-sign-in`, the other
-three to one of `claude/railway-deploy`. A push deploys
-nothing: a new commit goes live when somebody moves the pin, after its
-checks. `prepare` is moved first and then `tracker`; a tracker that is
-ahead of prepare waits, then refuses, and Railway keeps the version before
-it.
+**Which code runs.** Each of the four services is pinned to one commit of
+`main` that CI passed. A push or a merge deploys nothing: a new commit goes
+live when somebody moves the pin. In this order, waiting for each:
+`keycloak`, `prepare`, `tracker`, `web`. A tracker that is ahead of prepare
+waits, then refuses, and Railway keeps the version before it. Afterwards,
+go through the list under "Seen on the deployment" again.
 
-**The move to `main`.** Until the pull requests are merged, what is live is
-code nobody has merged. In this order:
-
-1. Merge the sign-in pull request, then this one with its base changed to
-   `main`, then those on top of it in the same way, each with a merge
-   commit and with CI green.
-2. When CI has passed on `main`, pin `keycloak`, `prepare`, `tracker` and
-   `web` to that commit, in that order, waiting for each.
-3. Look at the live site again: the list under "Seen on the deployment".
-4. Only then decide whether the services stay pinned, moved by hand for
-   each release, or follow `main`. Pinned is what this describes: following
-   `main` deploys every merge without waiting for CI, unless "Wait for CI"
-   is turned on for each service.
+They could follow `main` instead. Then every merge deploys at once, without
+waiting for CI unless "Wait for CI" is turned on for each service, and
+nothing keeps `prepare` ahead of `tracker` but the tracker's own wait.
 
 To go back, pin the commit before. The versions deployed so far have the
 same three migrations; before going back over a new one, check that the
@@ -246,6 +235,13 @@ Later that day `web` alone was moved to the commit with the front page and
 the page about accounts. Both, and sign-in, were opened there at desk and
 phone width: no errors, no cookies, and nothing to fill in. Sign-in still
 leads to Keycloak, and a wrong password still signs nobody in.
+
+After the pull requests were merged, the same day, all four were moved to
+`main` in the order above. Each public address was asked every two seconds
+while its service was replaced and answered every time. The new tracker
+found its migrations at once, and Keycloak started with only the settings
+its start script takes. The whole list above was gone through again, with
+the same answers.
 
 ## After the first start
 
