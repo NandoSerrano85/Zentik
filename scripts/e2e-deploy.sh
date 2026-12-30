@@ -87,6 +87,7 @@ refused "ZENTIK_PUBLIC_URL=https://zentik.test https://elsewhere.test" "ZENTIK_P
 refused "KC_HOSTNAME=" "KC_HOSTNAME is not set"
 refused "KC_HOSTNAME=id.zentik.test" "KC_HOSTNAME must be this server's own public address"
 refused "KC_HOSTNAME=http://id.zentik.test" "KC_HOSTNAME must be this server's own public address"
+refused "KC_HOSTNAME=https://id.zentik.test/auth" "KC_HOSTNAME must be this server's own public address"
 refused "ZENTIK_OIDC_CLIENT_ID=" "ZENTIK_OIDC_CLIENT_ID is not set"
 refused 'ZENTIK_OIDC_CLIENT_ID=zentik"web' "ZENTIK_OIDC_CLIENT_ID may hold"
 refused "ZENTIK_OIDC_CLIENT_SECRET=" "ZENTIK_OIDC_CLIENT_SECRET is not set"
@@ -108,9 +109,22 @@ case "$said" in
   "zentik keycloak:"*) echo "Keycloak's start script refused good settings: $(echo "$said" | head -2)"; exit 1 ;;
 esac
 
-# None of the images runs as root.
+# An argument is refused too: it would be a setting the script never saw.
+if said="$(docker run --rm --network none "${good[@]}" zentik-keycloak:e2e --hostname-strict=false 2>&1)"; then
+  echo "Keycloak started with an argument"; exit 1
+fi
+case "$said" in
+  "zentik keycloak: this image takes no arguments"*) ;;
+  *) echo "given an argument, Keycloak's start script said: $(echo "$said" | head -3)"; exit 1 ;;
+esac
+
+# None of the images runs as root: each names a user, and not root. The
+# image is asked what it is set to run as, so this needs nothing inside it.
 for image in tracker web keycloak; do
-  [ "$(docker run --rm --network none --entrypoint id "zentik-$image:e2e" -u)" != "0" ] || { echo "the $image image runs as root"; exit 1; }
+  user="$(docker image inspect --format '{{.Config.User}}' "zentik-$image:e2e")" || { echo "could not read who the $image image runs as"; exit 1; }
+  case "$user" in
+    ""|0|0:*|root|root:*) echo "the $image image runs as root (its user is \"$user\")"; exit 1 ;;
+  esac
 done
 
 logs() { for s in prepare keycloak tracker web proxy; do echo "--- $s"; "${compose[@]}" logs --no-log-prefix --tail 25 "$s" 2>&1 | grep -v " INFO " | cut -c1-400; done; }
@@ -127,14 +141,28 @@ case "$started:$said" in
   *) docker rm -f zentik-e2e-deploy-dev >/dev/null 2>&1 || true
      echo "the tracker's image, given development sign-in, did not refuse to start. It said: $(echo "$said" | tail -3)"; exit 1 ;;
 esac
-# And the address the database's owner signs in with is not among what the
-# tracker that serves was given.
-"${compose[@]}" exec -T tracker env | grep -q "ZENTIK_MIGRATE_DATABASE_URL\|$DB_OWNER_PASSWORD" \
-  && { echo "the serving tracker holds the database owner's address"; exit 1; }
+# Given the owner's address, or the password prepare gives the login, the
+# tracker's image refuses to serve: those are for prepare alone.
+for held in "ZENTIK_MIGRATE_DATABASE_URL=postgres://nobody@nowhere/none" "ZENTIK_LOGIN_PASSWORD=$(random 32)"; do
+  said="$(timeout 30 "${compose[@]}" run --rm --no-deps -T --name zentik-e2e-deploy-dev -e "$held" tracker 2>&1)" && started=1 || started=$?
+  case "$started:$said" in
+    1:*"${held%%=*} is set, and it is for prepare alone"*) ;;
+    *) docker rm -f zentik-e2e-deploy-dev >/dev/null 2>&1 || true
+       echo "the tracker's image, given ${held%%=*}, did not refuse to serve. It said: $(echo "$said" | tail -3)"; exit 1 ;;
+  esac
+done
+# And neither is among what the tracker that serves was given here. What
+# it holds is read first, and must be read: an empty answer proves nothing.
+held="$("${compose[@]}" exec -T tracker env)" || { echo "could not read what the serving tracker holds"; exit 1; }
+case "$held" in *ZENTIK_DATABASE_URL=*) ;; *) echo "what the serving tracker holds was not read"; exit 1 ;; esac
+case "$held" in
+  *ZENTIK_MIGRATE_DATABASE_URL*|*ZENTIK_LOGIN_PASSWORD*|*"$DB_OWNER_PASSWORD"*) echo "the serving tracker holds what is the database owner's"; exit 1 ;;
+esac
 
 # One person, and a second application let ask for tokens for the same
-# API: the same two that scripts/e2e-keycloak.sh makes. No password is an
-# argument of a command: each goes in by the environment.
+# API: the same two that scripts/e2e-keycloak.sh makes. No password the
+# stack runs on is an argument of a command: each goes in by the
+# environment. (The secrets in the tries above are made up for one try.)
 kc() { "${compose[@]}" exec -T "$@"; }
 KC_CLI_PASSWORD="$ID_ADMIN_PASSWORD" kc -e KC_CLI_PASSWORD keycloak /opt/keycloak/bin/kcadm.sh config credentials \
   --server http://127.0.0.1:8080 --realm master --user admin --config /tmp/kcadm.config >>"$work/kcadm.log" 2>&1 \

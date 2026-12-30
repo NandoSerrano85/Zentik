@@ -26,10 +26,11 @@ the other's.
 Why prepare is apart from the tracker: the tracker that serves never holds
 the owner's address. `tracker prepare` migrates, then makes sure the login
 `zentik_login` exists with the password given and nothing but the right to
-become `zentik_app`. If a role of that name already has rights of its own,
-prepare stops and changes nothing. The tracker in turn refuses to serve on
-a login that is a superuser, can bypass row-level security, or owns the
-tables.
+switch to `zentik_app`. If a role of that name can already do anything
+more, prepare stops and changes nothing. The tracker in turn refuses to
+serve on such a login, by the same rule, and refuses to serve while it
+holds the owner's address or the login's password. The rule is spelled out
+in [tracker/README.md](../tracker/README.md), "The database login".
 
 ## Settings
 
@@ -46,8 +47,8 @@ is written in this repository, in a chat or in a ticket.
 | `ZENTIK_TRACKER_URL`, the tracker's https address | yes | | | |
 | `ZENTIK_AUTH=oidc` | | yes | | |
 | `ZENTIK_DATABASE_URL`, as `zentik_login` with the password below | | yes | | |
-| `ZENTIK_MIGRATE_DATABASE_URL`, as the database's owner | | never | yes | |
-| `ZENTIK_LOGIN_PASSWORD`, 32 or more letters and digits | | | yes | |
+| `ZENTIK_MIGRATE_DATABASE_URL`, as the database's owner | | never: it does not start with it | yes | |
+| `ZENTIK_LOGIN_PASSWORD`, 32 or more letters and digits | | never: it does not start with it | yes | |
 | `KC_HOSTNAME`, Keycloak's https address | | | | yes |
 | `KC_DB_URL`, `KC_DB_USERNAME`, `KC_DB_PASSWORD` | | | | yes |
 | `KC_BOOTSTRAP_ADMIN_USERNAME`, `KC_BOOTSTRAP_ADMIN_PASSWORD` | | | | first start only |
@@ -68,18 +69,22 @@ Each of these stops the part from starting. None is a warning.
 | If | Then | Held by |
 | --- | --- | --- |
 | The tracker is given development sign-in | It does not start: the image listens where others can reach it | `scripts/e2e-deploy.sh` |
-| The tracker is given the owner's database address to serve with | It does not start | `TestAPrivilegedDatabaseLoginIsRefusedOutsideDevelopment`; broken once in `deploy/local/compose.yaml` |
+| The tracker is given the owner's database address to serve with, or any login that can do more than switch to `zentik_app` | It does not start | `TestAPrivilegedDatabaseLoginIsRefusedOutsideDevelopment`, `TestTheServerSeesWhatItsLoginWasGranted`; broken once in `deploy/local/compose.yaml` |
+| The tracker is given the owner's address or the login's password beside its own | It does not start | `TestServeRefusesWhatOnlyPrepareMayHold`; `scripts/e2e-deploy.sh` tries both on the image |
 | The tracker is missing the issuer, the audience or the client ID | It does not start | `TestOIDCFailsAtStartWhenTheIssuerIsWrong` |
 | Prepare is given no owner's address, or a short or odd password | It stops before touching the database | `TestPrepareNeedsTheOwnersAddressAndAPassword`, `TestTheLoginsPasswordIsLongAndPlain` |
-| A role named `zentik_login` already has rights of its own | Prepare stops and leaves it as it was | `TestALoginThatAlreadyHasRightsIsRefused` |
-| Keycloak is given no client secret or a short one, an address that is not https or has a path or a pattern in it, an audience equal to the client ID, or the setting that allows plain http | It does not start: it would import a realm with a secret anyone can read, or one that sends people to the wrong place | `scripts/e2e-deploy.sh`, 23 refusals of the image; `scripts/e2e-keycloak.sh`, 24 of the check it runs |
+| A role named `zentik_login` can already do more than switch to `zentik_app`: by what it is, what it belongs to, how it holds `zentik_app`, anything it owns or was granted anywhere on the server, or settings of its own | Prepare stops and leaves it as it was | `TestALoginThatAlreadyHasRightsIsRefused`, 16 cases |
+| The login is set up but cannot sign in | Prepare does not say it is ready | `TestALoginThatCannotSignInIsNotCalledReady` |
+| Keycloak is given no client secret or a short one, an address that is not https or has a path or a pattern in it, an audience equal to the client ID, the setting that allows plain http, or any argument | It does not start: it would import a realm with a secret anyone can read, or one that sends people to the wrong place, or run with a setting nothing here checked | `scripts/e2e-deploy.sh`, 25 refusals of the image; `scripts/e2e-keycloak.sh`, 24 of the check it runs |
 | The web app is missing a setting, or has a secret under 32 characters | Sign-in is closed, and its log says which setting | `web/test/oidc.test.ts` |
 
 The password prepare gives the login is never sent to the database server:
 the server is sent what PostgreSQL would have stored for it, so no setting
 of the server's can write the password to a log.
 `TestTheLoginPrepareMakesHasNoRightsOfItsOwn` records everything sent and
-looks for it.
+looks for it. What is sent, the stored form, is in a statement, and a
+server set to log statements writes that down; from a password of 32
+random characters it cannot be turned back into the password.
 
 ## Proving the images
 
@@ -94,8 +99,10 @@ the run. The tracker and the web app check that certificate against the
 run's authority, as they check public ones on a deployment. Then, in a
 browser:
 
-- every address Keycloak gives for itself is its public https one, as
-  `KC_HOSTNAME` says, though it is reached inside over plain http;
+- every address anywhere in what Keycloak says of itself is its public
+  https one, as `KC_HOSTNAME` says, though it is reached inside over plain
+  http;
+- the web app says it is up at `/healthz` without a sign-in;
 - a wrong password signs nobody in;
 - a person signs in, makes a workspace under the name Keycloak holds, signs
   out at both ends and is asked for a password again, with the session
@@ -111,17 +118,29 @@ own on every pull request.
 ## On Railway
 
 One project, `zentik`, one environment, six services. Four are built from
-this repository's branch by the Dockerfile named; two are Railway's own
-PostgreSQL 18.
+this repository by the Dockerfile named; two are Railway's own PostgreSQL
+18.
 
-| Service | Built from | Public address | Health check | Restarts |
-| --- | --- | --- | --- | --- |
-| `web` | `deploy/web/Dockerfile` | yes, port 3000 | none, see below | on failure |
-| `tracker` | `deploy/tracker/Dockerfile` | yes, port 8080 | `/healthz` | on failure |
-| `prepare` | `deploy/tracker/Dockerfile`, started as `tracker prepare` | no | none | never |
-| `keycloak` | `deploy/keycloak/Dockerfile` | yes, port 8080 | `/realms/zentik` | on failure |
-| `zentik-db` | Railway's PostgreSQL 18, with a volume | no | | |
-| `keycloak-db` | Railway's PostgreSQL 18, with a volume | no | | |
+**None of this set-up is in the repository.** Railway no longer takes a
+configuration file for a new service, so each line of the table below is
+a setting held in Railway and nowhere else. Nothing here checks it, and
+somebody rebuilding the deployment does it from this table by hand.
+
+| Service | Dockerfile | Start command | Public address | Health check | Restarts | Redeploys when these change |
+| --- | --- | --- | --- | --- | --- | --- |
+| `web` | `deploy/web/Dockerfile` | the image's | yes, port 3000 | `/healthz` | on failure | `web/**`, `deploy/web/**` |
+| `tracker` | `deploy/tracker/Dockerfile` | the image's | yes, port 8080 | `/healthz` | on failure | `tracker/**`, `deploy/tracker/**` |
+| `prepare` | `deploy/tracker/Dockerfile` | `tracker prepare` | no | none | never | `tracker/**`, `deploy/tracker/**` |
+| `keycloak` | `deploy/keycloak/Dockerfile` | the image's | yes, port 8080 | `/realms/zentik` | on failure | `deploy/keycloak/**` |
+| `zentik-db` | Railway's PostgreSQL 18, with a volume | | no | | | |
+| `keycloak-db` | Railway's PostgreSQL 18, with a volume | | no | | | |
+
+**Which code runs.** Each of the four services is pinned to one commit of
+the branch `claude/railway-deploy`, a commit CI passed. A push deploys
+nothing: a new commit goes live when somebody moves the pin, after its
+checks. Once this is merged, the services should follow `main` instead.
+`prepare` must be moved whenever `tracker` is, or a new migration is never
+applied.
 
 How the settings of "Settings" above are given there:
 
@@ -134,19 +153,19 @@ How the settings of "Settings" above are given there:
 - **Everything else is a reference**, so no address or secret is written
   twice: `web` takes the client secret from `keycloak`, `tracker` takes the
   login's password from `prepare`, and every address is another service's
-  `RAILWAY_PUBLIC_DOMAIN` or `RAILWAY_PRIVATE_DOMAIN`.
+  `RAILWAY_PUBLIC_DOMAIN` or `RAILWAY_PRIVATE_DOMAIN`. The tracker holds
+  the login's password only inside its own database address; a variable
+  named `ZENTIK_LOGIN_PASSWORD` or `ZENTIK_MIGRATE_DATABASE_URL` on it,
+  set there or shared by the project, stops it from starting.
 - **The audience** is the tracker's public address with a `/` after it.
 - **Databases are reached on the private network** with `sslmode=require`.
   Railway's PostgreSQL makes its own certificate, so the connection is
   encrypted and the server's name is not checked.
 - **`PORT`** is set to 8080 on `keycloak` and `tracker` because Railway's
   health check asks on that port. Neither reads it.
-- **The web app has no health check.** Railway takes only letters, digits,
-  `/` and `_` in a health check's path, and every address the web app
-  answers without a sign-in has a hyphen in it. Railway counts it as up
-  when its container starts.
-- **A push to the branch** redeploys only the services whose folders it
-  touched.
+- **Health checks** take only letters, digits, `/` and `_` in a path on
+  Railway, which is why Keycloak's is `/realms/zentik` and not its
+  discovery address.
 
 Seen on the deployment, from outside, on the day it was made:
 
@@ -216,5 +235,8 @@ Seen on the deployment, from outside, on the day it was made:
 - **Backups and upgrades** of either database, and of Keycloak, are the
   platform's and the owner's. Nothing here does them.
 - **Agents and GitHub** are not connected by this: see "Settings".
+- **PostgreSQL 16.** CI's main job and the deployment run 18. A second,
+  small job runs the tracker's tests on 16, so 16 is held for the tracker
+  and for nothing else.
 - **Sizes.** The web app's image is about 930 MB; nothing has been done to
   make it smaller.

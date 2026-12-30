@@ -109,13 +109,29 @@ test("every address Keycloak gives for itself is its public one", async () => {
   assert.equal(got.status, 200);
   const says = JSON.parse(got.text);
   assert.equal(says.issuer, ISSUER);
+  // Every address anywhere in what it says, not a chosen few: behind a
+  // proxy that ends https, Keycloak is reached inside over plain http and
+  // must still give its public address for each.
+  const addresses = [];
+  const walk = (value, at) => {
+    if (typeof value === "string" && /^[a-z][a-z0-9+.-]*:\/\//i.test(value)) addresses.push([at, value]);
+    else if (value && typeof value === "object") for (const [k, v] of Object.entries(value)) walk(v, `${at}.${k}`);
+  };
+  walk(says, "");
   for (const name of ["authorization_endpoint", "token_endpoint", "userinfo_endpoint", "end_session_endpoint", "jwks_uri"]) {
-    assert.ok(String(says[name]).startsWith(`${ISSUER}/`), `${name} is ${says[name]}`);
+    assert.ok(addresses.some(([at]) => at === `.${name}`), `${name} is missing`);
+  }
+  assert.ok(addresses.length >= 10, `only ${addresses.length} addresses were found`);
+  for (const [at, value] of addresses) {
+    assert.ok(value === ISSUER || value.startsWith(`${ISSUER}/`), `${at} is ${value}`);
   }
   assert.ok(says.code_challenge_methods_supported.includes("S256"));
-  // Behind a proxy that ends https, Keycloak is reached inside over plain
-  // http and must still give its public https address.
-  if (HERE) assert.ok(ISSUER.startsWith("https://"));
+});
+
+test("the web app says it is up without a sign-in, and says nothing else", async () => {
+  const got = await ask(`${BASE}/healthz`);
+  assert.equal(got.status, 200);
+  assert.equal(got.text, "ok\n");
 });
 
 async function signInAtKeycloak(page, password = PASSWORD) {
