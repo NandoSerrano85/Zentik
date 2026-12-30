@@ -5,6 +5,9 @@
 // filled by script. The checks read the page; they never act on it.
 
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { after, before, test } from "node:test";
 
 import { BASE, freshTeamAs, launch, newPage, startAgent, unique, writeIssue } from "./helpers.mjs";
@@ -170,13 +173,14 @@ test("create, move, block and finish an issue with the keyboard alone", async ()
   await page.keyboard.press("Enter");
   await waitFor(page, () => field(page, "Status"), "In review", "after Move to In review");
   await waitFor(page, async () => (await focused(page)).name, "Mark it Done", "the keyboard stays on the next step");
+  const kept = page.waitForResponse((r) => r.request().method() === "PATCH" && r.request().postDataJSON()?.status === "done");
   await page.keyboard.press("Enter");
   await waitFor(page, () => field(page, "Status"), "Done", "after Mark it Done");
   await waitFor(page, () => sectionCount(page, "Done").then(String), "1", "Done now counts one issue");
 
   // It was saved, not only shown: once the last change has been answered,
   // a fresh load says the same.
-  await page.waitForLoadState("networkidle");
+  assert.equal((await kept).status(), 200);
   await page.reload();
   assert.equal(await field(page, "Status"), "Done");
   assert.equal(await field(page, "Blocked by"), "Nothing");
@@ -248,6 +252,11 @@ test("the page about accounts takes nothing in", async () => {
   assert.deepEqual(await context.cookies(), [], "it sets no cookie");
   await page.goto(`${BASE}/`);
   assert.equal(await page.locator("form, input, textarea, select, button").count(), 0, "the front page has something to fill in or press");
+  // Sign-in has its own one field and one button, and no way to sign up.
+  await page.goto(`${BASE}/sign-in`);
+  assert.deepEqual(await page.locator("a").evaluateAll((as) => as.map((a) => a.getAttribute("href")).sort()), ["/", "/register"], "sign-in links somewhere new");
+  assert.equal(await page.locator("form").count(), 1, "sign-in has more than its own form");
+  assert.deepEqual(await page.locator("input:not([type=hidden]), textarea, select, button").evaluateAll((els) => els.map((el) => el.id || el.textContent.trim())), ["name", "Sign in"]);
   assert.deepEqual(asked, [], "something was sent");
   // An address that would be a sign-up form, if there were one.
   for (const path of ["/sign-up", "/signup", "/register/start", "/api/register"]) {
@@ -255,6 +264,56 @@ test("the page about accounts takes nothing in", async () => {
     assert.ok(res.status() === 404 || res.status() === 405, `POST ${path} answered ${res.status()}`);
   }
   await context.close();
+});
+
+// A session can end while its cookie is still in the browser. "What Zentik
+// is" must then show what Zentik is, not lead back to where it was pressed.
+test("with a session that has ended, the front page is still the front page", async () => {
+  const { page, context } = await newPage(browser);
+  const { hostname } = new URL(BASE);
+  await context.addCookies([{ name: "zentik_session", value: "no-longer-good", domain: hostname, path: "/" }]);
+  for (const from of ["/sign-in", "/register"]) {
+    await page.goto(`${BASE}${from}`);
+    await tabTo(page, "What Zentik is");
+    await page.keyboard.press("Enter");
+    await page.getByRole("heading", { level: 1, name: "Agents do the routine work. People decide what changes." }).waitFor();
+    assert.equal(page.url(), `${BASE}/`);
+  }
+  await context.close();
+});
+
+// The web app is started once more, against a stand-in for the tracker that
+// counts what it is asked.
+test("for someone with no session, the front page and the page about accounts ask the tracker nothing", async () => {
+  const asked = [];
+  const stand = createServer((req, res) => {
+    asked.push(req.url);
+    res.writeHead(401, { "Content-Type": "application/json" }).end(`{"error":{"code":"unauthenticated","message":"no"}}`);
+  });
+  stand.listen(0, "127.0.0.1");
+  await once(stand, "listening");
+  const free = createServer().listen(0, "127.0.0.1");
+  await once(free, "listening");
+  const port = free.address().port;
+  free.close();
+  await once(free, "close");
+  const web = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", String(port)], {
+    env: { ...process.env, ZENTIK_TRACKER_URL: `http://127.0.0.1:${stand.address().port}` },
+    stdio: "ignore",
+  });
+  try {
+    const at = `http://127.0.0.1:${port}`;
+    const up = async () => (await fetch(`${at}/healthz`).catch(() => null))?.status === 200;
+    for (let k = 0; k < 100 && !(await up()); k++) await new Promise((r) => setTimeout(r, 100));
+    for (const path of ["/", "/register"]) assert.equal((await fetch(`${at}${path}`)).status, 200, path);
+    assert.deepEqual(asked, [], "the tracker was asked");
+    // The stand-in does count: with a session, the front door asks it.
+    assert.equal((await fetch(`${at}/`, { headers: { Cookie: "zentik_session=made-up" } })).status, 200);
+    assert.equal(asked.length, 1, "the stand-in was not asked, so the check above proves nothing");
+  } finally {
+    web.kill();
+    stand.close();
+  }
 });
 
 test("on a phone: every control on the pages before sign-in is 44 px or more", async () => {

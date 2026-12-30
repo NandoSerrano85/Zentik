@@ -467,6 +467,7 @@ p {
   border-radius: 50%;
 }
 .mk.agent {
+  border: 1.5px solid transparent; /* seen in forced colours only, as .go's */
   border-radius: 2px;
   background: var(--ink);
   color: var(--paper);
@@ -718,8 +719,10 @@ p {
 .go {
   flex: var(--grow);
   min-height: 44px;
-  padding: 0 20px;
-  border: 0;
+  padding: 0 19px;
+  /* Not seen, except in forced colours, where the fill is taken away and
+     this edge is all that says it is a button. */
+  border: 1px solid transparent;
   border-radius: 3px;
   background: var(--ink);
   color: var(--paper);
@@ -1018,12 +1021,8 @@ a.wordmark:hover {
   margin-top: 0;
 }
 .ftitle {
-  max-width: 24ch;
-  font-size: var(--fs-head);
-  line-height: 1.2;
+  font-size: 17px;
   font-weight: 600;
-  letter-spacing: -0.01em;
-  text-wrap: balance;
 }
 .fsay {
   margin-top: 10px;

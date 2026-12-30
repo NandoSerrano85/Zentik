@@ -33,7 +33,7 @@ export function Front({ home = true, side, children }: { home?: boolean; side?: 
   return (
     <div className="front">
       <FrontHeader home={home} />
-      <div className={side ? "fpanes" : "fpanes one"}>
+      <div className="fpanes">
         <main className="detail fmain">{children}</main>
         {side && <aside className="fside">{side}</aside>}
       </div>

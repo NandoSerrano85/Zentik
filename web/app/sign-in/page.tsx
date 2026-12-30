@@ -78,9 +78,12 @@ export default async function SignIn({ searchParams }: { searchParams: Search })
         <a className="lnk" href="/register">
           Get an account
         </a>
-        <a className="lnk" href="/">
-          What Zentik is
-        </a>
+        {/* For an agent's login "/" leads straight back here. */}
+        {refused !== "agent" && (
+          <a className="lnk" href="/">
+            What Zentik is
+          </a>
+        )}
       </nav>
     </Front>
   );
