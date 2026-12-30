@@ -190,8 +190,9 @@ func verifier(ctx context.Context) (ports.IdentityVerifier, error) {
 }
 
 // checkLogin decides whether the server may run on this database login. A
-// login that is a superuser, can bypass row-level security or owns the
-// tables is refused, except with dev sign-in, where it is only reported.
+// login that can do anything beyond switching to the server's role is
+// refused, except with dev sign-in, where it is only reported. What counts
+// is one rule, the one prepare sets a login up by: postgres.LoginRole.
 func checkLogin(auth string, login postgres.LoginRole) (warning string, err error) {
 	why := login.Privileged()
 	if why == "" {
@@ -201,6 +202,23 @@ func checkLogin(auth string, login postgres.LoginRole) (warning string, err erro
 		return "", fmt.Errorf(`%s. Serve with a login that has no rights of its own: see tracker/README.md, "The database login"`, why)
 	}
 	return why, nil
+}
+
+// ownersSettings refuses to serve while holding what only prepare may
+// hold: the address of the database's owner, or the password prepare gives
+// the login. With either, a serving tracker could do as the owner. Dev
+// sign-in, on one machine, is let off: there migrate and serve share a
+// shell.
+func ownersSettings(auth string, getenv func(string) string) error {
+	if auth == "dev" {
+		return nil
+	}
+	for _, name := range []string{"ZENTIK_MIGRATE_DATABASE_URL", "ZENTIK_LOGIN_PASSWORD"} {
+		if getenv(name) != "" {
+			return fmt.Errorf("%s is set, and it is for prepare alone. A tracker that serves must not hold it: take it out of this service's settings", name)
+		}
+	}
+	return nil
 }
 
 // loopback reports whether a listen address can be reached from this
@@ -219,6 +237,9 @@ func loopback(addr string) bool {
 
 func serve(ctx context.Context) error {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	if err := ownersSettings(os.Getenv("ZENTIK_AUTH"), os.Getenv); err != nil {
+		return err
+	}
 	v, err := verifier(ctx)
 	if err != nil {
 		return err

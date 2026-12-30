@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -35,10 +36,10 @@ func TestDevSignInIsServedToThisMachineOnly(t *testing.T) {
 func TestAPrivilegedDatabaseLoginIsRefusedOutsideDevelopment(t *testing.T) {
 	plain := postgres.LoginRole{Name: "zentik_login"}
 	for name, login := range map[string]postgres.LoginRole{
-		"a superuser":                {Name: "postgres", Superuser: true},
-		"one that bypasses RLS":      {Name: "admin", BypassRLS: true},
-		"the owner of the tables":    {Name: "owner", OwnsData: true},
-		"a superuser that owns them": {Name: "postgres", Superuser: true, OwnsData: true},
+		"a superuser":             {Name: "postgres", Rights: "is a superuser"},
+		"one that bypasses RLS":   {Name: "admin", Rights: "can bypass row-level security"},
+		"the owner of the tables": {Name: "owner", Rights: "owns table issues"},
+		"one granted a table":     {Name: "zentik_login", Rights: "was granted rights on table events"},
 	} {
 		if _, err := checkLogin("oidc", login); err == nil {
 			t.Errorf("%s was accepted with oidc sign-in", name)
@@ -54,6 +55,39 @@ func TestAPrivilegedDatabaseLoginIsRefusedOutsideDevelopment(t *testing.T) {
 		if warning, err := checkLogin(auth, plain); warning != "" || err != nil {
 			t.Errorf("a plain login with %s sign-in: warning %q, error %v", auth, warning, err)
 		}
+	}
+}
+
+// The address of the database's owner and the login's password are for
+// prepare. A tracker that is given either does not serve.
+func TestServeRefusesWhatOnlyPrepareMayHold(t *testing.T) {
+	with := func(name string) func(string) string {
+		return func(asked string) string {
+			if asked == name {
+				return "anything"
+			}
+			return ""
+		}
+	}
+	for _, name := range []string{"ZENTIK_MIGRATE_DATABASE_URL", "ZENTIK_LOGIN_PASSWORD"} {
+		for _, auth := range []string{"oidc", ""} {
+			if err := ownersSettings(auth, with(name)); err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("with %s and sign-in %q: got %v, want a refusal that names it", name, auth, err)
+			}
+		}
+		if err := ownersSettings("dev", with(name)); err != nil {
+			t.Errorf("with %s and dev sign-in: %v", name, err)
+		}
+	}
+	if err := ownersSettings("oidc", with("ZENTIK_DATABASE_URL")); err != nil {
+		t.Errorf("with its own address only: %v", err)
+	}
+
+	// And serve asks before it does anything else: nothing is opened.
+	t.Setenv("ZENTIK_AUTH", "oidc")
+	t.Setenv("ZENTIK_LOGIN_PASSWORD", "anything")
+	if err := serve(context.Background()); err == nil || !strings.Contains(err.Error(), "ZENTIK_LOGIN_PASSWORD is set") {
+		t.Errorf("serve, given the login's password: got %v", err)
 	}
 }
 

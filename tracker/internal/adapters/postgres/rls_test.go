@@ -640,7 +640,7 @@ func TestALoginWithNoRightsOfItsOwnIsEnough(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plain.Name != name || plain.Privileged() != "" || plain.Inherits {
+	if plain.Name != name || plain.Privileged() != "" {
 		t.Errorf("the plain login: %+v, privileged: %q", plain, plain.Privileged())
 	}
 
