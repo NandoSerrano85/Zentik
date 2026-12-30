@@ -195,6 +195,83 @@ test("create, move, block and finish an issue with the keyboard alone", async ()
   await context.close();
 });
 
+// The pages before sign-in. The front page's way in, and the way to the
+// page about accounts, are reached and used with keys alone.
+test("the front page, the page about accounts and sign-in, from the keyboard", async () => {
+  const { page, context, errors } = await newPage(browser);
+  await page.goto(`${BASE}/`);
+  // Every stop the Tab key makes on the page, in order.
+  const stops = async () => {
+    const total = await page.evaluate(() => [...document.querySelectorAll("a[href], button, input, textarea, select")].filter((el) => el.offsetParent).length);
+    const seen = [];
+    for (let k = 0; k < total; k++) {
+      await page.keyboard.press("Tab");
+      const f = await focused(page);
+      assert.ok(f.visible, `the focus on “${f.name}” cannot be seen`);
+      seen.push(`${f.tag}: ${f.name}`);
+    }
+    return seen;
+  };
+  assert.deepEqual(await stops(), ["a: Sign in", "a: Sign in", "a: How to get an account", "a: Sign in", "a: Get an account"], "the front page's stops, in the order they are read");
+
+  // To the page about accounts, with keys.
+  await page.goto(`${BASE}/`);
+  await tabTo(page, "How to get an account");
+  await page.keyboard.press("Enter");
+  await page.waitForURL(`${BASE}/register`);
+  assert.equal(await page.title(), "Get an account · Zentik");
+  assert.deepEqual(await stops(), ["a: Zentik", "a: Sign in", "a: What Zentik is"], "the stops of the page about accounts");
+
+  // And from there to sign-in, where the first stop is the way in.
+  await page.goto(`${BASE}/register`);
+  await tabTo(page, "Sign in");
+  await page.keyboard.press("Enter");
+  await page.waitForURL(`${BASE}/sign-in`);
+  await page.keyboard.press("Tab");
+  assert.equal((await focused(page)).name, "Your name", "the first stop on sign-in is the way in");
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+// Nobody can register: the page about accounts takes nothing in and sends
+// nothing anywhere, and no other page before sign-in offers a way to.
+test("the page about accounts takes nothing in", async () => {
+  const { page, context } = await newPage(browser);
+  const asked = [];
+  page.on("request", (r) => {
+    if (r.method() !== "GET") asked.push(`${r.method()} ${new URL(r.url()).pathname}`);
+  });
+  const got = await page.goto(`${BASE}/register`);
+  assert.equal(got.status(), 200);
+  assert.equal(await page.locator("form, input, textarea, select, button").count(), 0, "there is something to fill in or press");
+  assert.deepEqual(await page.locator("a").evaluateAll((as) => as.map((a) => a.getAttribute("href")).sort()), ["/", "/", "/sign-in"], "its links lead only to the front page and to sign-in");
+  assert.deepEqual(await context.cookies(), [], "it sets no cookie");
+  await page.goto(`${BASE}/`);
+  assert.equal(await page.locator("form, input, textarea, select, button").count(), 0, "the front page has something to fill in or press");
+  assert.deepEqual(asked, [], "something was sent");
+  // An address that would be a sign-up form, if there were one.
+  for (const path of ["/sign-up", "/signup", "/register/start", "/api/register"]) {
+    const res = await page.request.post(`${BASE}${path}`, { data: { email: "someone@example.test" }, failOnStatusCode: false, maxRedirects: 0 });
+    assert.ok(res.status() === 404 || res.status() === 405, `POST ${path} answered ${res.status()}`);
+  }
+  await context.close();
+});
+
+test("on a phone: every control on the pages before sign-in is 44 px or more", async () => {
+  const { page, context } = await newPage(browser, { width: 390, height: 844 });
+  for (const path of ["/", "/sign-in", "/register"]) {
+    await page.goto(`${BASE}${path}`);
+    const small = await page.evaluate(() =>
+      [...document.querySelectorAll("a, button, input")]
+        .filter((el) => el.offsetParent)
+        .map((el) => ({ what: el.textContent.trim().slice(0, 40) || el.id, h: Math.round(el.getBoundingClientRect().height) }))
+        .filter((x) => x.h < 44),
+    );
+    assert.deepEqual(small, [], `${path} has a target under 44 px`);
+  }
+  await context.close();
+});
+
 test("a change shows within 100 ms of the key press", async () => {
   const { page, context } = await newPage(browser);
   await page.goto(`${BASE}/sign-in`);

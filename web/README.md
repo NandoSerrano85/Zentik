@@ -17,7 +17,10 @@ reached it says so, and never "nothing".
 app/                  pages and the stylesheet (design tokens at the top of globals.css)
 app/api/t/            the proxy to the tracker API. It adds the session's token on the server
 app/api/a/            the same for the approval inbox: list, approve one, reject one with a note
+app/register/         the page about accounts: nobody can register, and it takes nothing in
+app/healthz/          says the app is up, for the hosting platform
 components/           Workbench (both panes and all state), IssueList, IssuePane, ChangePane, NewIssuePane, ImportPane
+components/Front.tsx  the shell of every page outside a project; Landing.tsx is the front page
 lib/format.ts         wording: statuses, button names, times
 lib/history.ts        turns a stored change into the sentence and lines shown
 lib/proposals.ts      turns a stored proposal into its heading, lines and the name of its button
@@ -334,6 +337,19 @@ What is known not to be covered:
 generated blocks are switched off in `next.config.ts`, so the only
 instructions for agents in this repository are ones its owner wrote.
 
+### Pages before sign-in
+
+`/` shows what Zentik is to someone who is not signed in, and sends everyone
+else to their project. `/sign-in` is the way in. `/register` says that
+accounts are opened by hand for now.
+
+- The front page and `/register` read nothing from the tracker, set no
+  cookie and hold no form, field or button. Nothing can be sent from them.
+- Nobody can register. A person is added in the sign-in provider by whoever
+  runs Zentik; [deploy/README.md](../deploy/README.md) says how.
+- The example on the front page is invented, drawn with the same change
+  block the inbox uses, and labelled as an example.
+
 ## Test
 
 ```bash
@@ -365,7 +381,9 @@ fetches Keycloak once, 174 MB, and checks it against the digest it keeps;
 for each run and left as it was: Keycloak rewrites its own files as it
 starts. CI runs it on every pull request.
 
-- `e2e/keyboard.spec.mjs`: sign in, create, move, block and finish an issue
+- `e2e/keyboard.spec.mjs`: the pages before sign-in, stop by stop, with the
+  way in as the first stop on sign-in; the page about accounts takes nothing
+  in and no address takes a sign-up; then sign in, create, move, block and finish an issue
   with key presses alone, then approve, reject with a note, answer and take
   back the same way; a change paints within 100 ms; on a phone, one pane at
   a time and every control of the inbox 44 px or more.

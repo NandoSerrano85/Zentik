@@ -24,6 +24,8 @@ typography:
   label: { fontFamily: "Fira Sans, Segoe UI, Helvetica, Arial, sans-serif", fontSize: "13px", fontWeight: 400, lineHeight: 1.45 }
   key: { fontFamily: "Fira Code, monospace", fontSize: "12.5px", fontWeight: 400 }
   mark: { fontFamily: "Fira Sans, Segoe UI, Helvetica, Arial, sans-serif", fontSize: "10.5px", fontWeight: 600 }
+  display: { fontFamily: "Fira Sans, Segoe UI, Helvetica, Arial, sans-serif", fontSize: "40px", fontWeight: 600, lineHeight: 1.1, letterSpacing: "-0.02em" }
+  lede: { fontFamily: "Fira Sans, Segoe UI, Helvetica, Arial, sans-serif", fontSize: "17px", fontWeight: 400, lineHeight: 1.45 }
 rounded:
   xs: "2px"
   sm: "3px"
@@ -125,6 +127,9 @@ plain. The monospace is for identifiers and notation, never for flavour.
 - **Body** (400, 14px; 16px under 760px): rows, section heads at 600.
 - **Label** (400, 13px; 14px under 760px, Secondary Ink): states, times, hints.
 - **Key** (Fira Code, 12.5px): issue keys. Gutter signs use the same face.
+- **Display** (600, 40px, 1.1; 30px under 760px): the one line at the top of the front
+  page, balanced, at most 17ch. Nowhere else.
+- **Lede** (400, 17px): the sentence under the display line. Nowhere else.
 
 ### Named Rules
 **The Tabular Rule.** Tabular lining figures everywhere.
@@ -146,6 +151,28 @@ in a split tablet view alike.
 The list reads top to bottom: Needs you, In review, In progress, Ready, then Backlog and
 Done folded. Any section folds. The open item's text is capped at 64ch and its blocks at
 640px.
+
+### Pages before sign-in
+
+The front page, sign in, the page about accounts, first run and "nothing is here" are
+the same two sheets under the same one-line header, so a person meets the product's
+shape before they are in it. The header holds the name as plain text.
+
+- **Sign in, accounts, first run, not found:** the one thing to do is on paper at the
+  right, where the open item sits. A few words about Zentik are on the ground at the
+  left, where the list sits. In the page, and on a phone, the task comes first and the
+  words after it. The words hold nothing to press, so on sign-in the first stop of the
+  Tab key is the way in.
+- **Front page:** the first screen is the two sheets again. What Zentik is, in a display
+  line and one sentence, is on the ground with the one primary button. One example of a
+  proposed change is on paper beside it, drawn with the real change block and labelled
+  "An example, with invented content". Below, full-width sections alternate ground and
+  paper, separated by a strong rule: columns under a rule, plain lists, no cards.
+- Under 900px the front page's first screen stacks; under 760px every page is one column.
+- The front page's example is the only amber outside a project. It is there because it
+  shows what amber means, and it is a proposed line like any other.
+- No picture, logo, customer name, quote, count or price. No form anywhere before
+  sign-in except sign-in's own.
 
 ## Elevation & Depth
 
@@ -212,3 +239,5 @@ Unclaimed work is a dashed empty square.
 - **Don't** add fake diff furniture: no hunk headers, line numbers or terminal styling.
 - **Don't** use green or red for added and removed lines; they mean pass and blocked.
 - **Don't** add an "approve all".
+- **Don't** draw a button that does nothing. The front page's example shows the change
+  block and says in words what the button would say.

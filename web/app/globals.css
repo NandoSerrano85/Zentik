@@ -956,18 +956,248 @@ p {
   white-space: nowrap;
 }
 
-/* Pages outside a project: sign in, first run, not found. One sheet. */
-.page {
+/* Pages outside a project: what Zentik is, sign in, get an account, first
+   run, not found. The same two sheets as a project, under the same header:
+   paper holds the one thing to do, ground holds a few words beside it. */
+:root {
+  --front-x: 40px;
+  --fs-display: 40px;
+}
+@media (max-width: 760px) {
+  :root {
+    --front-x: 16px;
+    --fs-display: 30px;
+  }
+}
+.front {
   min-height: 100vh;
   min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+.fhd {
+  padding-inline: var(--front-x);
+  flex-wrap: nowrap;
+}
+.fhd .tools {
+  display: flex;
+  margin-left: auto;
+}
+.wordmark {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 17px;
+  font-weight: 600;
+  text-decoration: none;
+}
+a.wordmark:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.fpanes {
+  flex: 1;
+  display: flex;
+  align-items: stretch;
+}
+/* The words sit at the left, as the list does, and the task on paper at
+   the right. In the page the task comes first. */
+.fside {
+  order: -1;
+  flex: 1.27 1 0;
+  max-width: 760px;
+  min-width: 0;
+  box-sizing: border-box;
+  box-shadow: inset -1px 0 var(--rule-strong);
+  padding: 28px var(--front-x) 40px;
+}
+.fmain {
+  overflow-y: visible;
+}
+.fmain .head:first-child {
+  margin-top: 0;
+}
+.ftitle {
+  max-width: 24ch;
+  font-size: var(--fs-head);
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+.fsay {
+  margin-top: 10px;
+  max-width: 44ch;
+  font-size: var(--fs-lg);
+  color: var(--ink-2);
+  text-wrap: pretty;
+}
+.more {
+  margin-top: 28px;
+  padding-top: 8px;
+  max-width: 640px;
+  border-top: 1px solid var(--rule);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 24px;
+}
+@media (max-width: 760px) {
+  .fpanes {
+    flex-direction: column;
+  }
+  .fpanes .fmain {
+    flex: 0 0 auto;
+  }
+  .fside {
+    order: 0;
+    flex: 1 0 auto;
+    max-width: none;
+    box-shadow: inset 0 1px var(--rule-strong);
+    padding: 20px var(--front-x) 32px;
+  }
+}
+
+/* The front page. Its first screen is the two sheets again: what Zentik is
+   on the ground, and one example of a change on paper. */
+.lead {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--rule-strong);
+}
+.lead-say {
+  flex: 1.27 1 0;
+  max-width: 760px;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 64px var(--front-x) 72px;
+}
+.display {
+  max-width: 17ch;
+  font-size: var(--fs-display);
+  line-height: 1.1;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.lede {
+  margin-top: 16px;
+  max-width: 52ch;
+  font-size: 17px;
+  text-wrap: pretty;
+}
+.lead .actions {
+  margin-top: 28px;
+}
+.lead-show {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
   box-sizing: border-box;
   background: var(--paper);
-  padding: var(--pad);
+  box-shadow: inset 1px 0 var(--rule-strong);
+  padding: 40px var(--front-x) 48px;
 }
-.page .brand {
+.lead-show .head {
+  margin-top: 10px;
+}
+.band-sec,
+.paper-sec {
+  padding: 48px var(--front-x) 56px;
+  border-bottom: 1px solid var(--rule-strong);
+}
+.paper-sec {
+  background: var(--paper);
+}
+.sec-head {
+  font-size: var(--fs-head);
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.cols {
+  margin-top: 20px;
+  max-width: 1120px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: 40px;
+}
+.cols.two {
+  max-width: 1000px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.col {
+  border-top: 1px solid var(--rule-strong);
+  padding-top: 14px;
+}
+.col-head {
+  min-height: 22px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   font-size: 17px;
   font-weight: 600;
 }
-.page .head {
-  margin-top: 28px;
+.plain {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-lg);
+}
+.plain li {
+  padding: 7px 0;
+  border-bottom: 1px solid var(--rule);
+}
+.col-say {
+  margin-top: 14px;
+  max-width: 52ch;
+  font-size: var(--fs-lg);
+  color: var(--ink-2);
+  text-wrap: pretty;
+}
+.col-say.first {
+  margin-top: 12px;
+  color: var(--ink);
+}
+.cols.two .col-say.first {
+  margin-top: 0;
+}
+.ffoot {
+  padding: 12px var(--front-x) 28px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 24px;
+}
+.flinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 24px;
+}
+@media (max-width: 900px) {
+  .lead {
+    flex-direction: column;
+  }
+  .lead-say {
+    flex: 0 0 auto;
+    max-width: none;
+    padding: 36px var(--front-x) 40px;
+  }
+  .lead-show {
+    flex: 0 0 auto;
+    box-shadow: inset 0 1px var(--rule-strong);
+    padding: 28px var(--front-x) 36px;
+  }
+  .band-sec,
+  .paper-sec {
+    padding: 32px var(--front-x) 36px;
+  }
+  .cols,
+  .cols.two {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 28px;
+  }
+  .cols.two {
+    row-gap: 14px;
+  }
 }

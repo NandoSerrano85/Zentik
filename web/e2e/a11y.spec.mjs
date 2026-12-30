@@ -40,6 +40,30 @@ test("sign in and first run", async () => {
   await context.close();
 });
 
+// The pages a person sees before they are signed in. Nobody is signed in
+// here, so the front door shows what Zentik is.
+for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["tablet", { width: 834, height: 1112 }], ["phone", { width: 390, height: 844 }]]) {
+  test(`the front page, sign in and get an account, ${size}`, async () => {
+    const { page, context, errors } = await newPage(browser, viewport);
+    for (const [path, what, heading] of [
+      ["/", "the front page", "Agents do the routine work. People decide what changes."],
+      ["/sign-in", "sign in", "Sign in"],
+      ["/register", "get an account", "Accounts are opened by hand for now"],
+    ]) {
+      await page.goto(`${BASE}${path}`);
+      assert.equal(page.url(), `${BASE}${path}`, `${what} stays where it is`);
+      assert.deepEqual(await page.getByRole("heading", { level: 1 }).allTextContents(), [heading], `${what} has one main heading`);
+      assert.equal(await page.getByRole("main").count(), 1, `${what} has one main part`);
+      await clean(page, what);
+      // Nothing is wider than the screen, and nothing is cut off by it.
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      assert.equal(wide, 0, `${what} scrolls sideways by ${wide} px`);
+    }
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+}
+
 for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["tablet", { width: 834, height: 1112 }], ["phone", { width: 390, height: 844 }]]) {
   test(`the list and the issue page, ${size}`, async () => {
     const { page, context, errors } = await newPage(browser, viewport);
