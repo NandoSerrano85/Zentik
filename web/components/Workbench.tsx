@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { signOut } from "@/app/actions";
 import { ApiError, api, call, messageOf } from "@/lib/client";
 import { placeRow, rowOf } from "@/lib/list";
-import { type Waiting, inboxFault, nextLabel, waitingItems } from "@/lib/proposals";
+import { type Waiting, inboxFault, nextLabel, waitingItems, waitingPrompt } from "@/lib/proposals";
 import type { Boot, Inbox, Issue, IssueRow, Project, Proposal, Section, Status, Verdict } from "@/lib/types";
 
 import { BackIcon, useNow } from "./bits";
@@ -359,11 +359,14 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
   }, [inbox.proposals]);
   // After a decision, the next waiting item is offered; on a narrow screen
   // with nothing left, the way back to the list is.
+  const agentName = (id: string) => members.get(id)?.name ?? "an agent";
+  const openWaiting = (w: Waiting) => (w.kind === "change" ? openChange(w.id) : openIssue(w.id));
   const nextAfter = (id: string) => {
     const nx = waitingNow.find((w) => w.id !== id);
-    if (nx) return { label: nextLabel(nx, (agent) => members.get(agent)?.name ?? "an agent"), go: () => (nx.kind === "change" ? openChange(nx.id) : openIssue(nx.id)) };
+    if (nx) return { label: nextLabel(nx, agentName), go: () => openWaiting(nx) };
     return { label: "Back to the list", go: backToList };
   };
+  const prompt = waitingPrompt(waitingNow, agentName);
 
   const more = (status: Status) => {
     extra.current[status] = (extra.current[status] ?? 0) + 100;
@@ -525,6 +528,18 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
                   </button>
                   <button type="button" className="lnk" onClick={() => go(`${base}/import`, "#pane-head")}>
                     Import from Jira
+                  </button>
+                </div>
+              </>
+            ) : prompt ? (
+              <>
+                <h2 id="pane-head" className="head" tabIndex={-1}>
+                  {prompt.head}
+                </h2>
+                <p className="sub">This waits until a person decides or answers. You can also choose any issue from the list to read it here.</p>
+                <div className="actions">
+                  <button type="button" className="go" onClick={() => openWaiting(waitingNow[0]!)}>
+                    {prompt.open}
                   </button>
                 </div>
               </>

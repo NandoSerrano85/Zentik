@@ -187,6 +187,10 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["ta
       await page.getByRole("heading", { level: 2, name: /^Needs you/ }).waitFor();
       assert.equal(await page.locator(".qr").count(), 4);
       await clean(page, "the list, with things waiting");
+      // With no issue open, the open pane leads to what waits.
+      await page.goto(`${BASE}${team.base}`);
+      assert.equal(await page.locator("#pane-head").textContent(), "4 items need you");
+      await clean(page, "nothing open, with things waiting");
 
       // A waiting change, as an approver sees it.
       await page.getByRole("link", { name: /planner wants to change/ }).first().click();

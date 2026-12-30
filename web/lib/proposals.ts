@@ -166,9 +166,24 @@ export function waitingItems(proposals: Proposal[], rows: IssueRow[], asked: Iss
   return [...changes, ...questions];
 }
 
+// Whose it is and what it is, for a button that opens it.
+function waitingName(w: Waiting, agents: (id: string) => string): string {
+  if (w.kind === "question") return `${agents(w.row.claimed_by ?? "")}\u2019s question`;
+  return `${w.proposal.agent}\u2019s ${w.proposal.kind === "create" ? "new issue" : "change"}`;
+}
+
 export function nextLabel(w: Waiting, agents: (id: string) => string): string {
-  if (w.kind === "question") return `Next: ${agents(w.row.claimed_by ?? "")}\u2019s question`;
-  return `Next: ${w.proposal.agent}\u2019s ${w.proposal.kind === "create" ? "new issue" : "change"}`;
+  return `Next: ${waitingName(w, agents)}`;
+}
+
+// What the open pane says when nothing is open and something waits: how
+// much, and a button to the first of it, in the order of the list.
+export function waitingPrompt(items: Waiting[], agents: (id: string) => string): { head: string; open: string } | null {
+  if (items.length === 0) return null;
+  return {
+    head: items.length === 1 ? "1 item needs you" : `${items.length.toLocaleString("en-GB")} items need you`,
+    open: `Open ${waitingName(items[0]!, agents)}`,
+  };
 }
 
 // The proposals that would change one issue, for its row and its own page.

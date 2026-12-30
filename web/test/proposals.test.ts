@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { tell } from "../lib/history.ts";
-import { NOT_CONNECTED, expiryPhrase, inboxFault, nextLabel, proposalAction, proposalHead, proposalLines, proposalsOn, queueHead, quickLine, timeLeft, unfinishedHint, verdictWords, waitingItems } from "../lib/proposals.ts";
+import { NOT_CONNECTED, expiryPhrase, inboxFault, nextLabel, proposalAction, proposalHead, proposalLines, proposalsOn, queueHead, quickLine, timeLeft, unfinishedHint, verdictWords, waitingItems, waitingPrompt } from "../lib/proposals.ts";
 import type { IssueRow, Member, Proposal } from "../lib/types.ts";
 
 const members = new Map<string, Member>([
@@ -98,6 +98,11 @@ test("what waits on a person: proposals by expiry, then questions", () => {
   assert.equal(nextLabel(items[0]!, () => "planner"), "Next: planner\u2019s change");
   assert.equal(nextLabel(items[2]!, () => "planner"), "Next: planner\u2019s question");
   assert.deepEqual(proposalsOn([later, raise], "CHK-2"), [later]);
+  // With nothing open, the open pane leads to the first of them, and says
+  // nothing about waiting when nothing waits.
+  assert.deepEqual(waitingPrompt(items, () => "planner"), { head: "3 items need you", open: "Open planner\u2019s change" });
+  assert.deepEqual(waitingPrompt(items.slice(2), () => "planner"), { head: "1 item needs you", open: "Open planner\u2019s question" });
+  assert.equal(waitingPrompt([], () => "planner"), null);
 });
 
 test("history names the approver of a change an agent proposed", () => {

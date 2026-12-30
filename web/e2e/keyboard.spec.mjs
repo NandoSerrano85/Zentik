@@ -409,6 +409,13 @@ test("approve, reject with a note, answer and take back with the keyboard alone"
     await page.goto(`${BASE}${t.team.base}`);
     assert.equal(await text(page, ".needs"), "Needs you3 items");
 
+    // Nothing is open: the open pane says what waits and leads to the first.
+    assert.equal(await text(page, "#pane-head"), "3 items need you");
+    await tabTo(page, "Open planner\u2019s change");
+    await page.keyboard.press("Enter");
+    await waitFor(page, async () => (await focused(page)).name, `planner wants to raise the priority of ${t.first}`, "the button leads to the first waiting change");
+    await page.goto(`${BASE}${t.team.base}`);
+
     // Open the first waiting change. Arrow keys walk the queue like any rows.
     await tabTo(page, new RegExp(`planner wants to change ${t.first}`));
     await page.keyboard.press("ArrowDown");
