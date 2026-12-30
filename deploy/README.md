@@ -1,8 +1,8 @@
 # Deploying Zentik
 
 What a deployment runs, and how it is proved before anything is hosted.
-Nothing here has been run on a hosting platform yet; "Not proved" below
-says what that leaves open.
+It runs on Railway since 29 December 2026: "On Railway" below says how it
+is set up there and what was seen, and "Not proved" what is still open.
 
 ## What runs
 
@@ -108,10 +108,69 @@ browser:
 It needs Docker with compose, openssl and Node. CI runs it as a job of its
 own on every pull request.
 
+## On Railway
+
+One project, `zentik`, one environment, six services. Four are built from
+this repository's branch by the Dockerfile named; two are Railway's own
+PostgreSQL 18.
+
+| Service | Built from | Public address | Health check | Restarts |
+| --- | --- | --- | --- | --- |
+| `web` | `deploy/web/Dockerfile` | yes, port 3000 | none, see below | on failure |
+| `tracker` | `deploy/tracker/Dockerfile` | yes, port 8080 | `/healthz` | on failure |
+| `prepare` | `deploy/tracker/Dockerfile`, started as `tracker prepare` | no | none | never |
+| `keycloak` | `deploy/keycloak/Dockerfile` | yes, port 8080 | `/realms/zentik` | on failure |
+| `zentik-db` | Railway's PostgreSQL 18, with a volume | no | | |
+| `keycloak-db` | Railway's PostgreSQL 18, with a volume | no | | |
+
+How the settings of "Settings" above are given there:
+
+- **Secrets are made by Railway**, as `${{ secret(48, "…") }}`, and nobody
+  typed or read one: the client secret on `keycloak`, the login's password
+  on `prepare`, the bootstrap administrator's password on `keycloak`, and
+  each database's own password. A throwaway value was used to see that
+  Railway makes such a value once and gives the same one on every later
+  deploy.
+- **Everything else is a reference**, so no address or secret is written
+  twice: `web` takes the client secret from `keycloak`, `tracker` takes the
+  login's password from `prepare`, and every address is another service's
+  `RAILWAY_PUBLIC_DOMAIN` or `RAILWAY_PRIVATE_DOMAIN`.
+- **The audience** is the tracker's public address with a `/` after it.
+- **Databases are reached on the private network** with `sslmode=require`.
+  Railway's PostgreSQL makes its own certificate, so the connection is
+  encrypted and the server's name is not checked.
+- **`PORT`** is set to 8080 on `keycloak` and `tracker` because Railway's
+  health check asks on that port. Neither reads it.
+- **The web app has no health check.** Railway takes only letters, digits,
+  `/` and `_` in a health check's path, and every address the web app
+  answers without a sign-in has a hyphen in it. Railway counts it as up
+  when its container starts.
+- **A push to the branch** redeploys only the services whose folders it
+  touched.
+
+Seen on the deployment, from outside, on the day it was made:
+
+- prepare applied the three migrations and said `the login zentik_login is
+  ready`; the tracker then started on that login at the first try and said
+  that its routes for agents and for GitHub refuse everyone;
+- Keycloak imported the realm, and every address it gives for itself is
+  its public https one;
+- asked without PKCE, with `plain` PKCE, for the implicit flow, for
+  `offline_access`, with a callback on another site, with another path on
+  the web app, or to sign up, Keycloak refused each;
+- in a browser, the web app sent a stranger to Keycloak with a sign-in
+  cookie that is `__Host-`, `Secure`, `HttpOnly` and `SameSite=Lax`; the
+  page offers no sign-up and no password reset; a wrong password signed
+  nobody in and left no session cookie;
+- the tracker answered 401 with no token and with a made-up one.
+
 ## After the first start
 
 1. Sign in to Keycloak's admin console, at Keycloak's address, as the
-   bootstrap administrator. Make a permanent administrator with a second
+   bootstrap administrator. On Railway its name and password are the
+   `keycloak` service's variables `KC_BOOTSTRAP_ADMIN_USERNAME` and
+   `KC_BOOTSTRAP_ADMIN_PASSWORD`; take both variables off the service
+   once the bootstrap account is deleted. Make a permanent administrator with a second
    factor, sign in as them, and delete the bootstrap one. Keycloak marks
    the bootstrap account as temporary for this reason.
 2. Add people under the realm `zentik`: Users, then Add user, then set a
@@ -122,9 +181,16 @@ own on every pull request.
 
 ## Not proved, and known limits
 
-- **A hosting platform.** Its proxy, its certificates, its way of passing
-  settings and its order of starting things are met for the first time on
-  the deployment.
+- **A whole sign-in on the deployment.** No person exists in its realm
+  yet, and making one needs the administrator's password, which only the
+  owner can read. What was seen there stops at the password page; the
+  whole path is proved on the same images by `scripts/e2e-deploy.sh`.
+- **Plain http on the deployment.** Whether Railway's proxy refuses or
+  redirects a plain http request was not tried: the machine the checks ran
+  on could not make one.
+- **A leftover.** The `keycloak` service on Railway has a variable
+  `THROWAWAY_TEST`, eight letters used to try the secret maker. Nothing
+  reads it. It can be removed in Railway's dashboard.
 - **Keycloak's admin console is on the same public address as sign-in.**
   It is protected by the administrator's password and nothing else until
   step 1 above is done. Keeping it off the public address needs a proxy
@@ -144,7 +210,8 @@ own on every pull request.
   secret, is made in the admin console.
 - **Order.** Nothing makes the tracker wait for prepare. On a first
   deployment the tracker fails to start until the login exists, and is
-  started again by the platform. On a later one, a new tracker may serve
+  started again by the platform; on Railway the first deployment was
+  started by hand in order, Keycloak and prepare before the tracker. On a later one, a new tracker may serve
   for a moment before a new migration has run.
 - **Backups and upgrades** of either database, and of Keycloak, are the
   platform's and the owner's. Nothing here does them.
