@@ -160,8 +160,8 @@ jobs:
           cd web
           npm ci --no-audit --no-fund
           npx playwright install --with-deps ${{ matrix.browser }}
-      - name: Pages before sign-in
-        run: ./scripts/e2e.sh --test-name-pattern="front page|page about accounts|pages before sign-in|sign in and first run${{ matrix.also }}" e2e/a11y.spec.mjs e2e/keyboard.spec.mjs
+      - name: Pages before sign-in, and the pane that leads to what waits
+        run: ./scripts/e2e.sh --test-name-pattern="front page|page about accounts|pages before sign-in|sign in and first run|the open pane${{ matrix.also }}" e2e/a11y.spec.mjs e2e/keyboard.spec.mjs e2e/open-pane.spec.mjs
 
   # The images a deployment runs, built and proved together behind https.
   # Apart from the first job: it needs nothing that job sets up, and the

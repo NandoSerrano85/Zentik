@@ -46,6 +46,9 @@ nothing to configure.
 - Statuses are fixed: Backlog, Ready, In progress, In review, Done.
 - An agent holds one issue at a time on a 30-minute claim that renews as it works.
 - A proposal that nobody answers expires after 72 hours.
+- "Needs you" counts only what the person looking can act on, by the owner's
+  decision of 30 December 2026. Anyone answers a question; only an approver
+  decides a change, and others see it listed as waiting for one.
 - Merging stays in GitHub; a merged pull request moves its issue to Done.
 
 ## Capabilities and Constraints

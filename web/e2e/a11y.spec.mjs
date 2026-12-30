@@ -209,16 +209,16 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["ta
 }
 
 // Any amber on the page, as the colours the stylesheet names for it.
-const amberOn = (page) =>
-  page.evaluate(() => {
+const amberOn = (page, among = "body *") =>
+  page.evaluate((among) => {
     const amber = new Set(["rgb(255, 176, 0)", "rgb(255, 230, 161)"]);
-    return [...document.querySelectorAll("body *")]
+    return [...document.querySelectorAll(among)]
       .filter((el) => {
         const s = getComputedStyle(el);
         return amber.has(s.backgroundColor) || amber.has(s.color) || amber.has(s.borderTopColor) || s.boxShadow.includes("255, 176, 0");
       })
       .map((el) => `${el.tagName.toLowerCase()}.${el.className}`);
-  });
+  }, among);
 
 for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["tablet", { width: 834, height: 1112 }], ["phone", { width: 390, height: 844 }]]) {
   test(`the approval inbox, ${size}`, async () => {
@@ -248,6 +248,17 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["ta
       await page.getByRole("heading", { level: 2, name: /^Needs you/ }).waitFor();
       assert.equal(await page.locator(".qr").count(), 4);
       await clean(page, "the list, with things waiting");
+      // With no issue open, the open pane leads to what waits.
+      await page.goto(`${BASE}${team.base}`);
+      if (size === "phone") {
+        await page.getByRole("heading", { level: 2, name: /^Needs you/ }).waitFor();
+        assert.equal(await page.locator("#pane-head").isVisible(), false, "on a phone the list is shown alone");
+      } else {
+        assert.equal(await page.locator("#pane-head").innerText(), "4 items need you");
+        assert.ok((await amberOn(page)).length > 0, "the list is amber");
+        assert.deepEqual(await amberOn(page, ".detail *"), [], "the open pane is not");
+        await clean(page, "nothing open, with things waiting");
+      }
 
       // A waiting change, as an approver sees it.
       await page.getByRole("link", { name: /planner wants to change/ }).first().click();
@@ -321,6 +332,10 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["ta
       assert.equal(await other.page.getByRole("button", { name: `Mark ${first} Done` }).count(), 0);
       assert.equal(await other.page.getByRole("button", { name: "Reject with a note" }).count(), 0);
       await clean(other.page, "a waiting change, for someone who cannot decide it");
+      await other.page.goto(`${BASE}${team.base}`);
+      await other.page.getByRole("heading", { level: 2, name: "Waiting for an approver 1 item" }).waitFor();
+      assert.equal(await other.page.locator("h2.needs").first().innerText(), "Nothing needs you");
+      await clean(other.page, "the list, for someone who cannot decide what waits");
       await other.context.close();
 
       // Decide the last one; nothing waits, and nothing is amber.

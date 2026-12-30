@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { tell } from "../lib/history.ts";
-import { NOT_CONNECTED, expiryPhrase, inboxFault, nextLabel, proposalAction, proposalHead, proposalLines, proposalsOn, queueHead, quickLine, timeLeft, unfinishedHint, verdictWords, waitingItems } from "../lib/proposals.ts";
+import { NOT_CONNECTED, expiryPhrase, inboxFault, nextLabel, proposalAction, proposalHead, proposalLines, proposalsOn, queueHead, quickLine, timeLeft, unfinishedHint, verdictWords, splitWaiting, waitingItems, waitingPrompt } from "../lib/proposals.ts";
 import type { IssueRow, Member, Proposal } from "../lib/types.ts";
 
 const members = new Map<string, Member>([
@@ -98,6 +98,36 @@ test("what waits on a person: proposals by expiry, then questions", () => {
   assert.equal(nextLabel(items[0]!, () => "planner"), "Next: planner\u2019s change");
   assert.equal(nextLabel(items[2]!, () => "planner"), "Next: planner\u2019s question");
   assert.deepEqual(proposalsOn([later, raise], "CHK-2"), [later]);
+  // With nothing open, the open pane leads to the first of them, and says
+  // nothing about waiting when nothing waits.
+  // It says only the half that applies, and when the number is not the whole.
+  const expires = "A change expires after 72 hours if nobody decides.";
+  const waits = "A question waits until someone on the team answers it.";
+  const approver = { project: "CHK", unread: false };
+  assert.deepEqual(waitingPrompt(items, () => "planner", approver), { head: "3 items need you", say: `${expires} ${waits}`, open: "Open planner\u2019s change" });
+  assert.deepEqual(waitingPrompt(items.slice(2), () => "planner", approver), { head: "1 item needs you", say: waits, open: "Open planner\u2019s question" });
+  assert.equal(waitingPrompt(items.slice(0, 1), () => "planner", approver)?.say, expires);
+  assert.equal(waitingPrompt(items.slice(2), () => "planner", { project: "CHK", unread: true })?.say, `Changes that agents proposed could not be checked, so more may be waiting. ${waits}`);
+  assert.equal(waitingPrompt([], () => "planner", approver), null);
+  // Changes are the whole workspace's, so it says what this project is not about.
+  const billing = proposal({ id: "chg_CCCCCCCCCCCC", issue: "BIL-3" });
+  const added = proposal({ id: "chg_DDDDDDDDDDDD", kind: "create", issue: undefined, project: "BIL" });
+  const says = (...list: Proposal[]) => waitingPrompt(waitingItems(list, []), () => "planner", approver)?.say.replace(` ${expires}`, "");
+  assert.equal(says(billing), "It is about another project in this workspace.");
+  assert.equal(says(billing, added), "They are about other projects in this workspace.");
+  assert.equal(says(raise, billing), "1 of them is about another project in this workspace.");
+  assert.equal(says(raise, billing, added), "2 of them are about other projects in this workspace.");
+  assert.equal(says(raise, later), expires);
+});
+
+test("only an approver is told that a change needs them", () => {
+  const row = { key: "CHK-7", claimed_by: "m-planner", waiting: true } as IssueRow;
+  const items = waitingItems([raise], [row]);
+  assert.deepEqual(splitWaiting(items, true), { mine: items, approvers: [] });
+  assert.deepEqual(splitWaiting(items, false), { mine: [items[1]], approvers: [items[0]] });
+  // Nothing is lost between the two: what is not theirs is still shown.
+  assert.deepEqual(splitWaiting(waitingItems([raise], []), false).mine, []);
+  assert.equal(splitWaiting(waitingItems([raise], []), false).approvers.length, 1);
 });
 
 test("history names the approver of a change an agent proposed", () => {

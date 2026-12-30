@@ -152,9 +152,21 @@ List rows are a five-column grid (key 66px, title, priority 58px, holder 112px, 
 priority and state; title; holder. This is a container rule, so it holds on a phone and
 in a split tablet view alike.
 
-The list reads top to bottom: Needs you, In review, In progress, Ready, then Backlog and
-Done folded. Any section folds. The open item's text is capped at 64ch and its blocks at
-640px.
+When nothing is open, the open pane answers the product's question. If something waits
+on this person it says how many items need them, what becomes of them, and its one
+button opens the first. It says so in an empty project too, and how many are about other
+projects in the workspace, since the queue is the whole workspace's. It says when the
+changes could not be checked. Otherwise it says that no issue is open. It is never
+amber: the list beside it already is. On a phone the list is shown alone.
+
+The list reads top to bottom: Needs you, Waiting for an approver, In review, In
+progress, Ready, then Backlog and Done folded. Any section but the first two folds. The
+open item's text is capped at 64ch and its blocks at 640px.
+
+"Needs you" holds only what this person can act on: questions for everyone, and changes
+for an approver. Someone who is not an approver finds the changes under "Waiting for an
+approver", with a plain count; an approver never sees that section. A proposed value and
+a row's chip stay amber there, because the change does wait on a person.
 
 ### Pages before sign-in
 
