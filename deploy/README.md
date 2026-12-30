@@ -161,8 +161,10 @@ How the settings of "Settings" above are given there:
 - **Databases are reached on the private network** with `sslmode=require`.
   Railway's PostgreSQL makes its own certificate, so the connection is
   encrypted and the server's name is not checked.
-- **`PORT`** is set to 8080 on `keycloak` and `tracker` because Railway's
-  health check asks on that port. Neither reads it.
+- **`PORT`** is set to 8080 on `keycloak` and `tracker` and to 3000 on
+  `web`, because Railway's health check asks on that port. Keycloak and
+  the tracker do not read it; the web app listens on it, and 3000 is what
+  its image already used.
 - **Health checks** take only letters, digits, `/` and `_` in a path on
   Railway, which is why Keycloak's is `/realms/zentik` and not its
   discovery address.
@@ -182,6 +184,12 @@ Seen on the deployment, from outside, on the day it was made:
   page offers no sign-up and no password reset; a wrong password signed
   nobody in and left no session cookie;
 - the tracker answered 401 with no token and with a made-up one.
+
+On 30 December 2026 the four services were moved to the commit that
+followed the review. Prepare ran its stricter rule against the login it
+had made the day before and said again that it is ready; the web app
+answered `/healthz`, and Railway now waits for that before it switches to
+a new version. The checks above gave the same answers.
 
 ## After the first start
 
