@@ -67,6 +67,10 @@ export async function writeIssue(page, title, fields = {}) {
 // Runs axe-core against the page as it stands and returns what it found,
 // as short readable lines. WCAG 2.2 AA is the target the design sets.
 export async function violations(page) {
+  // The address changes a few milliseconds before the page it names is in,
+  // and in between the document has no title. So the title is waited for; a
+  // page that never gets one fails here.
+  await page.waitForFunction(() => document.title !== "", null, { timeout: 5000 }).catch(() => assert.fail(`${page.url()} has no title`));
   await page.addScriptTag({ content: AXE });
   const found = await page.evaluate(async () => {
     const res = await window.axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } });
