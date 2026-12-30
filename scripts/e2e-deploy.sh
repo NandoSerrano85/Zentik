@@ -7,7 +7,7 @@
 #
 #   ./scripts/e2e-deploy.sh
 #
-# Needs Docker with compose, openssl and Node with the web app's packages.
+# Needs Docker with compose, openssl, curl and Node with the web app's packages.
 # Every password, secret and certificate is made here and lives as long as
 # the run. Nothing is published beyond this machine.
 #
@@ -16,7 +16,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-for tool in docker openssl node; do
+for tool in docker openssl node curl; do
   command -v "$tool" >/dev/null || { echo "$tool is needed" >&2; exit 1; }
 done
 docker compose version >/dev/null 2>&1 || { echo "docker compose is needed" >&2; exit 1; }
@@ -31,6 +31,7 @@ compose=(docker compose -f "$PWD/deploy/local/compose.yaml")
 pids=()
 cleanup() {
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+  docker rm -f zentik-e2e-deploy-dev zentik-e2e-deploy-early >/dev/null 2>&1 || true
   "${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || echo "could not stop the containers; see: docker compose -p zentik-e2e-deploy ps" >&2
   rm -rf "$work"
 }
@@ -102,6 +103,18 @@ refused "ZENTIK_PUBLIC_URL=http://127.0.0.1:3000" "ZENTIK_PUBLIC_URL must be htt
 refused "KC_DB_URL=" "KC_DB_URL is not set"
 refused "KC_DB_USERNAME=" "KC_DB_USERNAME is not set"
 refused "KC_DB_PASSWORD=" "KC_DB_PASSWORD is not set"
+# What Keycloak, Java or Keycloak's own script would read from a variable,
+# beyond the settings named above, is refused by its name.
+for setting in KC_HOSTNAME_STRICT=false KC_HOSTNAME_ADMIN=https://elsewhere.test KC_FEATURES=preview KC_LOG_LEVEL=debug \
+  KC_PROXY_TRUSTED_ADDRESSES=0.0.0.0/0 KC_BOOTSTRAP_ADMIN_CLIENT_ID=another KC_DB_URL_PROPERTIES=?sslmode=disable KC_CONFIG_FILE=/tmp/other.conf \
+  kc_hostname_strict=false kc.hostname-strict=false QUARKUS_HTTP_PORT=9999 KEYCLOAK_ADMIN=another \
+  JAVA_OPTS=-Dkc.hostname-strict=false JAVA_OPTS_APPEND=-Dkc.hostname-strict=false JAVA_TOOL_OPTIONS=-Dkc.hostname-strict=false JAVA=/bin/true DEBUG=true; do
+  refused "$setting" "${setting%%=*} is not a setting this image takes"
+done
+# And the image's own settings can be neither changed nor taken away.
+for setting in KC_PROXY_HEADERS=forwarded KC_HTTP_ENABLED=false KC_HTTP_PORT=9999 KC_DB=dev-file KC_HEALTH_ENABLED=false KC_PROXY_HEADERS=; do
+  refused "$setting" "${setting%%=*} is set by this image to"
+done
 # And with nothing spoiled it gets as far as Keycloak, which then fails for
 # want of a database: the refusals above were the script's, not chance.
 said="$(docker run --rm --network none "${good[@]}" zentik-keycloak:e2e 2>&1 || true)"
@@ -130,17 +143,20 @@ done
 logs() { for s in prepare keycloak tracker web proxy; do echo "--- $s"; "${compose[@]}" logs --no-log-prefix --tail 25 "$s" 2>&1 | grep -v " INFO " | cut -c1-400; done; }
 "${compose[@]}" up -d --wait --quiet-pull >"$work/up.log" 2>&1 || { echo "the stack did not come up"; tail -15 "$work/up.log"; logs; exit 1; }
 
-# The tracker's image listens where others can reach it, which the tracker
-# allows only with a provider. Given development sign-in, and a database it
-# can reach, it must refuse to start and say why.
-# A tracker that did start would serve until stopped, so it is given 30
-# seconds and a name to be stopped by.
-said="$(timeout 30 "${compose[@]}" run --rm --no-deps -T --name zentik-e2e-deploy-dev -e ZENTIK_AUTH=dev -e "ZENTIK_DEV_AUTH_SECRET=$(random 32)" tracker 2>&1)" && started=1 || started=$?
-case "$started:$said" in
-  1:*"ZENTIK_AUTH=dev serves this machine only"*) ;;
-  *) docker rm -f zentik-e2e-deploy-dev >/dev/null 2>&1 || true
-     echo "the tracker's image, given development sign-in, did not refuse to start. It said: $(echo "$said" | tail -3)"; exit 1 ;;
-esac
+# Development sign-in, which believes whoever holds one shared secret, is
+# not in the tracker's image: there is no setting that turns it on, not even
+# listening to its own machine only, which is what the tracker asks of a
+# development build. A database it can reach is given, so that nothing else
+# stops it. A tracker that did start would serve until stopped, so it is
+# given 30 seconds and a name to be stopped by.
+for listen in 0.0.0.0:8080 127.0.0.1:8080; do
+  said="$(timeout 30 "${compose[@]}" run --rm --no-deps -T --name zentik-e2e-deploy-dev -e ZENTIK_AUTH=dev -e "ZENTIK_LISTEN_ADDR=$listen" -e "ZENTIK_DEV_AUTH_SECRET=$(random 32)" tracker 2>&1)" && started=1 || started=$?
+  case "$started:$said" in
+    1:*"this build has no development sign-in"*) ;;
+    *) docker rm -f zentik-e2e-deploy-dev >/dev/null 2>&1 || true
+       echo "the tracker's image, given development sign-in on $listen, did not refuse to start. It said: $(echo "$said" | tail -3)"; exit 1 ;;
+  esac
+done
 # Given the owner's address, or the password prepare gives the login, the
 # tracker's image refuses to serve: those are for prepare alone.
 for held in "ZENTIK_MIGRATE_DATABASE_URL=postgres://nobody@nowhere/none" "ZENTIK_LOGIN_PASSWORD=$(random 32)"; do
@@ -159,6 +175,31 @@ case "$held" in
   *ZENTIK_MIGRATE_DATABASE_URL*|*ZENTIK_LOGIN_PASSWORD*|*"$DB_OWNER_PASSWORD"*) echo "the serving tracker holds what is the database owner's"; exit 1 ;;
 esac
 
+# A tracker that starts before prepare has applied a migration it needs
+# serves nothing, and starts by itself once prepare has. The database is
+# made to look one migration behind; prepare then puts that right.
+"${compose[@]}" exec -T db psql -qU postgres -c "COMMENT ON TABLE schema_migrations IS 'migrations/0001_init.sql'" || { echo "could not make the database look older"; exit 1; }
+"${compose[@]}" run -d --no-deps --name zentik-e2e-deploy-early tracker >/dev/null 2>&1 || { echo "could not start a tracker early"; exit 1; }
+early() { # what its log must come to say
+  for _ in $(seq 40); do
+    case "$(docker logs zentik-e2e-deploy-early 2>&1)" in *"$1"*) return 0 ;; esac
+    sleep 0.5
+  done
+  echo "the tracker that started early never said \"$1\". It said:"; docker logs --tail 5 zentik-e2e-deploy-early 2>&1; return 1
+}
+early "prepare has not applied a migration this tracker needs" || exit 1
+sleep 2
+case "$(docker logs zentik-e2e-deploy-early 2>&1)" in *'"listening"'*) echo "the tracker served before its migration was there"; exit 1 ;; esac
+"${compose[@]}" run --rm --no-deps -T prepare >/dev/null 2>&1 || { echo "prepare did not run a second time"; exit 1; }
+early '"listening"' || exit 1
+docker rm -f zentik-e2e-deploy-early >/dev/null
+
+# Keycloak runs with the settings start.sh let through and nothing else.
+# (Its first process is Keycloak's own script, after start.sh.)
+runs_with="$("${compose[@]}" exec -T keycloak bash -c 'tr "\0" "\n" </proc/1/environ | cut -d= -f1 | sort | tr "\n" " "')" || { echo "could not read what Keycloak runs with"; exit 1; }
+[ "$runs_with" = "HOME HOSTNAME KC_BOOTSTRAP_ADMIN_PASSWORD KC_BOOTSTRAP_ADMIN_USERNAME KC_DB KC_DB_PASSWORD KC_DB_URL KC_DB_USERNAME KC_HEALTH_ENABLED KC_HOSTNAME KC_HTTP_ENABLED KC_HTTP_PORT KC_PROXY_HEADERS KC_RUN_IN_CONTAINER LANG PATH PWD ZENTIK_OIDC_AUDIENCE ZENTIK_OIDC_CLIENT_ID ZENTIK_OIDC_CLIENT_SECRET ZENTIK_PUBLIC_URL " ] \
+  || { echo "Keycloak runs with other settings than the ones it may have: $runs_with"; exit 1; }
+
 # One person, and a second application let ask for tokens for the same
 # API: the same two that scripts/e2e-keycloak.sh makes. No password the
 # stack runs on is an argument of a command: each goes in by the
@@ -167,6 +208,26 @@ kc() { "${compose[@]}" exec -T "$@"; }
 KC_CLI_PASSWORD="$ID_ADMIN_PASSWORD" kc -e KC_CLI_PASSWORD keycloak /opt/keycloak/bin/kcadm.sh config credentials \
   --server http://127.0.0.1:8080 --realm master --user admin --config /tmp/kcadm.config >>"$work/kcadm.log" 2>&1 \
   || { echo "could not sign in to Keycloak as its administrator"; tail -5 "$work/kcadm.log"; exit 1; }
+
+# Keycloak believes the proxy about who is calling, and nobody else. The
+# administrator signs in through the proxy, claiming an address in the
+# header the proxy writes. Keycloak must record neither the claim nor the
+# proxy's own address, which is what it records when it does not read the
+# header. (127.0.0.1 is the sign-in just above, made inside.)
+printf 'grant_type=password&client_id=admin-cli&username=admin&password=%s' "$ID_ADMIN_PASSWORD" \
+  | curl -sSf --noproxy '*' --cacert "$CERTS/ca.pem" --resolve "id.zentik.test:$PORT:127.0.0.1" -H "X-Forwarded-For: 203.0.113.9" \
+      --data @- -o /dev/null "https://id.zentik.test:$PORT/realms/master/protocol/openid-connect/token" \
+  || { echo "the administrator could not sign in through the proxy"; exit 1; }
+recorded="$(kc keycloak bash -c '
+  kcadm() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
+  admin="$(kcadm get users -r master -q exact=true -q username=admin --fields id --format csv --noquotes)"
+  kcadm get "users/$admin/sessions" -r master --fields ipAddress --format csv --noquotes' | tr -d '\r' | grep -vx 127.0.0.1 | sort -u)" || true
+proxy_is="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$("${compose[@]}" ps -q proxy)")"
+case "$proxy_is:$recorded" in
+  :*|*:) echo "could not read who Keycloak says signed in, or the proxy's address"; exit 1 ;;
+  *:203.0.113.9|*:*[!0-9.a-f:]*) echo "Keycloak recorded an address the caller made up, or more than one: $recorded"; exit 1 ;;
+esac
+[ "$recorded" != "$proxy_is" ] || { echo "Keycloak recorded the proxy's address as the caller's: it does not read the header the proxy writes"; exit 1; }
 export ZENTIK_E2E_KC_PASSWORD="$(random 12)"
 export ZENTIK_E2E_KC_OTHER_ID="another-application" ZENTIK_E2E_KC_OTHER_SECRET="$(random 32)"
 export ZENTIK_OIDC_AUDIENCE="https://api.zentik.test/"

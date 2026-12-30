@@ -48,6 +48,8 @@ services:
       KC_DB_PASSWORD: ${ID_DB_PASSWORD}
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${ID_ADMIN_PASSWORD}
+      # As a platform adds variables of its own: Keycloak must not see it.
+      PLATFORM_OWN_VARIABLE: "for the platform"
     depends_on:
       id-db: { condition: service_healthy }
     healthcheck:
