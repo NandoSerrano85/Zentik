@@ -30,7 +30,9 @@ test("sign in and first run", async () => {
   await page.getByLabel("Your name").fill(unique("Axe"));
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.waitForURL(/\/start/);
+  await page.getByRole("heading", { level: 1, name: "Set up your team" }).waitFor();
   await clean(page, "first run");
+  assert.equal(await page.title(), "Set up · Zentik");
   await page.getByRole("button", { name: "Create the workspace" }).click();
   await page.locator(".err").first().waitFor();
   await clean(page, "first run, with its error");

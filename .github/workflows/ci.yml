@@ -113,6 +113,7 @@ jobs:
   # their own. The same checks as in Chromium, in Firefox and in WebKit,
   # which is Safari's engine and not Safari itself.
   other-browsers:
+    name: other-browsers (${{ matrix.browser }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
