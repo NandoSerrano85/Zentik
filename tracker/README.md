@@ -160,12 +160,17 @@ taken for it. `TestTheLoginPrepareMakesHasNoRightsOfItsOwn`,
 and logs a warning instead, so that one local address is enough on a
 laptop.
 
+In both modes `serve` serves only once the database has had the last
+migration it was built with: it waits a minute for that, then stops and
+names it (`TestServeWaitsForTheMigrationsItNeeds`).
+
 `ZENTIK_AUTH` has no default: without it, `serve` does not start.
 
 `ZENTIK_AUTH=dev` accepts tokens signed with `ZENTIK_DEV_AUTH_SECRET`
 instead of a provider's. In this mode `serve` listens on this machine only
-and refuses any other `ZENTIK_LISTEN_ADDR`; no setting lifts that. It exists for development and for the browser
-checks. Do not use it anywhere people depend on.
+and refuses any other `ZENTIK_LISTEN_ADDR`; no setting lifts that. It exists
+for development and for the browser checks. The image a deployment runs is
+built with `-tags deployment` and does not hold it at all.
 
 ## How one workspace is kept from another
 
