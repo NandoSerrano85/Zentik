@@ -91,7 +91,8 @@ Two neutrals, one ink, and three colours that each mean one thing.
 ### Status
 - **Amber** (`amber`) and **Amber Wash** (`amber-wash`): the "Needs you" count, the
   gutter and band of a proposed line, a waiting question, and the chip on a row with a
-  proposal or question pending. Nothing else.
+  proposal or question pending. Nothing else, except the same proposed line in the front
+  page's example.
 - **Blocked Red** (`blocked`): blocked work and field errors, with an icon or a sentence.
 - **Pass Green** (`pass`): passing checks, with a check icon and words.
 
@@ -108,7 +109,8 @@ Two neutrals, one ink, and three colours that each mean one thing.
 
 ### Named Rules
 **The Amber Rule.** If nothing needs a person, nothing on the screen is amber. Amber is
-never a brand colour, a hover or a decoration.
+never a brand colour, a hover or a decoration. The front page's labelled example is the
+one exception.
 
 **The Status Speaks Rule.** Red and green always come with words or an icon.
 
@@ -121,8 +123,10 @@ plain. The monospace is for identifiers and notation, never for flavour.
 
 ### Hierarchy
 - **Headline** (600, 24px, 1.2; 22px under 760px): the open item's heading, balanced,
-  at most 28ch.
-- **Title** (600, 17px): the project name.
+  at most 28ch. On the pages before sign-in, also each page's own heading and the front
+  page's section headings.
+- **Title** (600, 17px): the project name. On the pages before sign-in, also the line
+  about Zentik beside the task and the front page's column headings.
 - **Body large** (400, 15px; 17px under 760px): change lines, descriptions, results.
 - **Body** (400, 14px; 16px under 760px): rows, section heads at 600.
 - **Label** (400, 13px; 14px under 760px, Secondary Ink): states, times, hints.
@@ -154,11 +158,13 @@ Done folded. Any section folds. The open item's text is capped at 64ch and its b
 
 ### Pages before sign-in
 
-The front page, sign in, the page about accounts, first run and "nothing is here" are
-the same two sheets under the same one-line header, so a person meets the product's
-shape before they are in it. The header holds the name as plain text.
+Every page outside a project sits under the same one-line header, which holds the name as
+plain text. The front page, sign in and the page about accounts are the same two sheets as
+a project, so a person meets the product's shape before they are in it.
 
-- **Sign in, accounts, first run, not found:** the one thing to do is on paper at the
+- **First run, "nothing is here" and "not answering":** one sheet of paper, full width,
+  with the task at the left.
+- **Sign in and accounts:** the one thing to do is on paper at the
   right, where the open item sits. A few words about Zentik are on the ground at the
   left, where the list sits. In the page, and on a phone, the task comes first and the
   words after it. The words hold nothing to press, so on sign-in the first stop of the
@@ -193,6 +199,8 @@ round caps.
 ### Buttons
 - **Primary:** ink fill, paper text, 600, 44px tall, 3px corners. Names the result
   ("Raise to Urgent"). One per decision. Full width under 760px.
+- **Forced colours:** the fill is taken away, so the button and the agent mark carry an
+  edge that shows only there.
 - **Hover / Active:** fill lightens to `action-hover`; pressed moves down 1px.
 - **Secondary:** 1px ink border on paper ("Take it back").
 - **Link button:** underlined ink text with a 44px target ("Reject with a note").

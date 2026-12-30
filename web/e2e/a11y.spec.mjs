@@ -42,7 +42,7 @@ test("sign in and first run", async () => {
 
 // The pages a person sees before they are signed in. Nobody is signed in
 // here, so the front door shows what Zentik is.
-for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["tablet", { width: 834, height: 1112 }], ["phone", { width: 390, height: 844 }]]) {
+for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["tablet", { width: 834, height: 1112 }], ["phone", { width: 390, height: 844 }], ["narrowest", { width: 320, height: 640 }]]) {
   test(`the front page, sign in and get an account, ${size}`, async () => {
     const { page, context, errors } = await newPage(browser, viewport);
     for (const [path, what, heading] of [
@@ -55,7 +55,14 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["ta
       assert.deepEqual(await page.getByRole("heading", { level: 1 }).allTextContents(), [heading], `${what} has one main heading`);
       assert.equal(await page.getByRole("main").count(), 1, `${what} has one main part`);
       await clean(page, what);
-      // Nothing is wider than the screen, and nothing is cut off by it.
+      // No text is cut off by the box it is in, and nothing is wider than
+      // the screen.
+      const cut = await page.evaluate(() =>
+        [...document.querySelectorAll("body *")]
+          .filter((el) => el.checkVisibility() && !el.closest(".sr") && getComputedStyle(el).overflowX !== "visible" && el.scrollWidth > el.clientWidth)
+          .map((el) => el.textContent.trim().slice(0, 40)),
+      );
+      assert.deepEqual(cut, [], `${what} cuts text off`);
       const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       assert.equal(wide, 0, `${what} scrolls sideways by ${wide} px`);
     }
@@ -63,6 +70,24 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["ta
     await context.close();
   });
 }
+
+// In forced colours every fill is taken away. A button and an agent's mark
+// are fills, so an edge has to be left.
+test("in forced colours the main button and the agent mark can still be seen", async () => {
+  const { page, context } = await newPage(browser);
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.goto(`${BASE}/`);
+  for (const what of [".lead .go", ".mk.agent"]) {
+    const edge = await page.locator(what).first().evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { width: parseFloat(s.borderTopWidth), style: s.borderTopStyle, color: s.borderTopColor, ground: getComputedStyle(document.body).backgroundColor };
+    });
+    assert.ok(edge.width >= 1 && edge.style === "solid", `${what} has no edge`);
+    assert.doesNotMatch(edge.color, /^rgba\(.*, 0\)$/, `${what} has an edge nobody can see`);
+    assert.notEqual(edge.color, edge.ground, `${what} has an edge the colour of the page`);
+  }
+  await context.close();
+});
 
 for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["tablet", { width: 834, height: 1112 }], ["phone", { width: 390, height: 844 }]]) {
   test(`the list and the issue page, ${size}`, async () => {

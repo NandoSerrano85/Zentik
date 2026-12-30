@@ -17,7 +17,9 @@ interface Me {
 export default async function Home() {
   if (!(await sessionToken())) return <Landing />;
   const me = await tracker<Me>("/me");
-  if (me.status === 401) redirect("/sign-in");
+  // A session that has ended is no session: the same page, not a way round
+  // to sign-in that the link "What Zentik is" would run into.
+  if (me.status === 401) return <Landing />;
   if (me.status === 403) redirect("/sign-in?refused=agent");
   if (!me.data) {
     return (

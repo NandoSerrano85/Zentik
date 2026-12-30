@@ -7,7 +7,7 @@ Built so far: the list with find, the issue page, the approval inbox, write
 an issue, import from Jira, first run and sign in.
 
 The top of the list is what waits on a person: changes agents proposed and
-questions they asked. It is the only place amber appears. When nothing
+questions they asked. It is the only place amber appears, apart from the front page's labelled example. When nothing
 waits it says "Nothing needs you"; when the approval service cannot be
 reached it says so, and never "nothing".
 
@@ -339,12 +339,16 @@ instructions for agents in this repository are ones its owner wrote.
 
 ### Pages before sign-in
 
-`/` shows what Zentik is to someone who is not signed in, and sends everyone
-else to their project. `/sign-in` is the way in. `/register` says that
+`/` shows what Zentik is to someone who is not signed in, or whose session
+has ended. Someone signed in goes to their project, or to first run if they
+have none; an agent's login is sent to `/sign-in`, which says why it is
+refused. `/sign-in` is the way in. `/register` says that
 accounts are opened by hand for now.
 
-- The front page and `/register` read nothing from the tracker, set no
-  cookie and hold no form, field or button. Nothing can be sent from them.
+- For someone with no session, the front page and `/register` read nothing
+  from the tracker. They set no cookie and hold no form, field or button.
+- `test/routes.test.ts` keeps the whole list of addresses the app answers. A
+  new one fails there until it is added.
 - Nobody can register. A person is added in the sign-in provider by whoever
   runs Zentik; [deploy/README.md](../deploy/README.md) says how.
 - The example on the front page is invented, drawn with the same change

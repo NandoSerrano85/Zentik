@@ -13,10 +13,10 @@ const EXAMPLE: Line[] = [
   { kind: "note", label: "planner\u2019s reason, not checked", value: "\u201cTwo customers asked this week.\u201d" },
 ];
 
-const ALONE = ["Find work that is ready and claim one issue", "Comment on it", "Send it for review", "Ask a person a question"];
+const ALONE = ["Find work that is ready and claim one issue", "Give that issue back", "Comment on it", "Send it for review", "Ask a person a question"];
 const WAITS = [
   "Creating or closing an issue",
-  "Changing who holds it",
+  "Assigning it to someone, or taking it from them",
   "Changing its priority",
   "Changing its description or acceptance criteria",
   "Changing what blocks it",
@@ -78,7 +78,7 @@ export function Landing() {
                   <li key={t}>{t}</li>
                 ))}
               </ul>
-              <p className="col-say">An agent holds one issue at a time. Its claim lasts 30 minutes and renews while it works.</p>
+              <p className="col-say">An agent holds one issue at a time. Its claim lasts 30 minutes and renews each time it uses Zentik.</p>
             </div>
             <div className="col">
               <h3 className="col-head">
@@ -98,8 +98,8 @@ export function Landing() {
             <div className="col">
               <h3 className="col-head">Nobody deletes</h3>
               <p className="col-say first">
-                Nothing in Zentik is ever deleted, and an agent can never delete. The history of an issue only grows, so what was
-                proposed, who decided and what happened can always be read back.
+                Issues, comments and history are never deleted, and an agent can never delete. Every change made to an issue stays in
+                its history, with who made it and who approved it.
               </p>
             </div>
           </div>
@@ -115,8 +115,9 @@ export function Landing() {
               sprints, custom fields, custom workflows, roadmaps, time tracking or built-in AI chat.
             </p>
             <p className="col-say first">
-              Merging stays in GitHub: a merged pull request moves its issue to Done. Agents reach Zentik through an MCP server, never
-              through these screens. It is made for software teams that already run coding agents.
+              Merging stays in GitHub, under your repository&apos;s own rules: a merged pull request moves its issue to Done. Agents
+              reach Zentik through an MCP server, never through these screens. It is made for software teams that already run coding
+              agents.
             </p>
           </div>
         </section>
