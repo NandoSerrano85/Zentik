@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 const AXE = readFileSync(require.resolve("axe-core/axe.min.js"), "utf8");
 
 // ZENTIK_E2E_BROWSER names another browser Playwright has: firefox, or webkit,
-// which is Safari's engine. CI runs the pages before sign-in in both.
+// which is Safari's engine. CI runs the pages before sign-in and open-pane.spec.mjs in both.
 export async function launch() {
   const name = process.env.ZENTIK_E2E_BROWSER || "chromium";
   assert.ok(["chromium", "firefox", "webkit"].includes(name), `no browser called ${name}`);

@@ -104,13 +104,22 @@ test("what waits on a person: proposals by expiry, then questions", () => {
   // number is not the whole.
   const expires = "A change expires after 72 hours if nobody decides.";
   const waits = "A question waits until someone on the team answers it.";
-  const approver = { mayDecide: true, unread: false };
+  const approver = { project: "CHK", mayDecide: true, unread: false };
   assert.deepEqual(waitingPrompt(items, () => "planner", approver), { head: "3 items need you", say: `${expires} ${waits}`, open: "Open planner\u2019s change" });
   assert.deepEqual(waitingPrompt(items.slice(2), () => "planner", approver), { head: "1 item needs you", say: waits, open: "Open planner\u2019s question" });
   assert.equal(waitingPrompt(items.slice(0, 1), () => "planner", approver)?.say, expires);
-  assert.equal(waitingPrompt(items.slice(0, 1), () => "planner", { mayDecide: false, unread: false })?.say, `An approver on this team decides changes. ${expires}`);
-  assert.equal(waitingPrompt(items.slice(2), () => "planner", { mayDecide: false, unread: true })?.say, `Changes that agents proposed could not be checked, so more may be waiting. ${waits}`);
+  assert.equal(waitingPrompt(items.slice(0, 1), () => "planner", { project: "CHK", mayDecide: false, unread: false })?.say, `An approver on this team decides changes. ${expires}`);
+  assert.equal(waitingPrompt(items.slice(2), () => "planner", { project: "CHK", mayDecide: false, unread: true })?.say, `Changes that agents proposed could not be checked, so more may be waiting. ${waits}`);
   assert.equal(waitingPrompt([], () => "planner", approver), null);
+  // Changes are the whole workspace's, so it says what this project is not about.
+  const billing = proposal({ id: "chg_CCCCCCCCCCCC", issue: "BIL-3" });
+  const added = proposal({ id: "chg_DDDDDDDDDDDD", kind: "create", issue: undefined, project: "BIL" });
+  const says = (...list: Proposal[]) => waitingPrompt(waitingItems(list, []), () => "planner", approver)?.say.replace(` ${expires}`, "");
+  assert.equal(says(billing), "It is about another project in this workspace.");
+  assert.equal(says(billing, added), "They are about other projects in this workspace.");
+  assert.equal(says(raise, billing), "1 of them is about another project in this workspace.");
+  assert.equal(says(raise, billing, added), "2 of them are about other projects in this workspace.");
+  assert.equal(says(raise, later), expires);
 });
 
 test("history names the approver of a change an agent proposed", () => {

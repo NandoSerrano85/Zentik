@@ -367,7 +367,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
     if (nx) return { label: nextLabel(nx, agentName), go: () => openWaiting(nx) };
     return { label: "Back to the list", go: backToList };
   };
-  const prompt = waitingPrompt(waitingNow, agentName, { mayDecide: inbox.may_decide, unread: inboxFault(inbox, hasAgents) !== "" });
+  const prompt = waitingPrompt(waitingNow, agentName, { project: project.key, mayDecide: inbox.may_decide, unread: inboxFault(inbox, hasAgents) !== "" });
 
   const more = (status: Status) => {
     extra.current[status] = (extra.current[status] ?? 0) + 100;

@@ -94,33 +94,6 @@ test("a void proposal and an approval service that is down are said plainly, and
   }
 });
 
-// The first issue of a project may be one an agent proposed. The open pane
-// leads to it before it offers a blank form, and when somebody else decides
-// it, a keyboard that was on the button is not sent to the top of the page.
-test("in an empty project the open pane leads to what waits, and keeps the keyboard when it goes", async () => {
-  const { page, context, errors } = await newPage(browser);
-  const team = await freshTeamAs(page, unique("Lead"));
-  const planner = await startAgent(team, "planner");
-  try {
-    assert.equal(await text(page, "#pane-head"), "No issues yet");
-    const made = await planner.ok("propose_change", { kind: "create", project: team.base.split("/")[3], title: "Write the first check", reason: "There is none." });
-    await page.goto(`${BASE}${team.base}`);
-    assert.equal(await text(page, "#pane-head"), "1 item needs you");
-    assert.deepEqual(await violations(page), [], "an empty project with a change waiting has accessibility violations");
-    await page.getByRole("button", { name: "Open planner\u2019s new issue" }).focus();
-    const status = await page.evaluate(async ([slug, id]) => (await fetch(`/api/a/${slug}/proposals/${id}/reject`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ note: "Not yet." }) })).status, [team.slug, made.change_id]);
-    assert.equal(status, 200, "the decision made elsewhere");
-    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    await page.getByRole("heading", { level: 2, name: "No issues yet" }).waitFor();
-    await page.waitForFunction(() => document.activeElement !== document.body);
-    assert.equal(await page.evaluate(() => document.activeElement.id), "pane-head");
-    assert.deepEqual(errors, []);
-  } finally {
-    planner.stop();
-    await context.close();
-  }
-});
-
 // Someone else decides first, or the tracker does not record an answer. The
 // screen says what the server said, and never that this person's decision or
 // answer went through.

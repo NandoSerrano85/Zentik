@@ -176,6 +176,13 @@ export function nextLabel(w: Waiting, agents: (id: string) => string): string {
   return `Next: ${waitingName(w, agents)}`;
 }
 
+// The project a waiting item is about: the one in its issue's key, or for a
+// new issue the one it would be added to.
+function projectOf(w: Waiting): string {
+  const key = w.kind === "question" ? w.row.key : (w.proposal.issue ?? "");
+  return key ? key.slice(0, key.lastIndexOf("-")) : ((w.kind === "change" && w.proposal.project) || "");
+}
+
 export interface WaitingPrompt {
   head: string;
   say: string;
@@ -186,10 +193,14 @@ export interface WaitingPrompt {
 // much, what becomes of it, and a button to the first of it, in the order of
 // the list. A change does not wait for ever, and only an approver decides
 // it; a question waits for anyone on the team. When the changes could not be
-// read, the number is not the whole, and it says so.
-export function waitingPrompt(items: Waiting[], agents: (id: string) => string, { mayDecide, unread }: { mayDecide: boolean; unread: boolean }): WaitingPrompt | null {
+// read, the number is not the whole, and it says so. Changes are those of the
+// whole workspace, so it says which of them this project is not about.
+export function waitingPrompt(items: Waiting[], agents: (id: string) => string, { project, mayDecide, unread }: { project: string; mayDecide: boolean; unread: boolean }): WaitingPrompt | null {
   if (items.length === 0) return null;
   const say = [];
+  const away = items.filter((w) => projectOf(w) !== project).length;
+  if (away === items.length) say.push(away === 1 ? "It is about another project in this workspace." : "They are about other projects in this workspace.");
+  else if (away > 0) say.push(`${away.toLocaleString("en-GB")} of them ${away === 1 ? "is about another project" : "are about other projects"} in this workspace.`);
   if (unread) say.push("Changes that agents proposed could not be checked, so more may be waiting.");
   if (items.some((w) => w.kind === "change")) say.push(`${mayDecide ? "" : "An approver on this team decides changes. "}A change expires after 72 hours if nobody decides.`);
   if (items.some((w) => w.kind === "question")) say.push("A question waits until someone on the team answers it.");

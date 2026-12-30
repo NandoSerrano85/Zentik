@@ -353,7 +353,8 @@ accounts are opened by hand for now.
   runs Zentik; [deploy/README.md](../deploy/README.md) says how.
 - The example on the front page is invented, drawn with the same change
   block the inbox uses, and labelled as an example.
-- CI runs the checks of these pages in Firefox and WebKit too:
+- CI runs the checks of these pages, and of the pane that leads to what
+  waits (`e2e/open-pane.spec.mjs`), in Firefox and WebKit too:
   `ZENTIK_E2E_BROWSER=firefox` or `webkit`. WebKit is Safari's engine, not
   Safari, and has no forced colours, so that one check is not run there. No check here has been made on a real phone or with a screen
   reader.
