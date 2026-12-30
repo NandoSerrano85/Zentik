@@ -1,7 +1,7 @@
 import type { Line } from "@/lib/history";
 
 import { ChangeLine } from "./bits";
-import { FrontHeader } from "./Front";
+import { AgentLogin, FrontHeader } from "./Front";
 
 // The front page, for someone who is not signed in. It says what Zentik is
 // in the product's own notation. Every example on it is invented and says
@@ -22,7 +22,7 @@ const WAITS = [
   "Changing what blocks it",
 ];
 
-export function Landing() {
+export function Landing({ agentLogin = false }: { agentLogin?: boolean }) {
   return (
     <div className="front">
       <FrontHeader home={false}>
@@ -38,6 +38,7 @@ export function Landing() {
               Zentik is an issue tracker where a software team and its AI agents share one queue. Anything that changes what the team
               is building waits for a person, who sees the exact change before it happens.
             </p>
+            {agentLogin && <AgentLogin />}
             <div className="actions">
               <a className="go" href="/sign-in">
                 Sign in

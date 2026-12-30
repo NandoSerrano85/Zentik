@@ -79,9 +79,6 @@ jobs:
         # scripts/keycloak.sh, set up from deploy/keycloak.
         run: ZENTIK_E2E_SKIP_BUILD=1 make e2e-keycloak
 
-  # The images a deployment runs, built and proved together behind https.
-  # Apart from the job above: it needs nothing that job sets up, and the
-  # two finish sooner side by side.
   # CI runs PostgreSQL 18, which is what is deployed. The READMEs say 16 is
   # enough to develop on; this holds that for everything that touches the
   # database.
@@ -112,6 +109,56 @@ jobs:
       - name: Tracker tests on PostgreSQL 16
         run: cd tracker && go test -race -count=1 ./...
 
+  # The pages before sign-in are the ones a stranger opens in a browser of
+  # their own. The same checks as in Chromium, in Firefox and in WebKit,
+  # which is Safari's engine and not Safari itself.
+  other-browsers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [firefox, webkit]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: zentik_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ZENTIK_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/zentik_test?sslmode=disable
+      ZENTIK_E2E_BROWSER: ${{ matrix.browser }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tracker/go.mod
+          cache-dependency-path: |
+            tracker/go.sum
+            scripts/mcp-server.ref
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Browser
+        run: |
+          cd web
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps ${{ matrix.browser }}
+      - name: Pages before sign-in
+        run: ./scripts/e2e.sh --test-name-pattern="front page|page about accounts|pages before sign-in|sign in and first run|forced colours" e2e/a11y.spec.mjs e2e/keyboard.spec.mjs
+
+  # The images a deployment runs, built and proved together behind https.
+  # Apart from the first job: it needs nothing that job sets up, and the
+  # two finish sooner side by side.
   deploy-images:
     runs-on: ubuntu-latest
     timeout-minutes: 25

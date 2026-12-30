@@ -341,8 +341,8 @@ instructions for agents in this repository are ones its owner wrote.
 
 `/` shows what Zentik is to someone who is not signed in, or whose session
 has ended. Someone signed in goes to their project, or to first run if they
-have none; an agent's login is sent to `/sign-in`, which says why it is
-refused. `/sign-in` is the way in. `/register` says that
+have none; an agent's login is shown the same page with a line that says why
+it is refused. `/sign-in` is the way in. `/register` says that
 accounts are opened by hand for now.
 
 - For someone with no session, the front page and `/register` read nothing
@@ -353,6 +353,10 @@ accounts are opened by hand for now.
   runs Zentik; [deploy/README.md](../deploy/README.md) says how.
 - The example on the front page is invented, drawn with the same change
   block the inbox uses, and labelled as an example.
+- CI runs the checks of these pages in Firefox and WebKit too:
+  `ZENTIK_E2E_BROWSER=firefox` or `webkit`. WebKit is Safari's engine, not
+  Safari. No check here has been made on a real phone or with a screen
+  reader.
 
 ## Test
 

@@ -53,3 +53,12 @@ export function AboutZentik() {
     </>
   );
 }
+
+// Said wherever somebody arrives with an agent's login.
+export function AgentLogin() {
+  return (
+    <p className="err" role="alert">
+      That login belongs to an agent. Agents reach Zentik through its MCP server; this screen is for people.
+    </p>
+  );
+}
