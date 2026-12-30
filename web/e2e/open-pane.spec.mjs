@@ -24,6 +24,14 @@ const elsewhere = (page, path, body) =>
 // The screen reads the server again, as it does every 30 seconds and when
 // its tab is looked at.
 const refresh = (page) => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+// Opens a page once the one before it has all it asked for. Firefox reports a
+// font it was still fetching when the page was left, and newPage holds a
+// test to no errors at all.
+async function go(page, path) {
+  await page.locator("#pane-head").waitFor();
+  await page.evaluate(() => document.fonts.ready.then(() => {}));
+  await page.goto(`${BASE}${path}`);
+}
 // The pane fits: nothing is cut off at the side, and its button is a target
 // a finger can hit.
 async function fits(page, what) {
@@ -45,7 +53,7 @@ test("the open pane leads to a question when a question is all that waits", asyn
     try {
       await builder.ok("claim_issue", { issue });
       await builder.ok("ask_person", { issue, question: "Can customers see this reason?" });
-      await page.goto(`${BASE}${team.base}`);
+      await go(page, team.base);
       assert.equal(await head(page), "1 item needs you");
       assert.equal(await say(page), "A question waits until someone on the team answers it.");
       await fits(page, "a question waiting");
@@ -78,7 +86,7 @@ test("the open pane tells someone who may not decide that an approver does", asy
       await other.page.getByLabel("Your name").fill(bo);
       await other.page.getByRole("button", { name: "Sign in" }).click();
       await other.page.waitForURL(/\/w\//);
-      await other.page.goto(`${BASE}${team.base}`);
+      await go(other.page, team.base);
       assert.equal(await say(other.page), "An approver on this team decides changes. A change expires after 72 hours if nobody decides.");
       await fits(other.page, "for someone who may not decide");
       await other.page.getByRole("button", { name: "Open planner\u2019s change" }).click();
@@ -102,12 +110,12 @@ test("the open pane says when what waits is about another project", async () => 
   try {
     // Something waits in Billing, and this project is empty.
     await planner.ok("propose_change", { kind: "create", project: "BIL", title: "Round the tax once", reason: "It is rounded twice." });
-    await page.goto(`${BASE}${team.base}`);
+    await go(page, team.base);
     assert.equal(await head(page), "1 item needs you");
     assert.match(await say(page), /^It is about another project in this workspace\. /);
     await fits(page, "a change about another project");
     // The same change, looked at from the project it is about.
-    await page.goto(`${BASE}/w/${team.slug}/BIL`);
+    await go(page, `/w/${team.slug}/BIL`);
     assert.equal(await head(page), "1 item needs you");
     assert.match(await say(page), /^A change expires/);
     // One for each, seen from both, the second after a refresh.
@@ -115,7 +123,7 @@ test("the open pane says when what waits is about another project", async () => 
     await refresh(page);
     await page.getByRole("heading", { level: 2, name: "2 items need you" }).waitFor();
     assert.match(await say(page), /^1 of them is about another project in this workspace\. /);
-    await page.goto(`${BASE}${team.base}`);
+    await go(page, team.base);
     assert.match(await say(page), /^1 of them is about another project in this workspace\. /);
     assert.deepEqual(errors, []);
   } finally {
@@ -136,7 +144,7 @@ test("the open pane keeps the keyboard while what waits comes and goes", async (
     try {
       assert.equal(await head(page), "No issues yet");
       const first = await propose("Write the first check");
-      await page.goto(`${BASE}${team.base}`);
+      await go(page, team.base);
       assert.equal(await head(page), "1 item needs you");
       await fits(page, "an empty project with a change waiting");
       const button = page.getByRole("button", { name: "Open planner\u2019s new issue" });
@@ -174,7 +182,7 @@ test("the open pane shows what its button opens within 100 ms", async () => {
   const planner = await startAgent(team, "planner");
   try {
     await planner.ok("propose_change", { kind: "create", project: team.base.split("/")[3], title: "Write the first check", reason: "There is none." });
-    await page.goto(`${BASE}${team.base}`);
+    await go(page, team.base);
     await page.getByRole("button", { name: "Open planner\u2019s new issue" }).focus();
     await page.evaluate(() => {
       window.__took = new Promise((resolve, reject) => {
