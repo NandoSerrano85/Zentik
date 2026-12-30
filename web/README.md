@@ -355,7 +355,7 @@ accounts are opened by hand for now.
   block the inbox uses, and labelled as an example.
 - CI runs the checks of these pages in Firefox and WebKit too:
   `ZENTIK_E2E_BROWSER=firefox` or `webkit`. WebKit is Safari's engine, not
-  Safari. No check here has been made on a real phone or with a screen
+  Safari, and has no forced colours, so that one check is not run there. No check here has been made on a real phone or with a screen
   reader.
 
 ## Test

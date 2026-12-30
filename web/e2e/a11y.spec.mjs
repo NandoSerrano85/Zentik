@@ -110,6 +110,7 @@ test("in forced colours the main button and the agent mark can still be seen", a
   const { page, context } = await newPage(browser);
   await page.emulateMedia({ forcedColors: "active" });
   await page.goto(`${BASE}/`);
+  assert.ok(await page.evaluate(() => matchMedia("(forced-colors: active)").matches), "forced colours are on");
   for (const what of [".lead .go", ".mk.agent"]) {
     const edge = await page.locator(what).first().evaluate((el) => {
       const s = getComputedStyle(el);
