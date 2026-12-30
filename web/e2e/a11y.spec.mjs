@@ -30,13 +30,98 @@ test("sign in and first run", async () => {
   await page.getByLabel("Your name").fill(unique("Axe"));
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.waitForURL(/\/start/);
+  await page.getByRole("heading", { level: 1, name: "Set up your team" }).waitFor();
   await clean(page, "first run");
+  assert.equal(await page.title(), "Set up · Zentik");
   await page.getByRole("button", { name: "Create the workspace" }).click();
   await page.locator(".err").first().waitFor();
   await clean(page, "first run, with its error");
 
   await page.goto(`${BASE}/w/no-such-team/CHK`);
   await clean(page, "not found");
+  await context.close();
+});
+
+// The pages a person sees before they are signed in. Nobody is signed in
+// here, so the front door shows what Zentik is.
+for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["tablet", { width: 834, height: 1112 }], ["phone", { width: 390, height: 844 }], ["narrowest", { width: 320, height: 640 }]]) {
+  test(`the front page, sign in and get an account, ${size}`, async () => {
+    const { page, context, errors } = await newPage(browser, viewport);
+    for (const [path, what, heading] of [
+      ["/", "the front page", "Agents do the routine work. People decide what changes."],
+      ["/sign-in", "sign in", "Sign in"],
+      ["/register", "get an account", "Accounts are opened by hand for now"],
+    ]) {
+      await page.goto(`${BASE}${path}`);
+      assert.equal(page.url(), `${BASE}${path}`, `${what} stays where it is`);
+      assert.deepEqual(await page.getByRole("heading", { level: 1 }).allTextContents(), [heading], `${what} has one main heading`);
+      assert.equal(await page.getByRole("main").count(), 1, `${what} has one main part`);
+      await clean(page, what);
+      // No text is cut off by the box it is in, and nothing is wider than
+      // the screen.
+      const cut = await page.evaluate(() =>
+        [...document.querySelectorAll("body *")]
+          .filter((el) => el.checkVisibility() && !el.closest(".sr") && getComputedStyle(el).overflowX !== "visible" && el.scrollWidth > el.clientWidth)
+          .map((el) => el.textContent.trim().slice(0, 40)),
+      );
+      assert.deepEqual(cut, [], `${what} cuts text off`);
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      assert.equal(wide, 0, `${what} scrolls sideways by ${wide} px`);
+    }
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+}
+
+// Some people enlarge the text and nothing else. A label must not run into
+// the value beside it, and the change block must not grow past its box.
+test("on the front page with text at twice the size, no label runs into its value", async () => {
+  for (const width of [320, 390, 834, 1440]) {
+    const { page, context } = await newPage(browser, { width, height: 900 });
+    await page.goto(`${BASE}/`);
+    const { lines, over, wide } = await page.evaluate(() => {
+      const all = [...document.querySelectorAll("body, body *")];
+      const sizes = all.map((el) => parseFloat(getComputedStyle(el).fontSize));
+      all.forEach((el, k) => (el.style.fontSize = `${sizes[k] * 2}px`));
+      const box = (el) => {
+        const range = document.createRange();
+        range.selectNodeContents([...el.childNodes].findLast((n) => n.nodeType === Node.TEXT_NODE));
+        return range.getBoundingClientRect();
+      };
+      const lines = [...document.querySelectorAll(".block .ln")].filter((ln) => ln.querySelector(".lb"));
+      const over = lines
+        .filter((ln) => {
+          const a = box(ln.querySelector(".lb"));
+          const b = box(ln.querySelector(".val"));
+          return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        })
+        .map((ln) => ln.textContent);
+      const block = document.querySelector(".block");
+      return { lines: lines.length, over, wide: block.scrollWidth - block.clientWidth };
+    });
+    assert.ok(lines >= 2, "there are lines to look at");
+    assert.deepEqual(over, [], `at ${width} px a label runs into its value`);
+    assert.equal(wide, 0, `at ${width} px the change block is wider than its box`);
+    await context.close();
+  }
+});
+
+// In forced colours every fill is taken away. A button and an agent's mark
+// are fills, so an edge has to be left.
+test("in forced colours the main button and the agent mark can still be seen", async () => {
+  const { page, context } = await newPage(browser);
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.goto(`${BASE}/`);
+  assert.ok(await page.evaluate(() => matchMedia("(forced-colors: active)").matches), "forced colours are on");
+  for (const what of [".lead .go", ".mk.agent"]) {
+    const edge = await page.locator(what).first().evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { width: parseFloat(s.borderTopWidth), style: s.borderTopStyle, color: s.borderTopColor, ground: getComputedStyle(document.body).backgroundColor };
+    });
+    assert.ok(edge.width >= 1 && edge.style === "solid", `${what} has no edge`);
+    assert.doesNotMatch(edge.color, /^rgba\(.*, 0\)$/, `${what} has an edge nobody can see`);
+    assert.notEqual(edge.color, edge.ground, `${what} has an edge the colour of the page`);
+  }
   await context.close();
 });
 

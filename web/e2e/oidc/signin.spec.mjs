@@ -74,8 +74,15 @@ test("a person signs in at the provider, sets up a team under the provider's nam
   const who = await nextSignIn("ok", "Ana\u202e  Reyes\n");
   const { page, context, errors } = await newPage(browser);
 
-  // Nobody is signed in: the front door leads to the sign-in page.
-  await page.goto(`${BASE}/`);
+  // Nobody is signed in: the front door says what Zentik is, leaves
+  // nothing in the browser, and its way in leads to the sign-in page.
+  const front = await page.goto(`${BASE}/`);
+  assert.equal(front.status(), 200);
+  assert.equal(page.url(), `${BASE}/`);
+  assert.equal(await page.getByRole("heading", { level: 1 }).textContent(), "Agents do the routine work. People decide what changes.");
+  assert.deepEqual(await cookiesOf(context), {}, "the front page sets no cookie");
+  assert.deepEqual(await violations(page), []);
+  await page.getByRole("main").getByRole("link", { name: "Sign in" }).click();
   await page.waitForURL(`${BASE}/sign-in`);
   assert.equal(await page.title(), "Sign in · Zentik");
   assert.equal(await page.getByLabel("Your name").count(), 0, "the development sign-in is not offered");

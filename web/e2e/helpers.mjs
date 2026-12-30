@@ -7,15 +7,19 @@ import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
-import { chromium } from "playwright";
+import * as playwright from "playwright";
 
 export const BASE = process.env.ZENTIK_WEB_URL ?? "http://127.0.0.1:3000";
 
 const require = createRequire(import.meta.url);
 const AXE = readFileSync(require.resolve("axe-core/axe.min.js"), "utf8");
 
+// ZENTIK_E2E_BROWSER names another browser Playwright has: firefox, or webkit,
+// which is Safari's engine. CI runs the pages before sign-in in both.
 export async function launch() {
-  return chromium.launch();
+  const name = process.env.ZENTIK_E2E_BROWSER || "chromium";
+  assert.ok(["chromium", "firefox", "webkit"].includes(name), `no browser called ${name}`);
+  return playwright[name].launch();
 }
 
 export function unique(prefix) {
@@ -63,6 +67,10 @@ export async function writeIssue(page, title, fields = {}) {
 // Runs axe-core against the page as it stands and returns what it found,
 // as short readable lines. WCAG 2.2 AA is the target the design sets.
 export async function violations(page) {
+  // The address changes a few milliseconds before the page it names is in,
+  // and in between the document has no title. So the title is waited for; a
+  // page that never gets one fails here.
+  await page.waitForFunction(() => document.title !== "", null, { timeout: 5000 }).catch(() => assert.fail(`${page.url()} has no title`));
   await page.addScriptTag({ content: AXE });
   const found = await page.evaluate(async () => {
     const res = await window.axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } });

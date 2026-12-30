@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 
+import { Front } from "@/components/Front";
 import { sessionToken } from "@/lib/server";
 
 import { SetUpForm } from "./form";
@@ -12,8 +13,7 @@ export default async function Start({ searchParams }: { searchParams: Promise<{ 
   const { workspace, problem } = await searchParams;
   const slug = workspace && /^[a-z0-9-]{3,40}$/.test(workspace) ? workspace : "";
   return (
-    <main className="page">
-      <p className="brand">Zentik</p>
+    <Front>
       <h1 className="head">{slug ? "Add your first project" : "Set up your team"}</h1>
       <p className="sub">
         {slug
@@ -26,6 +26,6 @@ export default async function Start({ searchParams }: { searchParams: Promise<{ 
         </p>
       )}
       <SetUpForm workspace={slug} />
-    </main>
+    </Front>
   );
 }

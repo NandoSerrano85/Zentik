@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 
+import { Front } from "@/components/Front";
 import { Workbench } from "@/components/Workbench";
 import { loadInbox, tracker } from "@/lib/server";
 import type { Boot, Issue, IssueRow, Section } from "@/lib/types";
@@ -48,8 +49,7 @@ export default async function ProjectPage({ params }: { params: Params }) {
   const data = await load(params);
   if ("fault" in data) {
     return (
-      <main className="page">
-        <p className="brand">Zentik</p>
+      <Front>
         <h1 className="head">Zentik is not answering</h1>
         <p className="sub">{data.fault}</p>
         <div className="actions">
@@ -57,7 +57,7 @@ export default async function ProjectPage({ params }: { params: Params }) {
             Try again
           </a>
         </div>
-      </main>
+      </Front>
     );
   }
   return <Workbench boot={data.boot} project={data.project} sections={data.sections} asked={data.asked} issue={data.issue} missing={data.missing} inbox={data.inbox} />;

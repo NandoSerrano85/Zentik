@@ -164,8 +164,9 @@ is live. Do not leave out `--variables=unmanaged`.
 | `zentik-db` | Railway's PostgreSQL 18, with a volume | | no | | | |
 | `keycloak-db` | Railway's PostgreSQL 18, with a volume | | no | | | |
 
-**Which code runs.** Each of the four services is pinned to one commit of
-the branch `claude/railway-deploy`, a commit CI passed. A push deploys
+**Which code runs.** Each of the four services is pinned to one commit that CI
+passed: `web` to one of the branch `claude/landing-and-sign-in`, the other
+three to one of `claude/railway-deploy`. A push deploys
 nothing: a new commit goes live when somebody moves the pin, after its
 checks. `prepare` is moved first and then `tracker`; a tracker that is
 ahead of prepare waits, then refuses, and Railway keeps the version before
@@ -240,6 +241,11 @@ followed the review. Prepare ran its stricter rule against the login it
 had made the day before and said again that it is ready; the web app
 answered `/healthz`, and Railway now waits for that before it switches to
 a new version. The checks above gave the same answers.
+
+Later that day `web` alone was moved to the commit with the front page and
+the page about accounts. Both, and sign-in, were opened there at desk and
+phone width: no errors, no cookies, and nothing to fill in. Sign-in still
+leads to Keycloak, and a wrong password still signs nobody in.
 
 ## After the first start
 

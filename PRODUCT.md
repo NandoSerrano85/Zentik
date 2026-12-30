@@ -38,6 +38,11 @@ nothing to configure.
 ## Operating Context
 
 - Three core screens: a board, an issue page and an approval inbox.
+- Three pages before sign-in, added by the owner on 30 December 2026: a front
+  page that says what Zentik is, a sign-in page, and a page about accounts.
+- Nobody can register. People are added by hand by whoever runs Zentik. The
+  page about accounts says so and takes nothing in. Sign-up will open later
+  through a paid subscription; neither sign-up nor billing is built or sketched.
 - Statuses are fixed: Backlog, Ready, In progress, In review, Done.
 - An agent holds one issue at a time on a 30-minute claim that renews as it works.
 - A proposal that nobody answers expires after 72 hours.
@@ -54,7 +59,8 @@ nothing to configure.
 
 ## Brand Commitments
 
-- Amber means "a person is needed" and appears nowhere else, including in the brand.
+- Amber means "a person is needed" and appears nowhere else, including in the brand. The
+  one exception is the front page's example of a proposed change, labelled as an example.
 - Red means blocked and green means checks pass, always with words or a shape as well.
 - People are round and agents are square, so they can be told apart in black and white.
 - Buttons say the result ("Raise to Urgent"), not "Approve". There is no "approve all".
@@ -71,11 +77,14 @@ nothing to configure.
 - A first round of two directions (Desk, Rundown) that the owner said looked designed by
   AI. Treat them as anti-references.
 - No usage data. All content in the prototype is synthetic and labelled as sample data.
+  The front page shows one invented example and says it is invented. It carries no
+  customer names, quotes, counts or prices: there are none.
 
 ## Product Principles
 
 1. **Show the exact change.** Old value beside new, built from the stored proposal.
 2. **Amber is scarce.** If nothing needs a person, nothing on the screen is amber.
+   The front page's labelled example is the one exception.
 3. **Familiar where it counts.** The tool should disappear into the task.
 4. **One notation.** What is proposed, what is approved and what already happened read
    the same way.

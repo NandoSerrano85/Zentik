@@ -1,7 +1,8 @@
+import { Front } from "@/components/Front";
+
 export default function NotFound() {
   return (
-    <main className="page">
-      <p className="brand">Zentik</p>
+    <Front>
       <h1 className="head">Nothing is here</h1>
       <p className="sub">This address does not lead to a project you belong to. It may be mistyped, or you may be signed in as someone else.</p>
       <div className="actions">
@@ -9,6 +10,6 @@ export default function NotFound() {
           Go to your project
         </a>
       </div>
-    </main>
+    </Front>
   );
 }

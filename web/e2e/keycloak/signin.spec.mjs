@@ -155,7 +155,11 @@ test("a wrong password at the provider signs nobody in", async () => {
 
 test("a person signs in at Keycloak, makes a workspace under the name it holds, signs out there too, and is asked again", async () => {
   const { page, context, errors } = await open();
+  // The front door shows what Zentik is to someone not signed in; its way
+  // in leads to the sign-in page.
   await page.goto(`${BASE}/`);
+  assert.equal(page.url(), `${BASE}/`);
+  await page.getByRole("main").getByRole("link", { name: "Sign in" }).click();
   await page.waitForURL(`${BASE}/sign-in`);
   assert.deepEqual(await page.getByRole("button").allTextContents(), ["Sign in"]);
   await signInAtKeycloak(page);

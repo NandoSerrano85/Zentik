@@ -24,6 +24,8 @@ typography:
   label: { fontFamily: "Fira Sans, Segoe UI, Helvetica, Arial, sans-serif", fontSize: "13px", fontWeight: 400, lineHeight: 1.45 }
   key: { fontFamily: "Fira Code, monospace", fontSize: "12.5px", fontWeight: 400 }
   mark: { fontFamily: "Fira Sans, Segoe UI, Helvetica, Arial, sans-serif", fontSize: "10.5px", fontWeight: 600 }
+  display: { fontFamily: "Fira Sans, Segoe UI, Helvetica, Arial, sans-serif", fontSize: "40px", fontWeight: 600, lineHeight: 1.1, letterSpacing: "-0.02em" }
+  lede: { fontFamily: "Fira Sans, Segoe UI, Helvetica, Arial, sans-serif", fontSize: "17px", fontWeight: 400, lineHeight: 1.45 }
 rounded:
   xs: "2px"
   sm: "3px"
@@ -89,7 +91,8 @@ Two neutrals, one ink, and three colours that each mean one thing.
 ### Status
 - **Amber** (`amber`) and **Amber Wash** (`amber-wash`): the "Needs you" count, the
   gutter and band of a proposed line, a waiting question, and the chip on a row with a
-  proposal or question pending. Nothing else.
+  proposal or question pending. Nothing else, except the same proposed line in the front
+  page's example.
 - **Blocked Red** (`blocked`): blocked work and field errors, with an icon or a sentence.
 - **Pass Green** (`pass`): passing checks, with a check icon and words.
 
@@ -106,7 +109,8 @@ Two neutrals, one ink, and three colours that each mean one thing.
 
 ### Named Rules
 **The Amber Rule.** If nothing needs a person, nothing on the screen is amber. Amber is
-never a brand colour, a hover or a decoration.
+never a brand colour, a hover or a decoration. The front page's labelled example is the
+one exception.
 
 **The Status Speaks Rule.** Red and green always come with words or an icon.
 
@@ -119,12 +123,17 @@ plain. The monospace is for identifiers and notation, never for flavour.
 
 ### Hierarchy
 - **Headline** (600, 24px, 1.2; 22px under 760px): the open item's heading, balanced,
-  at most 28ch.
-- **Title** (600, 17px): the project name.
+  at most 28ch. On the pages before sign-in, also each page's own heading and the front
+  page's section headings.
+- **Title** (600, 17px): the project name. On the pages before sign-in, also the line
+  about Zentik beside the task and the front page's column headings.
 - **Body large** (400, 15px; 17px under 760px): change lines, descriptions, results.
 - **Body** (400, 14px; 16px under 760px): rows, section heads at 600.
 - **Label** (400, 13px; 14px under 760px, Secondary Ink): states, times, hints.
 - **Key** (Fira Code, 12.5px): issue keys. Gutter signs use the same face.
+- **Display** (600, 40px, 1.1; 30px under 760px): the one line at the top of the front
+  page, balanced, at most 17ch. Nowhere else.
+- **Lede** (400, 17px): the sentence under the display line. Nowhere else.
 
 ### Named Rules
 **The Tabular Rule.** Tabular lining figures everywhere.
@@ -147,6 +156,30 @@ The list reads top to bottom: Needs you, In review, In progress, Ready, then Bac
 Done folded. Any section folds. The open item's text is capped at 64ch and its blocks at
 640px.
 
+### Pages before sign-in
+
+Every page outside a project sits under the same one-line header, which holds the name as
+plain text. The front page, sign in and the page about accounts are the same two sheets as
+a project, so a person meets the product's shape before they are in it.
+
+- **First run, "nothing is here" and "not answering":** one sheet of paper, full width,
+  with the task at the left.
+- **Sign in and accounts:** the one thing to do is on paper at the
+  right, where the open item sits. A few words about Zentik are on the ground at the
+  left, where the list sits. In the page, and on a phone, the task comes first and the
+  words after it. The words hold nothing to press, so on sign-in the first stop of the
+  Tab key is the way in.
+- **Front page:** the first screen is the two sheets again. What Zentik is, in a display
+  line and one sentence, is on the ground with the one primary button. One example of a
+  proposed change is on paper beside it, drawn with the real change block and labelled
+  "An example, with invented content". Below, full-width sections alternate ground and
+  paper, separated by a strong rule: columns under a rule, plain lists, no cards.
+- Under 900px the front page's first screen stacks; under 760px every page is one column.
+- The front page's example is the only amber outside a project. It is there because it
+  shows what amber means, and it is a proposed line like any other.
+- No picture, logo, customer name, quote, count or price. No form anywhere before
+  sign-in except sign-in's own.
+
 ## Elevation & Depth
 
 Flat. No shadows. Depth is the two sheets and the join between them.
@@ -166,6 +199,8 @@ round caps.
 ### Buttons
 - **Primary:** ink fill, paper text, 600, 44px tall, 3px corners. Names the result
   ("Raise to Urgent"). One per decision. Full width under 760px.
+- **Forced colours:** the fill is taken away, so the button and the agent mark carry an
+  edge that shows only there.
 - **Hover / Active:** fill lightens to `action-hover`; pressed moves down 1px.
 - **Secondary:** 1px ink border on paper ("Take it back").
 - **Link button:** underlined ink text with a 44px target ("Reject with a note").
@@ -212,3 +247,5 @@ Unclaimed work is a dashed empty square.
 - **Don't** add fake diff furniture: no hunk headers, line numbers or terminal styling.
 - **Don't** use green or red for added and removed lines; they mean pass and blocked.
 - **Don't** add an "approve all".
+- **Don't** draw a button that does nothing. The front page's example shows the change
+  block and says in words what the button would say.
