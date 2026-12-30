@@ -32,6 +32,9 @@ import (
 const usage = `Usage: tracker <command>
 
   migrate      Apply database migrations. Connects as the role that owns the schema.
+  prepare      Run before the tracker is deployed, as the role that owns the schema:
+               migrate, then make sure the login serve connects with (zentik_login)
+               exists, has the password given, and has no rights of its own.
   serve        Serve the API.
   add-member   Add a person or an agent to a workspace.
   gate-report  Say what a workspace's history shows for the phase 3 gate: the issues
@@ -50,6 +53,9 @@ Settings come from the environment:
 
   ZENTIK_DATABASE_URL          PostgreSQL address (all commands)
   ZENTIK_MIGRATE_DATABASE_URL  Address for migrate, if it differs from the one above
+  ZENTIK_LOGIN_PASSWORD        The password prepare gives zentik_login: letters and
+                               digits, 32 or more. serve then connects as zentik_login
+                               with it, in ZENTIK_DATABASE_URL
   ZENTIK_LISTEN_ADDR           Where serve listens (default 127.0.0.1:8080)
   ZENTIK_AUTH                  "oidc" or "dev" (serve)
   ZENTIK_OIDC_ISSUER           The provider's issuer address (oidc)
@@ -78,6 +84,8 @@ func main() {
 	switch os.Args[1] {
 	case "migrate":
 		err = migrate(ctx)
+	case "prepare":
+		err = prepare(ctx, os.Stdout)
 	case "serve":
 		err = serve(ctx)
 	case "gate-report":
@@ -130,6 +138,38 @@ func migrate(ctx context.Context) error {
 	return err
 }
 
+// prepare is everything a deployment does as the database's owner, in one
+// command, so that the owner's address is given to this and to nothing
+// that serves. It takes that address under its own name only: the address
+// serve uses must never be the owner's.
+func prepare(ctx context.Context, out io.Writer) error {
+	u := os.Getenv("ZENTIK_MIGRATE_DATABASE_URL")
+	if u == "" {
+		return errors.New("set ZENTIK_MIGRATE_DATABASE_URL to the address of the role that owns the schema")
+	}
+	password := os.Getenv("ZENTIK_LOGIN_PASSWORD")
+	if password == "" {
+		return errors.New("set ZENTIK_LOGIN_PASSWORD to the password for the login serve connects with")
+	}
+	// Before anything is changed: a password that will be refused should
+	// not leave a migrated database and no login.
+	if err := postgres.CheckLoginPassword(password); err != nil {
+		return fmt.Errorf("ZENTIK_LOGIN_PASSWORD: %w", err)
+	}
+	applied, err := postgres.Migrate(ctx, u)
+	for _, name := range applied {
+		fmt.Fprintln(out, "applied", name)
+	}
+	if err != nil {
+		return err
+	}
+	if err := postgres.EnsureLogin(ctx, u, password); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "the login %s is ready\n", postgres.ServeLogin)
+	return nil
+}
+
 func openStore(ctx context.Context) (*postgres.Store, error) {
 	u, err := databaseURL()
 	if err != nil {
@@ -143,15 +183,16 @@ func verifier(ctx context.Context) (ports.IdentityVerifier, error) {
 	case "oidc":
 		return identity.NewOIDC(ctx, os.Getenv("ZENTIK_OIDC_ISSUER"), os.Getenv("ZENTIK_OIDC_AUDIENCE"), os.Getenv("ZENTIK_OIDC_CLIENT_ID"))
 	case "dev":
-		return identity.NewDev(os.Getenv("ZENTIK_DEV_AUTH_SECRET"))
+		return devVerifier(os.Getenv("ZENTIK_DEV_AUTH_SECRET"))
 	default:
 		return nil, errors.New(`set ZENTIK_AUTH to "oidc", or to "dev" on a development machine`)
 	}
 }
 
 // checkLogin decides whether the server may run on this database login. A
-// login that is a superuser, can bypass row-level security or owns the
-// tables is refused, except with dev sign-in, where it is only reported.
+// login that can do anything beyond switching to the server's role is
+// refused, except with dev sign-in, where it is only reported. What counts
+// is one rule, the one prepare sets a login up by: postgres.LoginRole.
 func checkLogin(auth string, login postgres.LoginRole) (warning string, err error) {
 	why := login.Privileged()
 	if why == "" {
@@ -161,6 +202,52 @@ func checkLogin(auth string, login postgres.LoginRole) (warning string, err erro
 		return "", fmt.Errorf(`%s. Serve with a login that has no rights of its own: see tracker/README.md, "The database login"`, why)
 	}
 	return why, nil
+}
+
+// ownersSettings refuses to serve while holding what only prepare may
+// hold: the address of the database's owner, or the password prepare gives
+// the login. With either, a serving tracker could do as the owner. Dev
+// sign-in, on one machine, is let off: there migrate and serve share a
+// shell.
+func ownersSettings(auth string, getenv func(string) string) error {
+	if auth == "dev" {
+		return nil
+	}
+	for _, name := range []string{"ZENTIK_MIGRATE_DATABASE_URL", "ZENTIK_LOGIN_PASSWORD"} {
+		if getenv(name) != "" {
+			return fmt.Errorf("%s is set, and it is for prepare alone. A tracker that serves must not hold it: take it out of this service's settings", name)
+		}
+	}
+	return nil
+}
+
+// waitForSchema returns once the database has had every migration this
+// program was built with, so that nothing is served on an older one. It
+// asks every so often and gives up after the limit: waiting is for a
+// prepare that is on its way, not for one nobody started.
+func waitForSchema(ctx context.Context, missing func(context.Context) (string, error), limit, every time.Duration, waiting func(name string)) error {
+	deadline := time.Now().Add(limit)
+	for said := false; ; {
+		name, err := missing(ctx)
+		if err != nil {
+			return err
+		}
+		if name == "" {
+			return nil
+		}
+		if !said {
+			waiting(name)
+			said = true
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the database has not had the migration %s, and this tracker does not serve without it. Run tracker prepare, or tracker migrate on a development machine", name)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(every):
+		}
+	}
 }
 
 // loopback reports whether a listen address can be reached from this
@@ -179,6 +266,9 @@ func loopback(addr string) bool {
 
 func serve(ctx context.Context) error {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	if err := ownersSettings(os.Getenv("ZENTIK_AUTH"), os.Getenv); err != nil {
+		return err
+	}
 	v, err := verifier(ctx)
 	if err != nil {
 		return err
@@ -206,6 +296,13 @@ func serve(ctx context.Context) error {
 	}
 	if warning != "" {
 		log.Warn("the database login is privileged; this is accepted with dev sign-in only", "why", warning)
+	}
+
+	// Prepare may still be running, beside this server or not yet started.
+	if err := waitForSchema(ctx, store.MissingMigration, time.Minute, time.Second, func(name string) {
+		log.Warn("waiting for the database: prepare has not applied a migration this tracker needs", "migration", name)
+	}); err != nil {
+		return err
 	}
 
 	addr := os.Getenv("ZENTIK_LISTEN_ADDR")

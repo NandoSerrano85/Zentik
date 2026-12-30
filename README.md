@@ -252,7 +252,7 @@ issue back from it.
 
 ## Run it
 
-You need Go 1.26 or newer, Node 22.18 or newer, and PostgreSQL 16. The MCP
+You need Go 1.26 or newer, Node 22.18 or newer, and PostgreSQL 16 or newer; CI and the deployment run 18. The MCP
 server is built from [its own repository](https://github.com/NandoSerrano85/permission-aware-MCP-server)
 at the commit named in `scripts/mcp-server.ref`; it asks for a newer Go,
 which the Go command downloads by itself.
@@ -291,6 +291,10 @@ server in front of it for the phase 2 gate, and the web app's unit tests.
 app, and drives them in a real browser, with real agents. It then starts them
 a second time the way a deployment would, with a stand-in sign-in provider
 and no development sign-in, and signs in through it (`scripts/e2e-oidc.sh`).
+
+`make e2e-keycloak` signs in through a real Keycloak, and
+`./scripts/e2e-deploy.sh` builds the images a deployment runs and proves
+them together behind https; see [deploy/README.md](deploy/README.md).
 
 ### Run it with an agent
 
@@ -476,10 +480,14 @@ DESIGN.md                         the Review design system: colours, type, layou
 .impeccable/design.json           the same system as data, with component snippets
 Makefile                          test, e2e and dev
 scripts/                          run the services for development or for the browser checks
-                                  (e2e-oidc.sh for sign-in through a provider);
+                                  (e2e-oidc.sh for sign-in through a provider, e2e-keycloak.sh
+                                  through a real one, e2e-deploy.sh for a deployment's images);
                                   mcp-server.sh builds the MCP server at the commit in mcp-server.ref
+deploy/                           what a deployment runs: an image each for the tracker, the web
+                                  app and Keycloak, how Keycloak is set up, and a stack that
+                                  proves them together on one machine
 tracker/                          the tracker API, in Go
-  cmd/tracker/                    the program: migrate, serve, add-member, seed-sample
+  cmd/tracker/                    the program: migrate, prepare, serve, add-member, seed-sample
   internal/domain/                issues, statuses, changes and their rules; no I/O
   internal/app/                   what a person can do, each inside one transaction
   internal/ports/                 what the application needs from outside
@@ -571,10 +579,12 @@ check tests text only.
   from this machine. A proxy that hides itself completely would get past
   the second check, so the rule stays: never run it where others can reach it.
   A web app given any setting for a sign-in provider turns it off.
-- **Sign-in has met Keycloak on one machine only.** `scripts/e2e-keycloak.sh`
-  signs a person in through a real Keycloak in its development mode. Behind
-  a proxy, over https and in Keycloak's production mode it has not run; the
-  first sign-in on a deployment is still to be done, by hand.
+- **Zentik has not run on a hosting platform.** `scripts/e2e-deploy.sh`
+  signs a person in through the images a deployment runs, Keycloak in
+  production mode among them, behind a proxy that ends https, on one
+  machine. A real platform's proxy and certificates are still to be met;
+  the first sign-in on a deployment is done by hand.
+  [deploy/README.md](deploy/README.md) lists what else that leaves open.
 - **A session ends when its token does**, after 12 hours at most, and the
   person signs in again. Nothing renews it. A token cannot be taken back
   early: signing out removes it from the browser, and a copy stolen before

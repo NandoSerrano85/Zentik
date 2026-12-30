@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/httpapi"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/postgres"
@@ -35,10 +37,10 @@ func TestDevSignInIsServedToThisMachineOnly(t *testing.T) {
 func TestAPrivilegedDatabaseLoginIsRefusedOutsideDevelopment(t *testing.T) {
 	plain := postgres.LoginRole{Name: "zentik_login"}
 	for name, login := range map[string]postgres.LoginRole{
-		"a superuser":                {Name: "postgres", Superuser: true},
-		"one that bypasses RLS":      {Name: "admin", BypassRLS: true},
-		"the owner of the tables":    {Name: "owner", OwnsData: true},
-		"a superuser that owns them": {Name: "postgres", Superuser: true, OwnsData: true},
+		"a superuser":             {Name: "postgres", Rights: "is a superuser"},
+		"one that bypasses RLS":   {Name: "admin", Rights: "can bypass row-level security"},
+		"the owner of the tables": {Name: "owner", Rights: "owns table issues"},
+		"one granted a table":     {Name: "zentik_login", Rights: "was granted rights on table events"},
 	} {
 		if _, err := checkLogin("oidc", login); err == nil {
 			t.Errorf("%s was accepted with oidc sign-in", name)
@@ -54,6 +56,39 @@ func TestAPrivilegedDatabaseLoginIsRefusedOutsideDevelopment(t *testing.T) {
 		if warning, err := checkLogin(auth, plain); warning != "" || err != nil {
 			t.Errorf("a plain login with %s sign-in: warning %q, error %v", auth, warning, err)
 		}
+	}
+}
+
+// The address of the database's owner and the login's password are for
+// prepare. A tracker that is given either does not serve.
+func TestServeRefusesWhatOnlyPrepareMayHold(t *testing.T) {
+	with := func(name string) func(string) string {
+		return func(asked string) string {
+			if asked == name {
+				return "anything"
+			}
+			return ""
+		}
+	}
+	for _, name := range []string{"ZENTIK_MIGRATE_DATABASE_URL", "ZENTIK_LOGIN_PASSWORD"} {
+		for _, auth := range []string{"oidc", ""} {
+			if err := ownersSettings(auth, with(name)); err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("with %s and sign-in %q: got %v, want a refusal that names it", name, auth, err)
+			}
+		}
+		if err := ownersSettings("dev", with(name)); err != nil {
+			t.Errorf("with %s and dev sign-in: %v", name, err)
+		}
+	}
+	if err := ownersSettings("oidc", with("ZENTIK_DATABASE_URL")); err != nil {
+		t.Errorf("with its own address only: %v", err)
+	}
+
+	// And serve asks before it does anything else: nothing is opened.
+	t.Setenv("ZENTIK_AUTH", "oidc")
+	t.Setenv("ZENTIK_LOGIN_PASSWORD", "anything")
+	if err := serve(context.Background()); err == nil || !strings.Contains(err.Error(), "ZENTIK_LOGIN_PASSWORD is set") {
+		t.Errorf("serve, given the login's password: got %v", err)
 	}
 }
 
@@ -141,5 +176,65 @@ func TestGitHubSecret(t *testing.T) {
 	_, err := githubSecret(write("short", long[:31]))
 	if err == nil || !strings.Contains(err.Error(), "ZENTIK_GITHUB_WEBHOOK_SECRET_FILE") || strings.Contains(err.Error(), long[:31]) {
 		t.Errorf("the refusal reads: %v", err)
+	}
+}
+
+// prepare takes the owner's address under its own name only, so that the
+// address serve uses is never the owner's by accident, and stops before
+// touching a database when either setting is missing.
+func TestPrepareNeedsTheOwnersAddressAndAPassword(t *testing.T) {
+	for name, env := range map[string][3]string{
+		"no owner's address":       {"", strings.Repeat("a1", 16), "set ZENTIK_MIGRATE_DATABASE_URL"},
+		"no password":              {"postgres://nobody@127.0.0.1:1/none", "", "set ZENTIK_LOGIN_PASSWORD"},
+		"a password that is short": {"postgres://nobody@127.0.0.1:1/none", "short", "ZENTIK_LOGIN_PASSWORD: the login's password must be 32 characters or more"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// What serve uses is set, and must not be taken for the owner's.
+			t.Setenv("ZENTIK_DATABASE_URL", "postgres://nobody@127.0.0.1:1/none")
+			t.Setenv("ZENTIK_MIGRATE_DATABASE_URL", env[0])
+			t.Setenv("ZENTIK_LOGIN_PASSWORD", env[1])
+			var out strings.Builder
+			err := prepare(t.Context(), &out)
+			if err == nil || out.Len() != 0 {
+				t.Fatalf("got %v and output %q, want a refusal and nothing done", err, out.String())
+			}
+			if !strings.Contains(err.Error(), env[2]) {
+				t.Errorf("got %q, want a refusal that says %q", err, env[2])
+			}
+		})
+	}
+}
+
+// A tracker that starts before prepare has finished waits, and one whose
+// prepare never comes does not serve.
+func TestServeWaitsForTheMigrationsItNeeds(t *testing.T) {
+	ctx := context.Background()
+	asked, said := 0, 0
+	ready := func(after int) func(context.Context) (string, error) {
+		asked, said = 0, 0
+		return func(context.Context) (string, error) {
+			if asked++; asked > after {
+				return "", nil
+			}
+			return "0009_next.sql", nil
+		}
+	}
+	waiting := func(string) { said++ }
+	if err := waitForSchema(ctx, ready(0), time.Minute, time.Millisecond, waiting); err != nil || said != 0 {
+		t.Errorf("with a database that is ready: error %v, said it waits %d times", err, said)
+	}
+	if err := waitForSchema(ctx, ready(3), time.Minute, time.Millisecond, waiting); err != nil || asked != 4 || said != 1 {
+		t.Errorf("with prepare on its way: error %v, asked %d times, said so %d times; want none, 4, 1", err, asked, said)
+	}
+	if err := waitForSchema(ctx, ready(1<<30), 20*time.Millisecond, time.Millisecond, waiting); err == nil || !strings.Contains(err.Error(), "0009_next.sql") {
+		t.Errorf("with a prepare that never comes: got %v, want a refusal that names the migration", err)
+	}
+	if err := waitForSchema(ctx, func(context.Context) (string, error) { return "", os.ErrClosed }, time.Minute, time.Millisecond, waiting); err != os.ErrClosed {
+		t.Errorf("with a database that does not answer: got %v", err)
+	}
+	stopped, stop := context.WithCancel(ctx)
+	stop()
+	if err := waitForSchema(stopped, ready(1<<30), time.Minute, time.Minute, waiting); err != context.Canceled {
+		t.Errorf("told to stop while waiting: got %v", err)
 	}
 }

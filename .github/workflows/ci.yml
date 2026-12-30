@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16
+        image: postgres:18
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: zentik_test
@@ -78,3 +78,54 @@ jobs:
         # A real provider, fetched once and checked against the digest in
         # scripts/keycloak.sh, set up from deploy/keycloak.
         run: ZENTIK_E2E_SKIP_BUILD=1 make e2e-keycloak
+
+  # The images a deployment runs, built and proved together behind https.
+  # Apart from the job above: it needs nothing that job sets up, and the
+  # two finish sooner side by side.
+  # CI runs PostgreSQL 18, which is what is deployed. The READMEs say 16 is
+  # enough to develop on; this holds that for everything that touches the
+  # database.
+  tracker-postgres-16:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: zentik_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      ZENTIK_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/zentik_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tracker/go.mod
+          cache-dependency-path: tracker/go.sum
+      - name: Tracker tests on PostgreSQL 16
+        run: cd tracker && go test -race -count=1 ./...
+
+  deploy-images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Browser
+        run: |
+          cd web
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Images, behind https
+        run: ./scripts/e2e-deploy.sh

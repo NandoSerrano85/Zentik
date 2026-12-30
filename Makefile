@@ -1,4 +1,4 @@
-# Checks and local runs. The database ones need PostgreSQL 16:
+# Checks and local runs. The database ones need PostgreSQL 16 or newer (CI runs 18):
 #   export ZENTIK_TEST_DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/zentik_test?sslmode=disable'
 
 .PHONY: test test-tracker test-web e2e e2e-keycloak dev
@@ -10,7 +10,7 @@ test: test-tracker test-web
 # the real one (scripts/mcp-server.sh) in front of the tracker. The tests run
 # under Go's race detector: several of them send many requests at one moment.
 test-tracker:
-	export ZENTIK_MCP_BIN="$$(./scripts/mcp-server.sh)" && cd tracker && go vet ./... && \
+	export ZENTIK_MCP_BIN="$$(./scripts/mcp-server.sh)" && cd tracker && go vet ./... && go vet -tags deployment ./cmd/tracker && \
 		ZENTIK_REQUIRE_DB=1 ZENTIK_REQUIRE_MCP=1 go test -race -count=1 ./...
 
 test-web:

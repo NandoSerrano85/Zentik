@@ -6,6 +6,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"slices"
 	"sort"
 
 	"github.com/jackc/pgx/v5"
@@ -71,5 +72,45 @@ func Migrate(ctx context.Context, databaseURL string) ([]string, error) {
 		}
 		applied = append(applied, name)
 	}
-	return applied, nil
+	return applied, noteLastMigration(ctx, conn)
+}
+
+// noteLastMigration writes the name of the last migration that ran as the
+// comment on schema_migrations. Any login may read a comment, so a server
+// can tell whether its database is ready without a right on the table. The
+// name comes from the table, so an older program run later does not turn it
+// back.
+func noteLastMigration(ctx context.Context, conn *pgx.Conn) error {
+	var statement string
+	err := conn.QueryRow(ctx, `
+		SELECT COALESCE((SELECT format('COMMENT ON TABLE schema_migrations IS %L', max(name)) FROM schema_migrations
+		                 HAVING max(name) IS DISTINCT FROM obj_description('schema_migrations'::regclass, 'pg_class')), '')`).Scan(&statement)
+	if err != nil || statement == "" {
+		return err
+	}
+	_, err = conn.Exec(ctx, statement)
+	return err
+}
+
+// MissingMigration names the last migration this program was built with if
+// the database has not had it yet, and is "" when it has. A database that is
+// further on is accepted, so that an older program can be put back.
+func (s *Store) MissingMigration(ctx context.Context) (string, error) {
+	return missingMigration(ctx, s.pool)
+}
+
+func missingMigration(ctx context.Context, q rower) (string, error) {
+	names, err := fs.Glob(migrations, "migrations/*.sql")
+	if err != nil {
+		return "", err
+	}
+	need := slices.Max(names)
+	var has string
+	if err := q.QueryRow(ctx, `SELECT COALESCE(obj_description(to_regclass('schema_migrations'), 'pg_class'), '')`).Scan(&has); err != nil {
+		return "", err
+	}
+	if has >= need {
+		return "", nil
+	}
+	return need, nil
 }

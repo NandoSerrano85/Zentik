@@ -1,7 +1,7 @@
 # Tracker API
 
 The service that owns issues: workspaces, projects, issues with criteria and
-blockers, comments, history, and Jira CSV import. Go, PostgreSQL 16.
+blockers, comments, history, and Jira CSV import. Go, PostgreSQL 16 or newer; CI and the deployment run 18.
 
 This is phase 1 of [the design doc](../docs/design-doc.md). Claims,
 proposals and GitHub are later phases; their tables exist and nothing writes
@@ -114,17 +114,63 @@ CREATE ROLE zentik_login LOGIN NOINHERIT PASSWORD '...' IN ROLE zentik_app;
 Then run `migrate` with the owner's address in `ZENTIK_MIGRATE_DATABASE_URL`
 and `serve` with this login's address in `ZENTIK_DATABASE_URL`.
 
-`serve` refuses to start on a login that is a superuser, can bypass
-row-level security, or owns the tables. With `ZENTIK_AUTH=dev` it starts
+A deployment does both steps with one command, run as the owner before the
+tracker starts:
+
+```sh
+ZENTIK_MIGRATE_DATABASE_URL=postgres://owner... ZENTIK_LOGIN_PASSWORD=... tracker prepare
+```
+
+It migrates, then makes sure `zentik_login` exists, can sign in with the
+password given, and can switch to `zentik_app` and do nothing else. Run
+again, it changes only the password. It gives no role rights and takes
+none away. If a role of that name can already do more, it stops and
+leaves the role as it was. "More" is one rule, in `ownRights`:
+
+- it is a superuser, can bypass row-level security, can create roles or
+  databases, or can read the database as a replica;
+- it is a member of any other role;
+- it holds `zentik_app` with the right to give it to others, with its
+  rights unasked (so that undoing `SET ROLE` takes nothing away), or
+  without the right to switch to it;
+- it is tied to anything in any database of the server: something it
+  owns, something it was granted directly, default privileges or a policy
+  that names it. This is read from `pg_shdepend`, where PostgreSQL keeps
+  every such tie, so a kind of object nobody thought of is still seen;
+- it has settings of its own (`ALTER ROLE ... SET`).
+
+`prepare` says the login is ready only after signing in as it and
+switching to `zentik_app`. The password is 32 or more letters and digits,
+because it goes into the tracker's database address. It is never sent to
+the database server: the server is sent what PostgreSQL would have stored
+for it. That stored form is in the statement, so a server set to log
+statements writes it down; with a password this long it cannot be turned
+back into the password. `prepare` takes the owner's address only as
+`ZENTIK_MIGRATE_DATABASE_URL`, so that the address `serve` uses is never
+taken for it. `TestTheLoginPrepareMakesHasNoRightsOfItsOwn`,
+`TestALoginThatAlreadyHasRightsIsRefused` (16 cases),
+`TestAPlainRoleThatIsAlreadyThereIsSetUpLikeANewOne`,
+`TestALoginThatCannotSignInIsNotCalledReady` and
+`TestTheLoginsPasswordIsLongAndPlain` hold this.
+
+`serve` refuses to start on a login the same rule speaks of
+(`TestTheServerSeesWhatItsLoginWasGranted`), and while it holds
+`ZENTIK_MIGRATE_DATABASE_URL` or `ZENTIK_LOGIN_PASSWORD`, which are for
+`prepare` alone (`TestServeRefusesWhatOnlyPrepareMayHold`). With `ZENTIK_AUTH=dev` it starts
 and logs a warning instead, so that one local address is enough on a
 laptop.
+
+In both modes `serve` serves only once the database has had the last
+migration it was built with: it waits a minute for that, then stops and
+names it (`TestServeWaitsForTheMigrationsItNeeds`).
 
 `ZENTIK_AUTH` has no default: without it, `serve` does not start.
 
 `ZENTIK_AUTH=dev` accepts tokens signed with `ZENTIK_DEV_AUTH_SECRET`
 instead of a provider's. In this mode `serve` listens on this machine only
-and refuses any other `ZENTIK_LISTEN_ADDR`; no setting lifts that. It exists for development and for the browser
-checks. Do not use it anywhere people depend on.
+and refuses any other `ZENTIK_LISTEN_ADDR`; no setting lifts that. It exists
+for development and for the browser checks. The image a deployment runs is
+built with `-tags deployment` and does not hold it at all.
 
 ## How one workspace is kept from another
 
