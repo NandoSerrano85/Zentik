@@ -1,23 +1,44 @@
 // Server-side only: the session cookie and calls to the tracker API. The
 // browser never talks to the tracker and never sees a token.
 
-import { createHmac } from "node:crypto";
 import { cookies, headers } from "next/headers";
 
 import { fromThisMachine, tokenSafeURL } from "./local.ts";
+import { discover, remembering, trackerTakes as takes, type Found, type Read, type Settings } from "./oidc.ts";
+import { SESSION_SECONDS, cookieOptions, devSignIn, idCookie, outCookie, providerSignIn as readProvider, sessionCookie } from "./signin.ts";
 import type { Inbox } from "./types.ts";
 
-export const SESSION_COOKIE = "zentik_session";
-const SESSION_SECONDS = 12 * 60 * 60;
+export { PENDING_SECONDS, cookieOptions, devSignIn, idCookie, outCookie, pendingCookie, secureCookies, sessionCookie, signDevToken } from "./signin.ts";
+
+// What the server's log is told when sign-in cannot work as set up. People
+// are told only that it cannot; the reason is for whoever runs the server.
+// Each reason is said once, not on every visit.
+const said = new Set<string>();
+export function logOnce(why: string | undefined): void {
+  if (!why || said.has(why) || said.size > 50) return;
+  said.add(why);
+  console.error(`Zentik sign-in: ${why}`);
+}
+
+export function providerSignIn(): Read {
+  const p = readProvider();
+  if (p.mode === "fault") logOnce(p.fault);
+  return p;
+}
+
+let provider: { issuer: string; read: () => Promise<Found> } | null = null;
+
+// The provider's addresses, read from the provider and remembered; see
+// remembering in lib/oidc.ts for how long and why.
+export async function providerFound(s: Settings): Promise<Found> {
+  if (!provider || provider.issuer !== s.issuer) provider = { issuer: s.issuer, read: remembering(() => discover(s)) };
+  const found = await provider.read();
+  if (!found.ok && found.problem === "setup") logOnce(found.why);
+  return found;
+}
 
 export function trackerURL(): string {
   return (process.env.ZENTIK_TRACKER_URL ?? "http://127.0.0.1:8080").replace(/\/+$/, "");
-}
-
-// Dev sign-in lets anyone be anyone. It is on only when asked for by name,
-// and the tracker must be started in the same mode with the same secret.
-export function devSignIn(): boolean {
-  return process.env.ZENTIK_DEV_SIGNIN === "1" && (process.env.ZENTIK_DEV_AUTH_SECRET ?? "").length >= 32;
 }
 
 // On, and asked for from this machine. A request that came through a proxy
@@ -28,34 +49,23 @@ export async function devSignInHere(): Promise<boolean> {
   return fromThisMachine((name) => h.get(name));
 }
 
-const b64 = (s: string | Buffer) => Buffer.from(s).toString("base64url");
-
-export function signDevToken(subject: string, name: string): string {
-  const secret = process.env.ZENTIK_DEV_AUTH_SECRET ?? "";
-  if (!devSignIn()) throw new Error("dev sign-in is off");
-  const now = Math.floor(Date.now() / 1000);
-  const head = b64(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-  const body = b64(JSON.stringify({ iss: "zentik-dev", aud: "zentik-tracker", sub: subject, name, iat: now, exp: now + SESSION_SECONDS }));
-  const sig = createHmac("sha256", secret).update(`${head}.${body}`).digest("base64url");
-  return `${head}.${body}.${sig}`;
-}
-
 export async function startSession(token: string): Promise<void> {
-  (await cookies()).set(SESSION_COOKIE, token, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production" && process.env.ZENTIK_INSECURE_COOKIE !== "1",
-    path: "/",
-    maxAge: SESSION_SECONDS,
-  });
+  (await cookies()).set(sessionCookie(), token, cookieOptions(SESSION_SECONDS));
 }
 
-export async function endSession(): Promise<void> {
-  (await cookies()).delete(SESSION_COOKIE);
+// Returns what was kept for the provider's own sign-out: the ID token, and
+// the address to take it to.
+export async function endSession(): Promise<{ idToken: string; out: string }> {
+  const jar = await cookies();
+  const kept = { idToken: jar.get(idCookie())?.value ?? "", out: jar.get(outCookie())?.value ?? "" };
+  for (const name of [sessionCookie(), idCookie(), outCookie()]) jar.set(name, "", cookieOptions(0));
+  return kept;
 }
+
+export const trackerTakes = (token: string) => takes(trackerURL(), token);
 
 export async function sessionToken(): Promise<string | null> {
-  return (await cookies()).get(SESSION_COOKIE)?.value ?? null;
+  return (await cookies()).get(sessionCookie())?.value ?? null;
 }
 
 export interface Reply<T> {

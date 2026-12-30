@@ -112,18 +112,220 @@ ZENTIK_TRACKER_URL=http://127.0.0.1:8080 npm run dev
 
 | Setting | Meaning |
 | --- | --- |
-| `ZENTIK_TRACKER_URL` | Where the tracker API is. Default `http://127.0.0.1:8080` |
+| `ZENTIK_TRACKER_URL` | Where the tracker API is. Default `http://127.0.0.1:8080`. With a sign-in provider it must be `https`, or `http` on this machine: it is sent people's tokens |
 | `ZENTIK_APPROVALS_URL` | Where the MCP server's approval service is (`ticket-mcp approvals`). It is sent people's sign-in tokens, so it must be `https`, or `http` on this machine; any other address is refused and nothing is sent. Unset: this site cannot show or decide what agents propose. Agents can still propose through the MCP server, so where a team has agents the list says that proposed changes cannot be shown, never "Nothing needs you" |
-| `ZENTIK_DEV_SIGNIN=1` | Turns on the development sign-in: a name, no proof. Needs `ZENTIK_DEV_AUTH_SECRET`, the same value the tracker has |
-| `ZENTIK_INSECURE_COOKIE=1` | Lets the session cookie travel over plain HTTP, for a production build on localhost |
+| `ZENTIK_DEV_SIGNIN=1` | Turns on the development sign-in: a name, no proof. Needs `ZENTIK_DEV_AUTH_SECRET`, the same value the tracker has. Off whenever any setting whose name starts with `ZENTIK_OIDC_` is present |
+| `ZENTIK_INSECURE_COOKIE=1` | Lets the session cookie travel over plain HTTP, for a production build on localhost with the development sign-in. A fault beside a sign-in provider |
+| `ZENTIK_OIDC_ISSUER` | The sign-in provider, exactly as it names itself. Keycloak's is its address and `/realms/zentik`, with no slash at the end. The same value the tracker has |
+| `ZENTIK_OIDC_AUDIENCE` | The identifier of Zentik's API at the provider. The same value the tracker has. Never the client ID |
+| `ZENTIK_OIDC_CLIENT_ID` | This app's client ID at the provider. The same value the tracker has: it takes tokens issued to this application and no other |
+| `ZENTIK_OIDC_CLIENT_SECRET` | This app's client secret at the provider, 32 characters or more. It is sent to the provider's token address and nowhere else |
+| `ZENTIK_PUBLIC_URL` | This app's own address as people open it, with nothing after it: `https://zentik.example.com` |
 
 The development sign-in answers only requests that reached this app from
 the machine it runs on: the address is `localhost` or `127.0.0.1` and no
 proxy header names another caller. Anyone else is told to open it locally.
 
-Without `ZENTIK_DEV_SIGNIN` the sign-in page says that sign-in is not set
-up. Sign-in through an OpenID Connect provider is not built, because the
-provider is not chosen.
+With neither sign-in set up, the sign-in page says so.
+
+### Sign-in through a provider
+
+The five settings above come together. With all five, the sign-in page is one
+button. With some and not others, with a name Zentik does not have, or with
+the development sign-in beside them, the page says that sign-in is set up
+wrongly and nobody can sign in. The reason goes to the server's log, not to
+the page. This app never falls back to asking for a name.
+
+What happens when a person presses the button:
+
+1. This app makes a state and a PKCE verifier, keeps both in a cookie
+   scripts cannot read, with its own mark on them, and sends the browser to
+   the provider.
+2. The person signs in there. The provider sends the browser back to
+   `/sign-in/callback` with a code.
+3. This app checks that the cookie is one it wrote and that the state is the
+   one in it. Only then does it ask the provider anything: it trades the
+   code, the verifier and its client secret for an access token.
+4. It asks the tracker whether it takes that token. Only then does a session
+   begin: the token goes into a cookie scripts cannot read, and is sent to
+   the tracker with each request.
+
+This app never decides whether a token is good. The tracker checks its
+signature, issuer, audience, expiry and lifetime on every request, and that
+it was issued to this application. Signing
+out removes the cookie and sends the browser to the provider's own sign-out,
+so the next person at that browser is asked who they are. A provider that
+offers no sign-out address is not used for sign-in at all. The address is
+kept with the session, in a cookie with this app's mark on it, so signing
+out does not depend on reaching the provider's description on the day.
+
+| Rule | Held by |
+| --- | --- |
+| The development sign-in is off beside any `ZENTIK_OIDC_` setting, a wrong or mistyped one included | `test/signin.test.ts` |
+| A half-made set-up signs nobody in. Nor does one whose audience is the client ID, or whose tracker is reached over plain http | `test/oidc.test.ts`, "a half-made or unsafe set-up" |
+| The provider's description must name the configured issuer letter for letter, offer a sign-out address, and name only `https` addresses (or `http` on this machine when the provider itself is there) | `test/oidc.test.ts`, "a description that is not this provider's" |
+| An answer whose state is not this browser's starts no session, sends the provider nothing, not even a read of its description, and leaves a sign-in in progress as it was. An error is believed no sooner than a code | `test/oidc.test.ts`, "an answer that does not match"; `e2e/oidc/signin.spec.mjs`, "an answer nobody in this browser asked for" |
+| A sign-in cookie this app did not write is not one, whatever its shape | `test/oidc.test.ts`, "only a cookie this app wrote"; `e2e/oidc/signin.spec.mjs`, "a caller with a cookie of their own making" |
+| One sign-in trades one code, however many times and however close together its answer arrives. The server trades 60 a minute at most | `test/oidc.test.ts`, "one sign-in trades one code" and "the same answer arriving twice at one moment"; `e2e/oidc/signin.spec.mjs`, "a caller with a cookie of their own making" |
+| One caller trades 20 a minute at most, so it takes three to keep everyone else out. A caller is the address the nearest proxy wrote, the last in `X-Forwarded-For`; what a caller writes at the front of that list counts for nothing | `test/oidc.test.ts`, "one caller cannot use the whole server's share" and "who is asking"; `e2e/oidc/signin.spec.mjs`, "one caller is let trade so many codes a minute" |
+| Signing out goes to the provider's sign-out address as it was when the session began, whether or not the provider's description can be read now. Only this app's own note of that address is believed | `test/oidc.test.ts`, "signing out does not depend on reaching the provider's description" and "the sign-out address is kept with the session". That the cookie is set and removed: `e2e/oidc/signin.spec.mjs`, the first check. The one line that hands the cookie to that function is held by reading it, in `app/actions.ts` |
+| No token, code, verifier, cookie or secret is in anything written to the log | `test/oidc.test.ts`, "nothing secret is in a reason written to the log". The log has no other source: `logOnce` in `lib/server.ts` is the one place this app writes to it |
+| A name this app sends is one the tracker takes unchanged: the two count 80 characters the same way | `test/oidc.test.ts`, "a name this app sends is one the tracker takes as it is" |
+| However many ask, the provider's description is read once at a time, and a failed read waits five seconds | `test/oidc.test.ts`, "however many ask" |
+| Only a signed token of a size a cookie holds starts a session; an opaque one does not | `test/oidc.test.ts`, "a token this server will never take" |
+| A token that lasts longer than 12 hours starts no session, and the tracker refuses it wherever it came from | `test/oidc.test.ts`, the same; `e2e/oidc/signin.spec.mjs`, "the tracker itself refuses a token that lasts a day"; `TestOIDCAcceptsAGoodTokenAndRefusesTheRest` in the tracker |
+| A token for the right API, issued to another application, starts no session | `e2e/oidc/signin.spec.mjs`, "a token this server will not take"; `TestOIDCAcceptsAGoodTokenAndRefusesTheRest` and `TestOIDCTakesATokenShapedLikeAuth0s` in the tracker |
+| A token the tracker refuses starts no session. Only the tracker's own answers count | `test/oidc.test.ts`, "a session begins only when the tracker itself takes the token"; `e2e/oidc/signin.spec.mjs`, "a token this server will not take" |
+| Every cookie is `HttpOnly`, `Secure`, `SameSite=Lax` and named `__Host-…`, so no script reads it and no other site under the same parent domain can plant one | `test/signin.test.ts`; `e2e/oidc/signin.spec.mjs`, the first check. The browser check runs on this machine, where a browser treats plain http as secure; that a cookie stays off plain http elsewhere is the browser's doing |
+| Nothing the provider or the address bar says is shown: each problem is one of seven fixed sentences, and the page title says it too | `test/oidc.test.ts`, "what the provider says went wrong"; `e2e/oidc/signin.spec.mjs` |
+| A sign-in starts only from this site's own page, judged against `ZENTIK_PUBLIC_URL` and no header a proxy writes | `test/oidc.test.ts`, "a sign-in is begun from this app's own page"; `e2e/oidc/signin.spec.mjs` |
+| Answers from the provider are read to 64 KB, in 10 seconds for the whole answer, with no redirect followed | `test/oidc.test.ts`, "the provider is given ten seconds" and the two before it |
+| Neither sign-in route is kept by a cache | `e2e/oidc/signin.spec.mjs` |
+| A name from the provider is one line of 80 characters at most, with nothing unseen in it. With no name, no workspace is made | `test/oidc.test.ts`, "a name from the provider"; `e2e/oidc/signin.spec.mjs`, the first check and "when the provider gives no name" |
+| The provider is asked for a name only after the tracker has taken the token | `e2e/oidc/signin.spec.mjs`, the last check |
+
+Each was broken once to see its test fail.
+
+**Behind a proxy.** This app is meant to sit behind one proxy that ends
+TLS, as on Railway. Nothing in sign-in reads `X-Forwarded-Proto` or
+`X-Forwarded-Host`: every redirect is built from `ZENTIK_PUBLIC_URL`, and
+cookies are `Secure` whatever the proxy says, so a proxy that writes those
+headers wrongly cannot cause a loop or a plain-http cookie. If
+`ZENTIK_PUBLIC_URL` is not the address people open, sign-in fails at the
+provider, which refuses the callback address, and nobody is signed in.
+
+**Setting up Keycloak.** Keycloak is the provider chosen: an open-source
+one, run beside Zentik. `deploy/keycloak/zentik-realm.json` sets it up, and
+`scripts/e2e-keycloak.sh` signs in through a real Keycloak (26.8) set up
+from that file, in a browser, from the first press of "Sign in" to being
+asked for a password again.
+
+1. Give Keycloak these four in its environment, with the same values this
+   app has: `ZENTIK_PUBLIC_URL`, `ZENTIK_OIDC_CLIENT_ID`,
+   `ZENTIK_OIDC_CLIENT_SECRET` and `ZENTIK_OIDC_AUDIENCE`. Keycloak writes
+   them into the realm as it reads the file.
+2. Run `deploy/keycloak/check-settings.sh` with those settings, and go on
+   only if it says nothing. Keycloak does not check them: with no client
+   secret set it imports the realm with the text
+   `${ZENTIK_OIDC_CLIENT_SECRET}` as the secret, which anyone can read in
+   the file, and starts without a word.
+3. Start Keycloak with `--import-realm` and the file in its `data/import`
+   folder. It imports the realm once. A realm that already exists is left
+   as it is, so one imported wrongly has to be deleted in the admin
+   console, not restarted, and a later change to the secret is made there.
+4. `ZENTIK_OIDC_ISSUER` is Keycloak's address, then `/realms/zentik`, with
+   no slash after it.
+5. Add people in Keycloak's admin console, under the realm `zentik`. Nobody
+   can make their own account: the file turns sign-ups off.
+
+What the file sets, why, and what holds each. "Checked" means it was
+broken once in the file and `scripts/e2e-keycloak.sh` failed.
+
+| In the file | Why | Held |
+| --- | --- | --- |
+| The web app's token lasts 43200 seconds, and Keycloak's own session ends 43200 seconds after the password was typed | Keycloak's default for a token is five minutes, and a session here lasts as long as its token. Keycloak ends every token with its session, so a second sign-in in the same session, which asks for no password, gets a token that ends when the first does. Other applications in the realm, the admin console's among them, keep the five minutes | Checked: the token's setting too short; the session's longer, shorter and left out. The token's setting made longer changes nothing while the session's stands |
+| An audience mapper naming `ZENTIK_OIDC_AUDIENCE` | Without it Keycloak's token is not for Zentik's API, and the tracker refuses it | Checked |
+| The callback and the sign-out address, and no others | Keycloak sends a person back only to these | Checked: seven other addresses are tried and refused |
+| PKCE with S256 required; no password grant, no implicit flow, no login for the application itself | The one way in is the one this app uses | Checked, each |
+| No refresh token, and no "offline" session | A session ends when its token does. With Keycloak's defaults a sign-in also gives a token that fetches new ones for 12 hours, and on request one that does so for 30 days and outlives sign-out. This app asks for neither; now Keycloak refuses to give them | Checked, each |
+| Only the name is in the token: no email, no roles | The token is in a cookie, and nothing reads more | Checked |
+| Sign-ups and password reset by email off; passwords of 12 characters or more | Who has an account is decided in the admin console | Checked, each |
+| https required for every request, unless `ZENTIK_KEYCLOAK_SSL=external` is given with an address on this machine | Keycloak's default lets plain http through from private addresses, which behind a proxy can be every request | The settings check is tested. That Keycloak then refuses plain http is not: the check here runs over plain http |
+| Lockout after repeated wrong passwords: Keycloak's defaults, 30 wrong in a row, then up to 15 minutes | Slows guessing | Not checked |
+
+Two lines in the file say what is meant and change nothing if taken out,
+which was tried: `optionalClientScopes` is already empty once the default
+scopes are named, and `fullScopeAllowed` has nothing to allow while the
+token carries no roles.
+
+What the file leaves as Keycloak has it, and is known:
+
+- Keycloak's own applications in the realm stay as they are. Its command
+  line's (`admin-cli`) takes a person's password directly; the token it
+  gives is not for Zentik's API and the tracker refuses it.
+- A person can open Keycloak's account page and change their own name
+  there. Zentik asks for the name once, at their first workspace.
+- Keycloak keeps no record of sign-ins or of administrators' changes.
+  Turning that on stores each person's address with each sign-in, for as
+  long as it is set to; it is the owner's to decide.
+- Keycloak asks `config.liquibase.com` something each time it starts. It
+  is its database library's doing, not this file's.
+
+**Another provider.** The code names no provider, so any that follows the
+standard needs settings and no code. What it must do: publish an
+`end_session_endpoint`; give a signed (JWT) access token for Zentik's API
+that says in `azp` which application it was issued to; and let that
+token's life be set to 12 hours or less. Auth0 was the first choice and
+was never tried: its API takes an identifier as `ZENTIK_OIDC_AUDIENCE`, its
+default token life is 86400 seconds and must be lowered, its issuer ends in
+a slash, and whether it writes `azp` is not known here.
+
+**The first sign-in on a new deployment.** Do this before anyone else is
+given the address. `scripts/e2e-keycloak.sh` runs these same steps against
+Keycloak on one machine; a deployment adds a proxy, https and Keycloak's
+production mode, which only the deployment itself can show. Against
+another provider this is the only test there is. It can be tried on one
+machine first: the tracker and this app started as above,
+`ZENTIK_PUBLIC_URL=http://localhost:3000`, and
+`http://localhost:3000/sign-in/callback` and `http://localhost:3000/sign-in`
+allowed at the provider as the callback and sign-out addresses. Use
+Chrome or Firefox for it: a browser that will not keep a `Secure` cookie
+from plain http, even on this machine, cannot hold the session.
+
+| Step | What should happen | If not |
+| --- | --- | --- |
+| Start the tracker | It starts | It names the setting that is wrong. "read the provider's configuration" means `ZENTIK_OIDC_ISSUER` is not the provider's address exactly as it writes it: Keycloak's has no slash at the end |
+| Open `/sign-in` | One "Sign in" button | "Sign-in is set up wrongly": the reason is in this app's log, once |
+| Press it | The provider's own sign-in page | "not set up to work together": this app's log names what the provider's description of itself lacks, such as `end_session_endpoint`. An error page at the provider: the callback address is not allowed there |
+| Sign in there | The set-up page, or a workspace | "not set up to work together": this app's log says whether the token was opaque (no API with that identifier), too long, or lasts over 12 hours. "did not accept it": the **tracker's** log says why, in one line beginning "a sign-in token was refused": the audience or issuer, the lifetime, the clock, or `azp` |
+| Make a workspace | The workspace opens, and shows your name as the provider has it | "did not say what to call you": the provider's user-info gave no name. An email address in place of a name: that is what the account holds |
+| Sign out | The provider's sign-out, then `/sign-in` | An error page at the provider: the sign-out address is not allowed there. A page asking you to confirm: the provider did not take the ID token as proof |
+| Press "Sign in" again | The provider asks who you are | You are let in without being asked: the provider did not end its session, and a shared computer is not safe to leave |
+
+If "did not accept it" is shown and the tracker's log says the token "was
+not issued to the application named by ZENTIK_OIDC_CLIENT_ID", and the
+client ID is right, then the provider does not put `azp` in its token as
+this was built to expect. Keycloak does. Stop there: do not remove the
+check to get past it.
+
+What is known not to be covered:
+
+- **Keycloak as a deployment runs it.** The check runs Keycloak in its
+  development mode, over plain http on one machine, with its database in
+  memory. Production mode, https, a proxy in front and a real database are
+  met for the first time on the deployment. The check is `make
+  e2e-keycloak`, apart from `make e2e`, because it needs a large download
+  and Java; CI runs both.
+- **Any provider but Keycloak.** Auth0 was never tried.
+- **Signing out when the provider is down.** The browser is sent to the
+  provider all the same and shows that the page could not be opened. The
+  person is signed out here and not there, and can see that something went
+  wrong.
+- **The ID token in the address.** Signing out puts the provider's ID token,
+  which holds the person's name, in the address of the provider's sign-out
+  page, so it reaches the browser's history and the provider's log. That is
+  how the standard sign-out works; without it a provider may ask the person
+  to confirm.
+- **The name.** A token need not carry a name, so when a person makes their
+  first workspace this app asks the provider what to call them.
+  Where an account has no name of its own, a provider may give the email
+  address, and that is what the workspace will show. The answer is used as
+  a name only; that it names the same person as the token is not checked,
+  because this app reads no token.
+- **Keeping everyone out for a minute.** One caller trades 20 codes a
+  minute and the whole server 60, so a caller with three addresses, each
+  finishing 20 sign-ins a minute, keeps others from signing in while they
+  do. People already signed in are not affected. That was chosen over
+  letting the same caller spend the provider's own limit, which keeps
+  everyone out for longer. A caller is told apart by the last address in
+  `X-Forwarded-For`. With no proxy in front, or with two, every caller
+  looks the same and the limit for one is the limit for all: 20 a minute.
+  A limit by address that holds against a determined caller belongs at
+  the proxy in front of this app.
+- **Renewal.** A session lasts as long as its token, 12 hours at most, and
+  cannot be ended early from the server's side: signing out removes the
+  token from the browser, and a copy taken before then works until it
+  expires.
 
 `next dev` can write an `AGENTS.md` here with rules for coding agents. Both
 generated blocks are switched off in `next.config.ts`, so the only
@@ -146,6 +348,19 @@ each a real MCP server process:
 ```bash
 make e2e
 ```
+
+`make e2e` then runs `scripts/e2e-oidc.sh`, which starts a stand-in sign-in
+provider (`e2e/oidc/provider.mjs`), the tracker with `ZENTIK_AUTH=oidc` on a
+database login that owns nothing, and this app with no development sign-in,
+and runs `e2e/oidc/signin.spec.mjs`. It needs `psql`, and removes the
+database login it makes.
+
+`make e2e-keycloak` does the same against a real Keycloak, and runs
+`e2e/keycloak/signin.spec.mjs`. It needs Java 21. `scripts/keycloak.sh`
+fetches Keycloak once, 174 MB, and checks it against the digest it keeps;
+`KEYCLOAK_HOME` names one already unpacked instead. That folder is copied
+for each run and left as it was: Keycloak rewrites its own files as it
+starts. CI runs it on every pull request.
 
 - `e2e/keyboard.spec.mjs`: sign in, create, move, block and finish an issue
   with key presses alone, then approve, reject with a note, answer and take

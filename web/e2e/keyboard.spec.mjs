@@ -356,7 +356,8 @@ test("approve, reject with a note, answer and take back with the keyboard alone"
     assert.ok(took < 100, `the decision took ${took.toFixed(1)} ms to show`);
     await waitFor(page, async () => (await focused(page)).name, new RegExp(`^Applied\\. ${t.first} is now Urgent`), "the keyboard is on the result");
     await waitFor(page, () => rowState(page, t.first), "Open to agents", "the row lost its chip");
-    assert.equal(await text(page, `[data-key="${t.first}"] .p`), "Urgent");
+    // The chip goes at once; the row's values come with the list, read again.
+    await waitFor(page, () => text(page, `[data-key="${t.first}"] .p`), "Urgent", "the row shows the new priority");
 
     // The next item is one Tab away: the other change. Reject it.
     await page.keyboard.press("Tab");

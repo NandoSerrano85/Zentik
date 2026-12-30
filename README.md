@@ -189,7 +189,7 @@ flowchart TD
 | MCP server | Go, ported from [the Python server](https://github.com/NandoSerrano85/permission-aware-MCP-server) |
 | Web app | Next.js |
 | Database | PostgreSQL, with row-level security on every tenant table |
-| Sign-in | A hosted OpenID Connect provider (not chosen) |
+| Sign-in | An OpenID Connect provider. Keycloak, run beside Zentik, is the one chosen; the code speaks the standard and names no provider |
 
 The tables the tracker stores, and the rule the database enforces on each, are
 in [the design doc](docs/design-doc.md#data-the-tracker-stores).
@@ -217,13 +217,16 @@ in [the design doc](docs/design-doc.md#data-the-tracker-stores).
   result, a rejection needs a note, and an approved change is written by the
   MCP server with the approver on record. People answer questions and take
   an issue back from an agent
-- [ ] Sign-in for the web app through an OpenID Connect provider. The API
-  already checks such tokens; the web app has only a development sign-in,
-  because no provider is chosen
+- [x] Sign-in for the web app through an OpenID Connect provider: the
+  person signs in at the provider and comes back with a token the tracker
+  checks on every request. Proved in a real browser against a stand-in
+  provider, rule by rule, and against a real Keycloak set up from
+  `deploy/keycloak/zentik-realm.json`. **Not yet run as a deployment.** See
+  [web/README.md](web/README.md#sign-in-through-a-provider)
 - [ ] Dark theme
 - [ ] Loading and offline states beyond a plain message
 - [ ] Command menu
-- [ ] Logins for agents from a sign-in provider. Until one is chosen, an
+- [ ] Logins for agents from the sign-in provider. Until they are built, an
   agent is a name in the MCP server's settings and the MCP server shows the
   tracker a shared secret
 - [x] Claims that end by themselves (phase 3): an agent holds an issue for
@@ -285,7 +288,9 @@ make e2e
 `make test` runs the tracker's tests against the database, with the real MCP
 server in front of it for the phase 2 gate, and the web app's unit tests.
 `make e2e` starts the tracker, the MCP server's approval service and the web
-app, and drives them in a real browser, with real agents.
+app, and drives them in a real browser, with real agents. It then starts them
+a second time the way a deployment would, with a stand-in sign-in provider
+and no development sign-in, and signs in through it (`scripts/e2e-oidc.sh`).
 
 ### Run it with an agent
 
@@ -470,7 +475,8 @@ PRODUCT.md                        who it is for, what it must do, what it must n
 DESIGN.md                         the Review design system: colours, type, layout, components
 .impeccable/design.json           the same system as data, with component snippets
 Makefile                          test, e2e and dev
-scripts/                          run the services for development or for the browser checks;
+scripts/                          run the services for development or for the browser checks
+                                  (e2e-oidc.sh for sign-in through a provider);
                                   mcp-server.sh builds the MCP server at the commit in mcp-server.ref
 tracker/                          the tracker API, in Go
   cmd/tracker/                    the program: migrate, serve, add-member, seed-sample
@@ -483,7 +489,8 @@ web/                              the web app, in Next.js
                                   and to the MCP server's approval service
   components/                     the list, the issue page, a waiting change, write an issue, import
   lib/                            wording, history and list logic, with unit tests in test/
-  e2e/                            keyboard and accessibility checks in a real browser
+  e2e/                            keyboard and accessibility checks in a real browser;
+                                  e2e/oidc/ signs in through a stand-in provider
 docs/
   design-doc.md                   MVP scope, permissions, architecture, data, phases and gates
   proposal-and-design-brief.md    the brief the design work started from
@@ -563,6 +570,22 @@ check tests text only.
   tracker listens on this machine only and the request to the web app came
   from this machine. A proxy that hides itself completely would get past
   the second check, so the rule stays: never run it where others can reach it.
+  A web app given any setting for a sign-in provider turns it off.
+- **Sign-in has met Keycloak on one machine only.** `scripts/e2e-keycloak.sh`
+  signs a person in through a real Keycloak in its development mode. Behind
+  a proxy, over https and in Keycloak's production mode it has not run; the
+  first sign-in on a deployment is still to be done, by hand.
+- **A session ends when its token does**, after 12 hours at most, and the
+  person signs in again. Nothing renews it. A token cannot be taken back
+  early: signing out removes it from the browser, and a copy stolen before
+  then works until it expires. The web app starts no session with a
+  longer-lived token and the tracker refuses one, so 12 hours is the limit
+  whatever the provider is set to.
+- **Anyone the provider signs in can make a workspace of their own.** They
+  see nothing of any other workspace. Who may have an account is the
+  provider's setting, not Zentik's.
+- **Adding a person to a workspace needs their identifier from the
+  provider**, typed into `tracker add-member`. There is no screen for it.
 - **Nothing checks this repository against the MCP server's.** The tracker's
   routes and field names are pinned by a test here
   (`tracker/internal/adapters/httpapi/contract_test.go`), so a change is
@@ -585,7 +608,9 @@ Node 18 or newer, no install step. See [prototype/README.md](prototype/README.md
 | How does the MCP server prove itself to the tracker? | **Built, not settled:** one long secret the MCP server holds; the tracker stores only its hash. Replace it with the MCP server's own login once a sign-in provider is chosen | Whoever holds it can act as any agent in any workspace, though still cannot write a risky change without an approver's own token |
 | Where does the Go MCP server's code live? | **Built this way:** in its own repository; this one pins a commit and builds it for tests | The server also fronts ServiceNow, Jira and Zendesk, and has its own releases and threat model |
 | Can agents merge their own pull requests? | No, until phase 3 passes | Merging moves an issue to Done, so an agent that can merge can finish work nobody reviewed |
-| Sign-in provider | A hosted OpenID Connect provider that supports logins for programs | People and agents both need accounts |
+| Should the tracker check which application obtained a token? | **Decided: yes**, by the owner on 28 December 2026. Built: `ZENTIK_OIDC_CLIENT_ID` on the tracker names the web app, and a token issued to any other application is refused | Without it, any application at the same provider that may request Zentik's API gets tokens the tracker takes, a program's own included. Seen with a second application at a real Keycloak |
+| Where does a person's name come from when they sign in through a provider? | **Built this way, not settled:** from the provider, asked once when they make their first workspace; with no answer, no workspace is made. The other choice is a name field on the set-up screen | A provider's token need not carry a name (Keycloak's does), and the docs name no field for one |
+| Sign-in provider | **Chosen: Keycloak, run by us beside Zentik**, by the owner on 29 December 2026, in place of Auth0 (chosen the day before, never tried). Built for people, to the OpenID Connect standard, so another provider needs settings and no code. Logins for agents are not built. It is one more server and database to run, back up and upgrade | People and agents both need accounts |
 | How is text removed when it must be, such as a leaked secret or a person's private details? | One operator command that blanks the text of a named issue or comment in place, in history too, and records who ran it and when. No delete button | History keeps every old value and nothing can be deleted. Without this, a privacy request cannot be met without editing the database by hand |
 | How does an approver learn something is waiting when the app is closed? | One email per proposal, with a link to it. **Not built; waiting for your word** | A proposal expires after 72 hours |
 | Cedar policies in the Go MCP server | Ship without, add back when the Go validator is stable. **Shipped without** | The Go library's schema validator is still experimental |

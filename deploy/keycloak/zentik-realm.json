@@ -1,0 +1,48 @@
+{
+  "realm": "zentik",
+  "enabled": true,
+  "sslRequired": "${ZENTIK_KEYCLOAK_SSL:all}",
+  "registrationAllowed": false,
+  "resetPasswordAllowed": false,
+  "rememberMe": false,
+  "bruteForceProtected": true,
+  "passwordPolicy": "length(12) and notUsername",
+  "ssoSessionIdleTimeout": 43200,
+  "ssoSessionMaxLifespan": 43200,
+  "clients": [
+    {
+      "clientId": "${ZENTIK_OIDC_CLIENT_ID}",
+      "name": "Zentik",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "${ZENTIK_OIDC_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "defaultClientScopes": ["basic", "profile"],
+      "optionalClientScopes": [],
+      "redirectUris": ["${ZENTIK_PUBLIC_URL}/sign-in/callback"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${ZENTIK_PUBLIC_URL}/sign-in",
+        "access.token.lifespan": "43200",
+        "use.refresh.tokens": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "zentik-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "${ZENTIK_OIDC_AUDIENCE}",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -33,10 +33,67 @@ go run ./cmd/tracker migrate
 ```
 
 ```bash
-ZENTIK_AUTH=oidc ZENTIK_OIDC_ISSUER=https://issuer.example ZENTIK_OIDC_AUDIENCE=zentik go run ./cmd/tracker serve
+ZENTIK_AUTH=oidc ZENTIK_OIDC_ISSUER=https://id.example.com/realms/zentik ZENTIK_OIDC_AUDIENCE=https://zentik.example.com/api ZENTIK_OIDC_CLIENT_ID=zentik-web go run ./cmd/tracker serve
 ```
 
 `go run ./cmd/tracker help` lists every command and setting.
+
+With `ZENTIK_AUTH=oidc` the tracker takes a token only if the provider named
+by `ZENTIK_OIDC_ISSUER` signed it, it has not expired, its audience
+includes `ZENTIK_OIDC_AUDIENCE`, and it was issued to the application named
+by `ZENTIK_OIDC_CLIENT_ID`. All three settings are needed: with one missing
+the tracker does not start. The issuer is checked against the provider when
+the tracker starts, so a wrong value stops it there.
+
+- **The issuer is written exactly as the provider writes it.** Keycloak's
+  is its address and `/realms/zentik`, with no slash at the end; some
+  providers' end in one. Written any other way, the tracker does not start.
+- **The audience is the identifier of the API**, the name Zentik's API was
+  given at the provider, such as `https://zentik.example.com/api`. It is not
+  the web app's client ID. The ID token a sign-in also produces names the
+  web app, so the tracker refuses it.
+- **A person's sign-in subject is the issuer, a bar, and the provider's own
+  identifier for them**: `https://id.example.com/realms/zentik|d158cfef-938c-…`.
+  That whole text is what `add-member --subject` takes. The identifier is
+  shown beside each person in the provider's list of users.
+
+- **A token may live 12 hours at most**, from when it was issued to when it
+  expires. A token cannot be taken back, so a copy of one works until it
+  expires; this is how long that can be. The provider must be set to give
+  tokens of 43200 seconds or less, or the tracker refuses every token;
+  `deploy/keycloak/zentik-realm.json` sets Keycloak so. The life is counted from the
+  date the token gives, so that date must have come: a token dated more
+  than five minutes ahead of this server's clock is refused, and so is one
+  that expires before it was issued. The five minutes are for a provider
+  whose clock runs a little ahead. Every route checks tokens through the
+  one verifier, the approver's token on an agent's write included, and the
+  approval service checks none of its own: it hands the person's token to
+  the tracker.
+
+- **Only the web app's tokens are taken.** `ZENTIK_OIDC_CLIENT_ID` is the
+  web app's client ID, the same value the web app has. A provider signs a
+  token for the API for any application it lets ask, and for a program
+  asking for itself with no person behind it. The token's `azp` says which
+  application it was issued to; the tracker refuses a token whose `azp` is
+  anything else, or missing. The client ID can never be the audience: the
+  tracker does not start if they are the same.
+
+- **Why a token was refused is in the log, and nowhere else.** The caller
+  gets the same reply whatever was wrong. The log gets one line, "a sign-in
+  token was refused", with one of six fixed sentences: the signature,
+  issuer or audience; expired; no subject; the lifetime; the clock; or the
+  application. Nothing from the token is in it, and each sentence is
+  logged once a minute at most, so a caller sending bad tokens cannot fill
+  the log. `TestRefusalsDoNotFillTheLog` holds the limit.
+
+`TestOIDCTakesATokenShapedLikeAuth0s`,
+`TestOIDCAcceptsAGoodTokenAndRefusesTheRest` and
+`TestOIDCFailsAtStartWhenTheIssuerIsWrong` hold the first five, and the
+sentence for each refusal, with tokens made for the tests.
+`scripts/e2e-keycloak.sh` adds what a real Keycloak's tokens show, which is
+less: a person's token is taken, one that a second application at the same
+Keycloak obtained for the same API is refused, and with the realm set to
+give 24-hour tokens nobody can sign in.
 
 `migrate` connects as the role that owns the schema and creates a second
 role, `zentik_app`, with no login and the least it needs. `serve` switches
