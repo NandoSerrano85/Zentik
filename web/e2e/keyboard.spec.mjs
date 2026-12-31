@@ -678,7 +678,7 @@ test("change project, add somebody, change their access and end it with the keyb
   assert.equal(await field(page, "Projects"), "Checkout");
 
   // Change it, and hear the result.
-  await tabTo(page, "Change role or projects");
+  await tabTo(page, /^Change role/);
   await press("Enter");
   await tabTo(page, /^Member/);
   await press("ArrowDown"); // Approver
@@ -722,10 +722,33 @@ test("on a phone: every control of the People page and the switcher is 44 px or 
   await page.goto(`${BASE}/w/${team.slug}/people`);
   assert.deepEqual(await small(), [], "the people have a target under 44 px");
   await page.locator(".pr").first().click();
-  await page.getByRole("button", { name: "Change role or projects" }).click();
+  await page.getByRole("button", { name: /^Change role/ }).click();
   assert.deepEqual(await small(), [], "one person has a target under 44 px");
   await page.goto(`${BASE}/w/${team.slug}/people/new`);
   await page.getByRole("radio", { name: "Only the ones chosen here" }).check();
   assert.deepEqual(await small(), [], "adding somebody has a target under 44 px");
+  await context.close();
+});
+
+// A page answers presses a moment before the router watches the address. A
+// press in that moment used to change the address and show nothing.
+test("a press at the first moment a page answers one is not lost", async () => {
+  const { page, context } = await newPage(browser);
+  const team = await freshTeamAs(page, unique("Olive Owner"));
+  await (await context.newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: 6 });
+  await page.addInitScript(() => {
+    const press = () => {
+      const link = document.querySelector('.hd a[href$="/people/new"]');
+      if (link && Object.keys(link).some((k) => k.startsWith("__reactProps"))) return link.click();
+      const soon = new MessageChannel();
+      soon.port1.onmessage = press;
+      soon.port2.postMessage(0);
+    };
+    if (window.location.pathname.endsWith("/people")) press();
+  });
+  for (let k = 0; k < 8; k++) {
+    await page.goto(`${BASE}/w/${team.slug}/people`);
+    await waitFor(page, async () => (await focused(page)).name, "Name", `try ${k + 1}: the form is there and the keyboard is in it`);
+  }
   await context.close();
 });

@@ -66,6 +66,7 @@ func Routes() []Route {
 		{Method: "GET", Pattern: ws + "/people", Scoped: true, scoped: (*Server).people},
 		{Method: "POST", Pattern: ws + "/people", Scoped: true, scoped: (*Server).addPerson},
 		{Method: "PATCH", Pattern: ws + "/people/{member}", Scoped: true, scoped: (*Server).changePerson},
+		{Method: "GET", Pattern: ws + "/people/{member}/history", Scoped: true, scoped: (*Server).accessHistory},
 		{Method: "POST", Pattern: ws + "/projects", Scoped: true, scoped: (*Server).createProject},
 		{Method: "GET", Pattern: ws + "/projects/{project}/issues", Scoped: true, scoped: (*Server).listIssues},
 		{Method: "POST", Pattern: ws + "/projects/{project}/issues", Scoped: true, scoped: (*Server).createIssue},

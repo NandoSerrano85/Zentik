@@ -21,7 +21,7 @@ import (
 func open(t *testing.T) *Store {
 	t.Helper()
 	url := testdb.URL(t)
-	if _, err := Migrate(context.Background(), url); err != nil {
+	if _, err := Migrate(context.Background(), url, nil); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	s, err := Open(context.Background(), url)
@@ -68,7 +68,7 @@ func fill(t *testing.T, s *Store) tenant {
 			into *string
 		}{
 			{`INSERT INTO workspaces (id, slug, name) VALUES ($1::uuid, 'rls-' || left(replace($1::text, '-', ''), 20), 'RLS test') RETURNING id::text`, []any{tn.ws}, &tn.ws},
-			{`INSERT INTO members (workspace_id, kind, name, subject, role, all_projects) VALUES ($1::uuid, 'person', 'Person', 'rls:' || $1::text, 'owner', true) RETURNING id::text`, []any{tn.ws}, &tn.person},
+			{`INSERT INTO members (workspace_id, kind, name, subject, role, all_projects, signed_in_at) VALUES ($1::uuid, 'person', 'Person', 'rls:' || $1::text, 'owner', true, now()) RETURNING id::text`, []any{tn.ws}, &tn.person},
 			{`INSERT INTO members (workspace_id, kind, name, subject, role, all_projects) VALUES ($1::uuid, 'person', 'Plain', 'rls-plain:' || $1::text, 'member', true) RETURNING id::text`, []any{tn.ws}, &tn.plain},
 			{`INSERT INTO members (workspace_id, kind, name, subject, all_projects) VALUES ($1::uuid, 'agent', 'builder', 'rls-agent:' || $1::text, true) RETURNING id::text`, []any{tn.ws}, &tn.agent},
 			{`INSERT INTO members (workspace_id, kind, name, subject, all_projects) VALUES ($1::uuid, 'agent', 'spare', 'rls-spare:' || $1::text, true) RETURNING id::text`, []any{tn.ws}, &tn.spare},
@@ -95,6 +95,14 @@ func fill(t *testing.T, s *Store) tenant {
 			`INSERT INTO project_access (workspace_id, member_id, project_id) VALUES ($1, $7, $6)`,
 			`INSERT INTO member_events (workspace_id, member_id, actor_id, kind) VALUES ($1, $7, $4, 'added')`,
 		} {
+			// A delivery's own table is written only as one.
+			via := ""
+			if strings.Contains(q, "github_deliveries") {
+				via = "github"
+			}
+			if _, err := tx.Exec(ctx, `SELECT set_config('app.via', $1, true)`, via); err != nil {
+				return err
+			}
 			q2, used := bind(q, tn.ws, tn.issue, tn.other, tn.person, tn.agent, tn.project, tn.plain)
 			if _, err := tx.Exec(ctx, q2, used...); err != nil {
 				return fmt.Errorf("%s: %w", q, err)
@@ -564,11 +572,11 @@ func TestNothingRunsAroundTheServersRole(t *testing.T) {
 		SELECT p.polname || ' on ' || p.polrelid::regclass FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = 'public' AND p.polpermissive AND p.polname NOT IN ('tenant', 'own_memberships', 'own_workspaces')`)
 	// A function that sets app.via sees past the limits on projects while it
-	// runs. There are three, and each gives back a number, a yes, or the
+	// runs. There are six, and each gives back a number, a yes, or the
 	// asker's own list.
-	list("a function, not one of the three, that sets something while it runs", `
+	list("a function, not one of the six, that sets something while it runs", `
 		SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-		WHERE n.nspname = 'public' AND p.proconfig IS NOT NULL AND p.proname NOT IN ('listed_projects', 'open_blockers', 'issue_waits_on')`)
+		WHERE n.nspname = 'public' AND p.proconfig IS NOT NULL AND p.proname NOT IN ('listed_projects', 'is_here', 'somebody_is_in', 'an_owner_is_left', 'open_blockers_anywhere', 'issue_waits_on_anywhere')`)
 
 	var login, createRole, createDB, replication, makesTables bool
 	err := s.pool.QueryRow(ctx, `SELECT rolcanlogin, rolcreaterole, rolcreatedb, rolreplication, has_schema_privilege(rolname, 'public', 'CREATE') FROM pg_roles WHERE rolname = $1`, AppRole).
@@ -668,7 +676,7 @@ func TestALoginWithNoRightsOfItsOwnIsEnough(t *testing.T) {
 
 	// The server works as usual through it.
 	tn := fill(t, s)
-	err = s.InWorkspace(ctx, tn.ws, "", func(tx ports.Tx) error {
+	err = s.InWorkspace(ctx, tn.ws, tn.owner, func(tx ports.Tx) error {
 		ms, err := tx.Members()
 		if err == nil && len(ms) == 0 {
 			err = errors.New("no members seen")
@@ -896,6 +904,16 @@ func TestTheDatabaseLimitsWhatADeliveryFromGitHubWrites(t *testing.T) {
 		if err := from("github", "", c.sql, c.args...); code(err) != insufficientPrivilege && code(err) != checkViolation {
 			t.Errorf("a delivery from GitHub tried to %s: %v, want a refusal", what, err)
 		}
+	}
+	// Who may do what is refused to a delivery whoever's name it is in.
+	for _, what := range []string{"open a project to a member", "write to the history of access"} {
+		if err := from("github", "rls:"+tn.ws, refused[what].sql, refused[what].args...); code(err) != insufficientPrivilege || !strings.Contains(err.Error(), "a delivery from GitHub cannot write") {
+			t.Errorf("a delivery from GitHub in the owner's name tried to %s: %v, want a refusal", what, err)
+		}
+	}
+	// And a delivery is recorded by a delivery alone.
+	if err := from("", "rls:"+tn.ws, `INSERT INTO github_deliveries (workspace_id, delivery_id) VALUES ($1, 'forged')`, tn.ws); code(err) != insufficientPrivilege {
+		t.Errorf("an owner recorded a delivery, so that the real one would be passed over: %v", err)
 	}
 	// Outside a delivery, nobody writes history without a member, and
 	// nobody uses GitHub's kinds or names a GitHub login.

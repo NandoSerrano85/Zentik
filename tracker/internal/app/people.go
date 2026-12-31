@@ -9,37 +9,44 @@ import (
 	"github.com/NandoSerrano85/Zentik/tracker/internal/ports"
 )
 
-// PersonView is a member as an owner sees them, with every change to their
-// access.
-type PersonView struct {
-	Member  domain.Member
-	History []domain.AccessEvent
-}
-
 // People lists everybody in the workspace, agents and those whose access
 // ended among them, for an owner.
-func (s *Service) People(ctx context.Context, a Actor) ([]PersonView, error) {
-	out := []PersonView{}
-	err := s.own(ctx, a, func(tx ports.Tx) error {
+func (s *Service) People(ctx context.Context, a Actor) (out []domain.Member, err error) {
+	err = s.own(ctx, a, func(tx ports.Tx) error {
+		out, err = tx.Members()
+		return err
+	})
+	return out, err
+}
+
+// AccessPage is how many changes to somebody's access are read at a time.
+const AccessPage = 50
+
+// AccessHistory lists changes to one member's access, newest first, for an
+// owner: the newest, or those before the one numbered before. more says that
+// there are older ones.
+func (s *Service) AccessHistory(ctx context.Context, a Actor, memberID string, before int) (out []domain.AccessEvent, more bool, err error) {
+	if before < 0 {
+		return nil, false, domain.Invalidf("before", "Give the number of the change to read back from.")
+	}
+	err = s.own(ctx, a, func(tx ports.Tx) error {
 		members, err := tx.Members()
 		if err != nil {
 			return err
 		}
-		events, err := tx.AccessEvents()
-		if err != nil {
-			return err
+		if !slices.ContainsFunc(members, func(m domain.Member) bool { return m.ID == memberID }) {
+			return domain.NotFoundf(nobody)
 		}
-		by := map[string][]domain.AccessEvent{}
-		for _, e := range events {
-			by[e.MemberID] = append(by[e.MemberID], e)
-		}
-		for _, m := range members {
-			out = append(out, PersonView{Member: m, History: by[m.ID]})
-		}
-		return nil
+		out, err = tx.AccessEvents(memberID, before, AccessPage+1)
+		return err
 	})
-	return out, err
+	if len(out) > AccessPage {
+		out, more = out[:AccessPage], true
+	}
+	return out, more, err
 }
+
+const nobody = "There is nobody with that id in this workspace."
 
 type NewMember struct {
 	Kind        domain.MemberKind
@@ -73,9 +80,6 @@ func (s *Service) AddMember(ctx context.Context, a Actor, in NewMember) (domain.
 	}
 	m := domain.Member{WorkspaceID: a.Workspace.ID, Kind: in.Kind, Name: name, Subject: subject, Role: in.Role, AllProjects: in.AllProjects, Projects: in.Projects, AddedAt: s.now()}
 	err = s.own(ctx, a, func(tx ports.Tx) error {
-		if err := tx.LockAccess(); err != nil {
-			return err
-		}
 		if err := checkAccess(tx, &m); err != nil {
 			return err
 		}
@@ -85,6 +89,28 @@ func (s *Service) AddMember(ctx context.Context, a Actor, in NewMember) (domain.
 		return tx.InsertAccessEvent(domain.AccessEvent{MemberID: m.ID, ActorID: a.Member.ID, Kind: domain.AccessAdded, Changes: m.AccessGiven(), At: m.AddedAt})
 	})
 	return m, err
+}
+
+// settingAccess is own, for a change to one member's access. Nobody else is
+// changing it meanwhile, and if the member is an agent it is doing nothing.
+// The lock comes before any issue is held, which is the order an agent takes
+// them in.
+func (s *Service) settingAccess(ctx context.Context, a Actor, memberID string, fn func(ports.Tx) error) error {
+	if err := a.MustOwn(); err != nil {
+		return err
+	}
+	if !domain.ValidID(memberID) {
+		return domain.NotFoundf(nobody)
+	}
+	return s.store.InWorkspace(ctx, a.Workspace.ID, a.Subject, func(tx ports.Tx) error {
+		if err := tx.LockMember(memberID); err != nil {
+			return err
+		}
+		if err := s.endRunOutClaims(tx); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
 }
 
 // checkAccess makes sure a member's role and projects can stand together,
@@ -134,7 +160,10 @@ func checkAccess(tx ports.Tx, m *domain.Member) error {
 // AccessChange is what to change about somebody's access. A nil field is
 // left alone.
 type AccessChange struct {
-	Role *domain.Role
+	// Subject puts right what the sign-in provider calls a person. It can be
+	// given until they have signed in, and not after.
+	Subject *string
+	Role    *domain.Role
 	// AllProjects and Projects are given together.
 	AllProjects *bool
 	Projects    []string
@@ -147,17 +176,14 @@ type AccessChange struct {
 // they had open.
 func (s *Service) ChangeAccess(ctx context.Context, a Actor, memberID string, version int, c AccessChange) (domain.Member, error) {
 	var m domain.Member
-	err := s.own(ctx, a, func(tx ports.Tx) error {
-		if err := tx.LockAccess(); err != nil {
-			return err
-		}
+	err := s.settingAccess(ctx, a, memberID, func(tx ports.Tx) error {
 		members, err := tx.Members()
 		if err != nil {
 			return err
 		}
 		k := slices.IndexFunc(members, func(x domain.Member) bool { return x.ID == memberID })
 		if k < 0 {
-			return domain.NotFoundf("There is nobody with that id in this workspace.")
+			return domain.NotFoundf(nobody)
 		}
 		was := members[k]
 		m = was
@@ -167,7 +193,7 @@ func (s *Service) ChangeAccess(ctx context.Context, a Actor, memberID string, ve
 		now := s.now()
 		event := domain.AccessEvent{MemberID: m.ID, ActorID: a.Member.ID, Kind: domain.AccessChanged, At: now}
 		switch {
-		case c.Ended != nil && (c.Role != nil || c.AllProjects != nil || c.Projects != nil):
+		case c.Ended != nil && (c.Subject != nil || c.Role != nil || c.AllProjects != nil || c.Projects != nil):
 			return domain.Invalidf("ended", "End somebody's access or give it back on its own, and change the rest after.")
 		case c.Ended != nil && *c.Ended == (was.EndedAt != nil):
 			return nil
@@ -179,6 +205,21 @@ func (s *Service) ChangeAccess(ctx context.Context, a Actor, memberID string, ve
 		case was.EndedAt != nil:
 			return domain.Conflictf("", "%s's access has ended. Give it back before you change it.", was.Name)
 		default:
+			if c.Subject != nil {
+				subject, err := domain.CleanSubject("sign_in", *c.Subject)
+				switch {
+				case err != nil:
+					return err
+				case subject == was.Subject:
+				case was.Kind == domain.Agent:
+					return domain.Invalidf("sign_in", "An agent keeps its sign-in. End its access and add the new one.")
+				case was.SignedIn:
+					return domain.Conflictf("sign_in", "%s has signed in with that identifier, so it stays theirs.", was.Name)
+				case subject == "":
+					return domain.Invalidf("sign_in", "Give the identifier the sign-in provider has for them.")
+				}
+				m.Subject = subject
+			}
 			if c.Role != nil {
 				m.Role = *c.Role
 			}

@@ -50,6 +50,7 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 		"GET /v1/workspaces/{workspace}/people",
 		"POST /v1/workspaces/{workspace}/people",
 		"PATCH /v1/workspaces/{workspace}/people/{member}",
+		"GET /v1/workspaces/{workspace}/people/{member}/history",
 		"POST /v1/workspaces/{workspace}/projects",
 		"GET /v1/workspaces/{workspace}/projects/{project}/issues",
 		"POST /v1/workspaces/{workspace}/projects/{project}/issues",
@@ -131,8 +132,9 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 	list := tm.must(http.StatusOK, "GET", tm.issues+"?status=ready", nil)
 	workspace := tm.must(http.StatusOK, "GET", tm.base, nil)
 	me := tm.must(http.StatusOK, "GET", "/v1/me", nil)
-	added := tm.must(http.StatusCreated, "POST", tm.base+"/people", map[string]any{"kind": "person", "name": "Added", "sign_in": unique("sub"), "role": "viewer", "projects": []string{"CHK"}})
+	added := tm.must(http.StatusCreated, "POST", tm.base+"/people", map[string]any{"name": "Added", "sign_in": unique("sub"), "role": "viewer", "projects": []string{"CHK"}})
 	people := tm.must(http.StatusOK, "GET", tm.base+"/people", nil)
+	past := tm.must(http.StatusOK, "GET", tm.base+"/people/"+str(added["id"])+"/history", nil)
 	imported := tm.send("POST", tm.base+"/projects/CHK/imports/jira-csv", "text/csv", strings.NewReader("Summary,Issue key,Status\nOne,OLD-1,Done\n,OLD-2,Done\n")).json(t)
 	refused := tm.patch("CHK-2", map[string]any{"version": 1, "status": "done"}).json(t)
 	invalid := tm.patch("CHK-2", map[string]any{"version": issue["version"], "status": "blocked"}).json(t)
@@ -167,9 +169,10 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 		"me in a workspace":       {workspace["me"], "approver ended id kind name projects role"},
 		"me in the list of mine":  {first(me["workspaces"]).(map[string]any)["member"], "approver id kind name role"},
 		"the people":              {people, "people"},
-		"one of the people":       {first(people["people"]), "all_projects approver ended_at history id kind name projects role sign_in version"},
-		"somebody just added":     {added, "all_projects approver ended_at id kind name projects role sign_in version"},
-		"a change to access":      {first(first(people["people"]).(map[string]any)["history"]), "actor_id at changes kind"},
+		"one of the people":       {first(people["people"]), "all_projects approver ended_at id kind name projects role sign_in signed_in version"},
+		"somebody just added":     {added, "all_projects approver ended_at id kind name projects role sign_in signed_in version"},
+		"a change to access":      {first(past["history"]), "actor_id at changes kind number"},
+		"the history of access":   {past, "history more"},
 		"a project":               {first(workspace["projects"]), "key name"},
 		"who I am":                {me, "name sign_in workspaces"},
 		"one of my workspaces":    {first(me["workspaces"]), "member workspace"},

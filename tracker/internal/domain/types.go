@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Status is one of five, the same for people and agents. They cannot be
@@ -106,6 +108,9 @@ type Member struct {
 	// names them.
 	EndedAt *time.Time
 	AddedAt time.Time
+	// SignedIn says this person has opened the workspace. From then on what
+	// the sign-in provider calls them cannot be changed.
+	SignedIn bool
 	// Version counts the changes to this member's access.
 	Version int
 }
@@ -135,6 +140,13 @@ func (m Member) AccessGiven() []Change { return m.AccessSince(Member{}) }
 // one, old value beside new.
 func (m Member) AccessSince(was Member) []Change {
 	out := []Change{}
+	if was.ID != "" && was.Subject != m.Subject {
+		c := Change{Field: "sign_in", New: m.Subject}
+		if was.Subject != "" {
+			c.Old = was.Subject
+		}
+		out = append(out, c)
+	}
 	add := func(field, before, after string) {
 		if before == after {
 			return
@@ -177,11 +189,11 @@ func (r Role) Approves() bool { return r == RoleApprover || r == RoleOwner }
 // can see would never match and is refused.
 func CleanSubject(field, s string) (string, error) {
 	s = strings.TrimSpace(s)
-	if len(s) > MaxSubject {
-		return "", Invalidf(field, "Shorten the sign-in identifier to %d characters or fewer.", MaxSubject)
+	if n := utf8.RuneCountInString(s); n > MaxSubject {
+		return "", Invalidf(field, "Shorten the sign-in identifier to %d characters or fewer. It has %d.", MaxSubject, n)
 	}
 	for _, r := range s {
-		if r == utf8.RuneError || !unicode.IsGraphic(r) || unicode.IsSpace(r) {
+		if r == utf8.RuneError || !unicode.IsGraphic(r) || unicode.IsSpace(r) || unseen(r) {
 			return "", Invalidf(field, "Copy the identifier exactly as the sign-in provider shows it. It has no spaces.")
 		}
 	}
@@ -194,6 +206,7 @@ const MaxSubject = 255
 
 // AccessEvent is one change to who may do what: added to, never edited.
 type AccessEvent struct {
+	Number   int // counted from 1 for each member
 	MemberID string
 	ActorID  string
 	Kind     string
@@ -262,6 +275,11 @@ var (
 	issueKeyRE   = regexp.MustCompile(`^([A-Z][A-Z0-9]{1,9})-([1-9][0-9]{0,8})$`)
 	slugRE       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$`)
 )
+
+var idRE = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+// ValidID reports whether s can be the id of something stored.
+func ValidID(s string) bool { return idRE.MatchString(s) }
 
 // ParseIssueKey splits "CHK-146" into "CHK" and 146. Lower case is accepted.
 func ParseIssueKey(s string) (projectKey string, number int, ok bool) {
@@ -342,8 +360,19 @@ func CleanComment(s string) (string, error) {
 	return s, nil
 }
 
+// CleanName takes the name of a person, an agent, a project or a workspace.
+// People choose by a name whom to trust with what, so two names that look
+// the same must be the same: accents are stored one way, and a character
+// that shows nothing is refused.
 func CleanName(field, what, s string) (string, error) {
-	s = strings.Join(strings.Fields(s), " ")
+	var before rune
+	for _, r := range s {
+		if r == utf8.RuneError || !unicode.IsSpace(r) && !unicode.IsGraphic(r) && !joins(before, r) || unseen(r) {
+			return "", Invalidf(field, "The name has a character in it that nobody can see. Type it rather than paste it.")
+		}
+		before = r
+	}
+	s = norm.NFC.String(strings.Join(strings.Fields(s), " "))
 	if s == "" {
 		return "", Invalidf(field, "Give %s a name.", what)
 	}
@@ -351,6 +380,23 @@ func CleanName(field, what, s string) (string, error) {
 		return "", Invalidf(field, "Shorten the name to %d characters or fewer. It has %d.", MaxName, n)
 	}
 	return s, nil
+}
+
+// unseen reports characters that count as letters or symbols and yet show
+// nothing. Control and format characters are not here: they are not graphic.
+func unseen(r rune) bool {
+	switch r {
+	case 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0:
+		return true
+	}
+	return unicode.Is(unicode.Variation_Selector, r)
+}
+
+// joins reports the two joiners where they are part of how a word is
+// written, as in Persian and the scripts of India: after one of their letters.
+func joins(before, r rune) bool {
+	return (r == 0x200C || r == 0x200D) && unicode.In(before, unicode.Arabic, unicode.Syriac, unicode.Devanagari, unicode.Bengali, unicode.Gurmukhi,
+		unicode.Gujarati, unicode.Oriya, unicode.Tamil, unicode.Telugu, unicode.Kannada, unicode.Malayalam, unicode.Sinhala)
 }
 
 func CleanProjectKey(s string) (string, error) {

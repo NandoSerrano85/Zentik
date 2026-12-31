@@ -95,9 +95,24 @@ export function useGo(): (path: string, focus: string) => void {
     focusAfter.current = null;
     (document.querySelector<HTMLElement>(want.focus) ?? document.querySelector<HTMLElement>(".list .row"))?.focus();
   }, [pathname]);
+  // A page answers presses a moment before the router watches the address. An
+  // address changed in between is one nothing follows: it would read right and
+  // show the wrong pane. So the first change waits until the router is there,
+  // which is once every effect of the first paint has run.
+  const ready = useRef(false);
+  const held = useRef("");
+  useEffect(() => {
+    const t = setTimeout(() => {
+      ready.current = true;
+      if (held.current) window.history.pushState(null, "", held.current);
+      held.current = "";
+    });
+    return () => clearTimeout(t);
+  }, []);
   return useCallback((path: string, focus: string) => {
     focusAfter.current = { path, focus };
-    window.history.pushState(null, "", path);
+    if (ready.current) window.history.pushState(null, "", path);
+    else held.current = path;
   }, []);
 }
 

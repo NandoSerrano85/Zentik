@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 //go:embed migrations/*.sql
@@ -20,9 +21,20 @@ const migrationLock = 0x5a454e54494b // "ZENTIK"
 
 // Migrate applies every migration that has not run yet, each in its own
 // transaction. Connect as the role that owns the schema, not as the server's
-// role.
-func Migrate(ctx context.Context, databaseURL string) ([]string, error) {
-	conn, err := pgx.Connect(ctx, databaseURL)
+// role. say, if there is one, is given each line a migration has for whoever
+// runs it, such as who became a workspace's owner.
+func Migrate(ctx context.Context, databaseURL string, say func(string)) ([]string, error) {
+	cfg, err := pgx.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("connect: %w", err)
+	}
+	cfg.OnNotice = func(_ *pgconn.PgConn, n *pgconn.Notice) {
+		// A migration's own lines carry no code. PostgreSQL's do.
+		if say != nil && n.Severity == "NOTICE" && n.Code == "00000" {
+			say(n.Message)
+		}
+	}
+	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}

@@ -4,7 +4,7 @@ import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { signOut } from "@/app/actions";
-import { anyOf, holdersFor, mayEdit, mayOwn, owners, projectOf } from "@/lib/access";
+import { agentIsOut, anyOf, holdersFor, mayEdit, mayOwn, owners, projectOf } from "@/lib/access";
 import { ApiError, api, call, messageOf } from "@/lib/client";
 import { placeRow, rowOf } from "@/lib/list";
 import { type Waiting, inboxFault, nextLabel, splitWaiting, waitingItems, waitingPrompt } from "@/lib/proposals";
@@ -42,7 +42,8 @@ interface Props {
 
 // The whole working surface: a list of work and the open item beside it.
 // Under 760px wide there is one pane at a time.
-export function Workbench({ boot, project, sections: firstSections, asked: firstAsked, issue: firstIssue, missing, inbox: firstInbox }: Props) {
+export function Workbench({ boot: firstBoot, project, sections: firstSections, asked: firstAsked, issue: firstIssue, missing, inbox: firstInbox }: Props) {
+  const [boot, setBoot] = useState(firstBoot);
   const slug = boot.workspace.slug;
   const base = `/w/${slug}/${project.key}`;
   const apiWs = `/workspaces/${encodeURIComponent(slug)}`;
@@ -121,6 +122,21 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
     [apiIssues],
   );
 
+  // Who is here and what the reader may do. An owner may have changed either
+  // since the page was opened. Somebody who can no longer open this project
+  // is taken to what they can.
+  const loadBoot = useCallback(async () => {
+    try {
+      const got = await api<Boot>("GET", apiWs);
+      if (!got.projects.some((x) => x.key === project.key)) return window.location.assign("/");
+      setBoot((was) => (JSON.stringify(was) === JSON.stringify(got) ? was : got));
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) window.location.assign("/sign-in");
+      else if (e instanceof ApiError && (e.status === 403 || e.status === 404)) window.location.assign("/");
+      // Otherwise what is shown stays. The list says when nothing answers.
+    }
+  }, [apiWs, project.key]);
+
   // What agents proposed. A failure is said in the list; it never reads as
   // "nothing needs you".
   const loadInbox = useCallback(async () => {
@@ -193,6 +209,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
   useEffect(() => {
     const refresh = () => {
       if (document.visibilityState !== "visible") return;
+      void loadBoot();
       void loadList(queryRef.current);
       void loadInbox();
       const open = paneOf(window.location.pathname, base);
@@ -204,7 +221,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
       clearInterval(tick);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [base, loadInbox, loadIssue, loadList]);
+  }, [base, loadBoot, loadInbox, loadIssue, loadList]);
 
   const go = useGo();
   const openIssue = useCallback((key: string) => go(`${base}/${key}`, "#pane-head"), [base, go]);
@@ -241,6 +258,8 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
           }
         } catch (e) {
           if (e instanceof ApiError && e.status === 401) return window.location.assign("/sign-in");
+          // Refused for what they may do: read again what that is.
+          if (e instanceof ApiError && e.status === 403) void loadBoot();
           setFault({ key, message: messageOf(e) });
           setSaid("");
           whenSaved?.(messageOf(e));
@@ -257,7 +276,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
         }
       });
     },
-    [apiWs, loadList, show],
+    [apiWs, loadBoot, loadList, show],
   );
 
   const patch = (key: string) => (fields: Patch, words: string) =>
@@ -353,6 +372,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
   }, [inbox.proposals]);
   // After a decision, the next waiting item is offered; on a narrow screen
   // with nothing left, the way back to the list is.
+  const agentOut = (x: Proposal | undefined) => (x ? agentIsOut(x, boot.members) : "");
   const agentName = (id: string) => members.get(id)?.name ?? "an agent";
   const openWaiting = (w: Waiting) => (w.kind === "change" ? openChange(w.id) : openIssue(w.id));
   const nextAfter = (id: string) => {
@@ -493,6 +513,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
               proposal={inbox.proposals.find((x) => x.id === pane.id) ?? decided[pane.id]?.proposal ?? null}
               loading={!inboxLoaded}
               mayDecide={inbox.may_decide}
+              agentOut={agentOut(inbox.proposals.find((x) => x.id === pane.id))}
               decided={decided[pane.id]?.verdict ?? null}
               about={issues[(inbox.proposals.find((x) => x.id === pane.id) ?? decided[pane.id]?.proposal)?.issue ?? ""] ?? null}
               tellers={tellers}
@@ -501,6 +522,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
               next={nextAfter(pane.id)}
               onDecided={onDecided}
               onRefused={() => {
+                void loadBoot();
                 void loadInbox();
                 void loadList(queryRef.current);
               }}

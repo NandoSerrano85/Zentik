@@ -27,8 +27,9 @@ type request struct {
 var calls = map[string]request{
 	"GET /v1/workspaces/{workspace}":                                      {path: "{ws}"},
 	"GET /v1/workspaces/{workspace}/people":                               {path: "{ws}/people"},
-	"POST /v1/workspaces/{workspace}/people":                              {path: "{ws}/people", body: map[string]any{"kind": "person", "name": "Planted", "sign_in": "planted", "role": "owner", "all_projects": true}},
+	"POST /v1/workspaces/{workspace}/people":                              {path: "{ws}/people", body: map[string]any{"name": "Planted", "sign_in": "planted", "role": "owner", "all_projects": true}},
 	"PATCH /v1/workspaces/{workspace}/people/{member}":                    {path: "{ws}/people/{member}", body: map[string]any{"version": 1, "ended": true}},
+	"GET /v1/workspaces/{workspace}/people/{member}/history":              {path: "{ws}/people/{member}/history"},
 	"POST /v1/workspaces/{workspace}/projects":                            {path: "{ws}/projects", body: map[string]any{"key": "NEW", "name": "Planted"}},
 	"GET /v1/workspaces/{workspace}/projects/{project}/issues":            {path: "{ws}/projects/CHK/issues"},
 	"POST /v1/workspaces/{workspace}/projects/{project}/issues":           {path: "{ws}/projects/CHK/issues", body: map[string]any{"title": "Planted"}},

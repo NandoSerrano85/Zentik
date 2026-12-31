@@ -131,7 +131,7 @@ func migrate(ctx context.Context) error {
 			return err
 		}
 	}
-	applied, err := postgres.Migrate(ctx, u)
+	applied, err := postgres.Migrate(ctx, u, func(said string) { fmt.Println(said) })
 	for _, name := range applied {
 		fmt.Println("applied", name)
 	}
@@ -159,7 +159,7 @@ func prepare(ctx context.Context, out io.Writer) error {
 	if err := postgres.CheckLoginPassword(password); err != nil {
 		return fmt.Errorf("ZENTIK_LOGIN_PASSWORD: %w", err)
 	}
-	applied, err := postgres.Migrate(ctx, u)
+	applied, err := postgres.Migrate(ctx, u, func(said string) { fmt.Fprintln(out, said) })
 	for _, name := range applied {
 		fmt.Fprintln(out, "applied", name)
 	}
@@ -368,7 +368,7 @@ func addMember(ctx context.Context, args []string) error {
 	subject := fs.String("subject", "", "the new member's sign-in subject (optional for a person)")
 	role := fs.String("role", "", "for a person: viewer, member, approver or owner")
 	projects := fs.String("projects", "", projectsHelp)
-	if err := fs.Parse(args); err != nil {
+	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if *workspace == "" || *as == "" || *name == "" || *projects == "" {
@@ -399,8 +399,20 @@ func addMember(ctx context.Context, args []string) error {
 
 const projectsHelp = "the keys of the projects they can open, such as CHK,PAY, or all"
 
+// parse reads a command's options and refuses anything left over: a value
+// with a space in it and no quotes would otherwise be cut short in silence.
+func parse(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("%q belongs to no option; put quotes around a value that has a space in it", fs.Arg(0))
+	}
+	return nil
+}
+
 func projectList(s string) (all bool, keys []string) {
-	if s == "all" {
+	if strings.EqualFold(strings.TrimSpace(s), "all") {
 		return true, nil
 	}
 	return false, strings.Split(s, ",")
@@ -431,7 +443,7 @@ func setAccess(ctx context.Context, args []string) error {
 	projects := fs.String("projects", "", projectsHelp)
 	end := fs.Bool("end", false, "end their access; their name stays in history")
 	restore := fs.Bool("restore", false, "give back access that was ended, as it was")
-	if err := fs.Parse(args); err != nil {
+	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if *workspace == "" || *as == "" || *name == "" {
@@ -468,8 +480,8 @@ func setAccess(ctx context.Context, args []string) error {
 		return err
 	}
 	for _, p := range people {
-		if strings.EqualFold(p.Member.Name, *name) {
-			m, err := svc.ChangeAccess(ctx, actor, p.Member.ID, p.Member.Version, c)
+		if strings.EqualFold(p.Name, *name) {
+			m, err := svc.ChangeAccess(ctx, actor, p.ID, p.Version, c)
 			if err != nil {
 				return err
 			}
@@ -528,7 +540,7 @@ func linkRepository(ctx context.Context, args []string) error {
 	as := fs.String("as", "", "the sign-in subject of an owner of the workspace")
 	project := fs.String("project", "", "the project's key, such as CHK")
 	repository := fs.String("repository", "", "the repository as owner/name; leave empty to unlink")
-	if err := fs.Parse(args); err != nil {
+	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if *workspace == "" || *as == "" || *project == "" {
@@ -569,7 +581,7 @@ func webhookSecret(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("webhook-secret", flag.ContinueOnError)
 	workspace := fs.String("workspace", "", "the workspace's address, such as checkout-team")
 	as := fs.String("as", "", "the sign-in subject of an owner of the workspace")
-	if err := fs.Parse(args); err != nil {
+	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if *workspace == "" || *as == "" {
@@ -604,7 +616,7 @@ func gateReport(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("gate-report", flag.ContinueOnError)
 	workspace := fs.String("workspace", "", "the workspace's address, such as checkout-team")
 	as := fs.String("as", "", "the sign-in subject of an owner of the workspace")
-	if err := fs.Parse(args); err != nil {
+	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if *workspace == "" || *as == "" {

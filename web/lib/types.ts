@@ -17,6 +17,7 @@ export interface Member {
 
 // A change to what somebody may do and open.
 export interface AccessEvent {
+  number: number; // counted from 1 for each person
   actor_id: string;
   kind: "added" | "changed" | "ended" | "restored";
   changes: Change[];
@@ -30,11 +31,17 @@ export interface Person {
   kind: "person" | "agent";
   role: Role | null;
   sign_in: string | null; // what the sign-in provider calls them
+  signed_in: boolean; // they have opened the workspace, so sign_in stays as it is
   all_projects: boolean;
   projects: string[]; // the ones they open, when it is not all
   ended_at: string | null;
   version: number;
+}
+
+// Changes to one person's access, newest first, a page at a time.
+export interface AccessPage {
   history: AccessEvent[];
+  more: boolean;
 }
 
 export interface Criterion {

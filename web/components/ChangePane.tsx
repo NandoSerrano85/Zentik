@@ -13,6 +13,7 @@ interface Props {
   proposal: Proposal | null; // null once it is no longer waiting and was not decided here
   loading: boolean;
   mayDecide: boolean;
+  agentOut: string; // why it can no longer be made, when its agent lost access
   decided: Verdict | null; // how it ended, when it was decided on this screen
   about: Issue | null; // the issue it would change, for context
   tellers: Tellers;
@@ -115,6 +116,9 @@ export function ChangePane(p: Props) {
   };
 
   const half = unfinishedHint(proposal);
+  // An approval that was already sent may have been written, so it can still
+  // be finished.
+  const out = proposal.unfinished === "approval" ? "" : p.agentOut;
   const told = p.decided ? verdictWords(proposal, p.decided, p.tellers) : null;
   const applied = p.decided?.status === "applied";
   let lines = proposalLines(proposal, p.tellers);
@@ -145,7 +149,7 @@ export function ChangePane(p: Props) {
       {!p.decided && mode !== "rejecting" && p.mayDecide && (
         <>
           <div className="actions">
-            {proposal.unfinished !== "rejection" && (
+            {proposal.unfinished !== "rejection" && !out && (
               <button type="button" className="go" disabled={mode === "sending"} onClick={() => void send("approve")}>
                 {proposalAction(proposal, p.tellers)}
               </button>
@@ -156,7 +160,7 @@ export function ChangePane(p: Props) {
               </button>
             )}
           </div>
-          <p className="hint">{mode === "sending" ? "Sending your decision." : half || `If you reject, nothing changes and ${agent} gets your note.`}</p>
+          <p className="hint">{mode === "sending" ? "Sending your decision." : out ? `${out} Reject it, or have an owner give ${agent} its access back first.` : half || `If you reject, nothing changes and ${agent} gets your note.`}</p>
         </>
       )}
       {!p.decided && !p.mayDecide && <p className="hint">An approver on this team decides this. You can read it, and nothing here changes it.</p>}

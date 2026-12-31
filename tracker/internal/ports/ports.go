@@ -113,17 +113,27 @@ type Tx interface {
 	// history names them. The projects on each are those the one asking can
 	// open too.
 	Members() ([]domain.Member, error)
-	// LockAccess makes this transaction the only one changing who may do
-	// what in the workspace until it ends. Call it before anything is read.
-	LockAccess() error
+	// LockMember holds one member's row to change it. It waits for another
+	// change to them, and for whatever an agent is doing at the moment. Call
+	// it before any issue is held.
+	LockMember(id string) error
+	// StandsStill reports whether a member's access stands, and keeps it as
+	// it is until the transaction ends. Call it before any issue is held.
+	StandsStill(id string) (bool, error)
+	// SignIn records that a member opened the workspace for the first time.
+	// It reports false when there was nothing to record.
+	SignIn(m domain.Member, now time.Time) (bool, error)
 	// InsertMember stores a member and the projects they open.
 	InsertMember(m domain.Member) (domain.Member, error)
-	// UpdateAccess stores a member's role, projects and whether their
-	// access has ended.
+	// UpdateAccess stores a member's sign-in, role, projects and whether
+	// their access has ended. m.Version is one more than what was read, and
+	// nothing is stored when the member has changed since.
 	UpdateAccess(m domain.Member) error
 	InsertAccessEvent(e domain.AccessEvent) error
-	// AccessEvents lists every change to anybody's access, oldest first.
-	AccessEvents() ([]domain.AccessEvent, error)
+	// AccessEvents lists the changes to one member's access, newest first:
+	// at most limit of them, from before the one numbered before, or from the
+	// newest when that is 0.
+	AccessEvents(memberID string, before, limit int) ([]domain.AccessEvent, error)
 
 	Projects() ([]domain.Project, error)
 	ProjectByKey(key string) (domain.Project, error)
@@ -181,9 +191,9 @@ type Tx interface {
 	RunOutClaims(now time.Time) ([]RunOut, error)
 	// EndingClaims runs fn as the end of claims that ran out, and as nobody's
 	// doing: the one whose request noticed may be somebody who only reads.
-	// The database lets fn end a claim, return its issue to Ready and say so
+	// The database lets fn end a claim that is over by now, return its issue to Ready and say so
 	// in history, and refuses anything else it tries to write.
-	EndingClaims(fn func() error) error
+	EndingClaims(now time.Time, fn func() error) error
 	// EndClaimIfRunOut removes the claim on an issue if its time has still
 	// passed, and reports whether it did. Call it with the issue locked.
 	EndClaimIfRunOut(issueID string, now time.Time) (bool, error)

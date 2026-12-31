@@ -23,6 +23,7 @@ var least = map[string]domain.Role{
 	"GET /v1/workspaces/{workspace}/people":                               domain.RoleOwner,
 	"POST /v1/workspaces/{workspace}/people":                              domain.RoleOwner,
 	"PATCH /v1/workspaces/{workspace}/people/{member}":                    domain.RoleOwner,
+	"GET /v1/workspaces/{workspace}/people/{member}/history":              domain.RoleOwner,
 	"POST /v1/workspaces/{workspace}/projects":                            domain.RoleOwner,
 	"GET /v1/workspaces/{workspace}/projects/{project}/issues":            domain.RoleViewer,
 	"POST /v1/workspaces/{workspace}/projects/{project}/issues":           domain.RoleMember,
@@ -55,6 +56,7 @@ func TestEveryRouteAnswersToTheRolesItIsFor(t *testing.T) {
 				tm := h.team("Team")
 				populate(tm)
 				c := tm.with("Somebody", role)
+				c.must(http.StatusOK, "GET", tm.base, nil) // their first time, which is on record
 				before := snapshot(tm)
 				r := c.call(rt.Method, calls[name], tm.slug)
 				if k >= slices.Index(rising, need) {
@@ -274,13 +276,18 @@ func people(tm *team, c *client) map[string]map[string]any {
 	return out
 }
 
+func accessHistory(tm *team, member, query string) []any {
+	tm.h.t.Helper()
+	return tm.must(http.StatusOK, "GET", tm.base+"/people/"+member+"/history"+query, nil)["history"].([]any)
+}
+
 func TestAnOwnerManagesWhoIsHere(t *testing.T) {
 	h := newHarness(t)
 	tm := twoProjects(h)
 	bo := h.as(unique("sub"))
 
 	// Added with one project, Bo sees that one.
-	added := tm.must(http.StatusCreated, "POST", tm.base+"/people", map[string]any{"kind": "person", "name": " Bo  Lind ", "sign_in": bo.subject, "role": "member", "projects": []string{"chk", "CHK"}})
+	added := tm.must(http.StatusCreated, "POST", tm.base+"/people", map[string]any{"name": " Bo  Lind ", "sign_in": bo.subject, "role": "member", "projects": []string{"chk", "CHK"}})
 	if added["name"] != "Bo Lind" || added["role"] != "member" || str(added["projects"]) != "[CHK]" || added["all_projects"] != false || added["sign_in"] != bo.subject {
 		t.Errorf("added: %v", added)
 	}
@@ -348,7 +355,7 @@ func TestAnOwnerManagesWhoIsHere(t *testing.T) {
 	if r := change(4, map[string]any{"role": "member"}); r.status != http.StatusConflict {
 		t.Errorf("changing access that ended: %d %s", r.status, r.body)
 	}
-	if r := tm.do("POST", tm.base+"/people", map[string]any{"kind": "person", "name": "Bo again", "sign_in": bo.subject, "role": "member", "all_projects": true}); r.status != http.StatusConflict {
+	if r := tm.do("POST", tm.base+"/people", map[string]any{"name": "Bo again", "sign_in": bo.subject, "role": "member", "all_projects": true}); r.status != http.StatusConflict {
 		t.Errorf("adding the same sign-in again: %d %s", r.status, r.body)
 	}
 	if r := change(4, map[string]any{"ended": false}); r.status != http.StatusOK {
@@ -360,7 +367,12 @@ func TestAnOwnerManagesWhoIsHere(t *testing.T) {
 
 	// All of it is on record, with who did it.
 	var lines []string
-	for _, e := range people(tm, tm.client)["Bo Lind"]["history"].([]any) {
+	bos := accessHistory(tm, id, "")
+	slices.Reverse(bos) // newest first
+	for k, e := range bos {
+		if e.(map[string]any)["number"] != float64(k+1) {
+			t.Errorf("change %d is numbered %v", k+1, e)
+		}
 		e := e.(map[string]any)
 		if e["actor_id"] != tm.me {
 			t.Errorf("a change to access is not in the owner's name: %v", e)
@@ -382,7 +394,7 @@ func TestAnOwnerManagesWhoIsHere(t *testing.T) {
 	if !slices.Equal(lines, want) {
 		t.Errorf("history of access:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
-	if first := people(tm, tm.client)["Team owner"]; first["role"] != "owner" || first["all_projects"] != true || len(first["history"].([]any)) != 1 {
+	if first := people(tm, tm.client)["Team owner"]; first["role"] != "owner" || first["all_projects"] != true || len(accessHistory(tm, tm.me, "")) != 1 {
 		t.Errorf("whoever made the workspace: %v", first)
 	}
 }
@@ -391,7 +403,7 @@ func TestWhatIsSaidOfAPersonIsLimited(t *testing.T) {
 	h := newHarness(t)
 	tm := h.team("Team")
 	base := func(over map[string]any) map[string]any {
-		m := map[string]any{"kind": "person", "name": unique("Name"), "sign_in": unique("sub"), "role": "member", "all_projects": true}
+		m := map[string]any{"name": unique("Name"), "sign_in": unique("sub"), "role": "member", "all_projects": true}
 		for k, v := range over {
 			if v == nil {
 				delete(m, k)
@@ -407,13 +419,17 @@ func TestWhatIsSaidOfAPersonIsLimited(t *testing.T) {
 	}{
 		"no role":                    {map[string]any{"role": nil}, "role"},
 		"a role that is not one":     {map[string]any{"role": "admin"}, "role"},
-		"a role for an agent":        {map[string]any{"kind": "agent"}, "role"},
-		"no kind":                    {map[string]any{"kind": nil}, "kind"},
+		"an agent":                   {map[string]any{"kind": "agent", "role": nil}, ""},
 		"no sign-in":                 {map[string]any{"sign_in": nil}, "sign_in"},
 		"a sign-in with a space":     {map[string]any{"sign_in": "a b"}, "sign_in"},
 		"a sign-in nobody can see":   {map[string]any{"sign_in": "a\u200bb"}, "sign_in"},
 		"a sign-in with a line end":  {map[string]any{"sign_in": "a\nb"}, "sign_in"},
 		"a very long sign-in":        {map[string]any{"sign_in": strings.Repeat("a", 256)}, "sign_in"},
+		"a sign-in with a filler":    {map[string]any{"sign_in": "a\u3164b"}, "sign_in"},
+		"a sign-in with a blank":     {map[string]any{"sign_in": "a\u2800b"}, "sign_in"},
+		"a sign-in with a joiner":    {map[string]any{"sign_in": "a\u034fb"}, "sign_in"},
+		"a name with nothing in it":  {map[string]any{"name": "a\x00b"}, "name"},
+		"a name that shows nothing":  {map[string]any{"name": "\u3164"}, "name"},
 		"no name":                    {map[string]any{"name": "  "}, "name"},
 		"a very long name":           {map[string]any{"name": strings.Repeat("a", 500)}, "name"},
 		"no projects":                {map[string]any{"all_projects": false}, "projects"},
@@ -433,7 +449,9 @@ func TestWhatIsSaidOfAPersonIsLimited(t *testing.T) {
 		"no version":                {"role": "viewer"},
 		"projects without the word": {"version": 1, "projects": []string{"CHK"}},
 		"ended with something else": {"version": 1, "ended": true, "role": "viewer"},
-		"a sign-in":                 {"version": 1, "sign_in": "another"},
+		"a sign-in with a space":    {"version": 1, "sign_in": "an other"},
+		"no sign-in":                {"version": 1, "sign_in": ""},
+		"a sign-in, and an ending":  {"version": 1, "sign_in": "another", "ended": true},
 		"an owner with one project": {"version": 1, "role": "owner", "all_projects": false, "projects": []string{"CHK"}},
 	} {
 		if r := tm.do("PATCH", tm.base+"/people/"+str(bo["id"]), body); r.status != http.StatusUnprocessableEntity {
@@ -443,6 +461,9 @@ func TestWhatIsSaidOfAPersonIsLimited(t *testing.T) {
 	for _, id := range []string{"00000000-0000-4000-8000-000000000000", "not-an-id", "%27"} {
 		if r := tm.do("PATCH", tm.base+"/people/"+id, map[string]any{"version": 1, "ended": true}); r.status != http.StatusNotFound {
 			t.Errorf("changing the access of %s: %d %s", id, r.status, r.body)
+		}
+		if r := tm.do("GET", tm.base+"/people/"+id+"/history", nil); r.status != http.StatusNotFound {
+			t.Errorf("the history of %s: %d %s", id, r.status, r.body)
 		}
 	}
 	if n := len(people(tm, tm.client)); n != 2 {
@@ -459,8 +480,14 @@ func TestTheLastOwnerStays(t *testing.T) {
 			t.Errorf("the only owner, %s: %d %s", what, r.status, r.body)
 		}
 	}
-	// With a second, either may go, and both at once may not.
+	// One who is named and has never signed in does not count: the name may
+	// have been typed wrong.
 	second := tm.with("Second", domain.RoleOwner)
+	if r := tm.do("PATCH", path, map[string]any{"version": 1, "ended": true}); r.status != http.StatusConflict || !strings.Contains(string(r.body), "has signed in") {
+		t.Errorf("leaving the workspace to one who never signed in: %d %s", r.status, r.body)
+	}
+	// With a second, either may go, and both at once may not.
+	second.must(http.StatusOK, "GET", tm.base, nil)
 	theirs := tm.base + "/people/" + str(people(tm, tm.client)["Second"]["id"])
 	var wg sync.WaitGroup
 	got := make([]reply, 2)
@@ -647,4 +674,161 @@ func workspaceID(h *harness, tm *team) string {
 		h.t.Fatal(err)
 	}
 	return a.Workspace.ID
+}
+
+// What one workspace says of a sign-in decides nothing in another. An owner
+// can name anybody's identifier, and may know it: the start page shows it to
+// be sent to an owner.
+func TestOneWorkspaceDoesNotDecideAnothersSignIn(t *testing.T) {
+	h := newHarness(t)
+	mine, theirs := h.team("Mine"), h.team("Theirs")
+	populate(mine)
+	populate(theirs)
+
+	// Nobody can be named as an agent on the page.
+	bo := mine.with("Bo", domain.RoleMember)
+	if r := theirs.do("POST", theirs.base+"/people", map[string]any{"kind": "agent", "name": "Planted", "sign_in": bo.subject, "all_projects": true}); r.status != http.StatusUnprocessableEntity {
+		t.Errorf("an owner named an agent on the page: %d %s", r.status, r.body)
+	}
+	// Even where it was done by whoever runs the server, Bo is let in here,
+	// and there is refused as an agent is.
+	theirs.addMember(domain.Agent, "Planted", bo.subject)
+	bo.must(http.StatusOK, "GET", mine.base, nil)
+	if n := len(bo.must(http.StatusOK, "GET", "/v1/me", nil)["workspaces"].([]any)); n != 1 {
+		t.Errorf("Bo is in %d workspaces, want 1", n)
+	}
+	if r := bo.do("GET", theirs.base, nil); r.status != http.StatusNotFound {
+		t.Errorf("an agent opened its workspace as a person: %d %s", r.status, r.body)
+	}
+
+	// The other way round: an agent of ours, named as a person there.
+	agent := mine.agent("ours")
+	theirs.must(http.StatusCreated, "POST", theirs.base+"/people", map[string]any{"name": "Ours", "sign_in": agent.subject, "role": "approver", "all_projects": true})
+	me := agent.must(http.StatusOK, "GET", "/v1/agent/me", nil)
+	if got := me["workspace"].(map[string]any)["slug"]; got != mine.slug {
+		t.Errorf("our agent works in %v, want %s", got, mine.slug)
+	}
+	agent.must(http.StatusOK, "PUT", "/v1/agent/issues/CHK-1/claim", nil)
+	if r := h.as(agent.subject).do("GET", mine.base, nil); r.status != http.StatusNotFound {
+		t.Errorf("our agent opened our workspace as a person: %d %s", r.status, r.body)
+	}
+}
+
+// An owner puts right an identifier that was typed wrong, until it is used.
+func TestASignInTypedWrongIsPutRight(t *testing.T) {
+	h := newHarness(t)
+	tm := h.team("Team")
+	bo, wrong := h.as(unique("sub")), unique("wrong")
+	added := tm.must(http.StatusCreated, "POST", tm.base+"/people", map[string]any{"name": "Bo", "sign_in": wrong, "role": "member", "all_projects": true})
+	path := tm.base + "/people/" + str(added["id"])
+	if added["signed_in"] != false {
+		t.Errorf("Bo has signed in already: %v", added)
+	}
+	if r := bo.do("GET", tm.base, nil); r.status != http.StatusNotFound {
+		t.Fatalf("Bo is in before the identifier is right: %d", r.status)
+	}
+	// Somebody else's stays somebody else's, and it is said of the right field.
+	r := tm.do("PATCH", path, map[string]any{"version": 1, "sign_in": tm.subject})
+	if field := r.json(t)["error"].(map[string]any)["field"]; r.status != http.StatusConflict || field != "sign_in" {
+		t.Errorf("giving Bo the owner's identifier: %d %s", r.status, r.body)
+	}
+	changed := tm.must(http.StatusOK, "PATCH", path, map[string]any{"version": 1, "sign_in": bo.subject})
+	if changed["sign_in"] != bo.subject || changed["version"] != float64(2) || changed["role"] != "member" {
+		t.Errorf("put right: %v", changed)
+	}
+	last := accessHistory(tm, str(added["id"]), "")[0].(map[string]any)
+	if last["kind"] != "changed" || str(last["changes"]) != str([]any{map[string]any{"field": "sign_in", "old": wrong, "new": bo.subject}}) {
+		t.Errorf("history says %v", last)
+	}
+	bo.must(http.StatusOK, "GET", tm.base, nil)
+	if got := people(tm, tm.client)["Bo"]; got["signed_in"] != true {
+		t.Errorf("Bo has opened the workspace, and it is not on record: %v", got)
+	}
+	if r := tm.do("PATCH", path, map[string]any{"version": 2, "sign_in": unique("another")}); r.status != http.StatusConflict {
+		t.Errorf("changing an identifier that was used: %d %s", r.status, r.body)
+	}
+	bo.must(http.StatusOK, "GET", tm.base, nil)
+
+	// Two people cannot have one name or one identifier, and each is said.
+	for field, over := range map[string]map[string]any{
+		"name":    {"name": "BO", "sign_in": unique("sub")},
+		"sign_in": {"name": "Cam", "sign_in": bo.subject},
+	} {
+		over["role"], over["all_projects"] = "viewer", true
+		r := tm.do("POST", tm.base+"/people", over)
+		if got := r.json(t)["error"].(map[string]any)["field"]; r.status != http.StatusConflict || got != field {
+			t.Errorf("a %s somebody has: %d about %v", field, r.status, got)
+		}
+	}
+	// An agent's is not changed here.
+	agent := tm.addMember(domain.Agent, "helper", unique("agent"))
+	if r := tm.do("PATCH", tm.base+"/people/"+agent.ID, map[string]any{"version": 1, "sign_in": "another"}); r.status != http.StatusUnprocessableEntity {
+		t.Errorf("changing an agent's sign-in: %d %s", r.status, r.body)
+	}
+}
+
+// Somebody who approved through the MCP server has acted here, though they
+// never opened the web app: what they are called stays theirs.
+func TestApprovingIsSigningIn(t *testing.T) {
+	h := newHarness(t)
+	tm := h.team("Team")
+	populate(tm)
+	approver := tm.with("Approver", domain.RoleApprover)
+	id := str(people(tm, tm.client)["Approver"]["id"])
+	agent := tm.agent("helper").approvedBy(approver)
+	agent.must(http.StatusOK, "POST", "/v1/agent/changes", map[string]any{"proposal_id": "chg_first", "kind": "update", "issue": "CHK-1",
+		"set": map[string]any{"priority": "low"}, "expect": map[string]any{"priority": "high"}})
+	if r := tm.do("PATCH", tm.base+"/people/"+id, map[string]any{"version": 1, "sign_in": "another"}); r.status != http.StatusConflict {
+		t.Errorf("the identifier of somebody who approved a change was changed: %d %s", r.status, r.body)
+	}
+}
+
+// The history of access comes in pages, newest first, and one person's at a
+// time.
+func TestTheHistoryOfAccessComesInPages(t *testing.T) {
+	h := newHarness(t)
+	tm := h.team("Team")
+	bo := tm.must(http.StatusCreated, "POST", tm.base+"/people", map[string]any{"name": "Bo", "sign_in": unique("sub"), "role": "member", "all_projects": true})
+	path := tm.base + "/people/" + str(bo["id"])
+	for v := 1; v <= app.AccessPage+1; v++ {
+		tm.must(http.StatusOK, "PATCH", path, map[string]any{"version": v, "role": []string{"member", "viewer"}[v%2]})
+	}
+	for _, p := range tm.must(http.StatusOK, "GET", tm.base+"/people", nil)["people"].([]any) {
+		if _, has := p.(map[string]any)["history"]; has {
+			t.Error("the list of people carries everybody's history")
+		}
+	}
+	first := tm.must(http.StatusOK, "GET", path+"/history", nil)
+	list := first["history"].([]any)
+	oldest := list[len(list)-1].(map[string]any)["number"]
+	if len(list) != app.AccessPage || first["more"] != true || list[0].(map[string]any)["number"] != float64(app.AccessPage+2) || oldest != float64(3) {
+		t.Errorf("the first page: %d changes, down to %v, more %v", len(list), oldest, first["more"])
+	}
+	rest := tm.must(http.StatusOK, "GET", path+"/history?before="+str(oldest), nil)
+	if list := rest["history"].([]any); len(list) != 2 || rest["more"] != false || list[1].(map[string]any)["kind"] != "added" {
+		t.Errorf("the rest: %v", rest)
+	}
+	for _, q := range []string{"?before=0", "?before=-1", "?before=x", "?before=99999999999999999999"} {
+		if r := tm.do("GET", path+"/history"+q, nil); r.status != http.StatusUnprocessableEntity {
+			t.Errorf("%s: %d %s", q, r.status, r.body)
+		}
+	}
+}
+
+// Entries in an issue's history are numbered within it, so that they tell
+// nothing of how much happens elsewhere.
+func TestHistoryIsNumberedWithinItsIssue(t *testing.T) {
+	h := newHarness(t)
+	busy, tm := h.team("Busy"), h.team("Team")
+	populate(tm)
+	populate(busy)
+	tm.newIssue("Quiet", nil)
+	tm.must(http.StatusOK, "PATCH", tm.base+"/issues/CHK-5", map[string]any{"version": 1, "priority": "low"})
+	var ids []string
+	for _, e := range history(tm.issue("CHK-5")) {
+		ids = append(ids, str(e["id"]))
+	}
+	if !slices.Equal(ids, []string{"e1", "e2"}) {
+		t.Errorf("entries are numbered %v, want e1 and e2", ids)
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,8 +35,10 @@ type Actor struct {
 
 const agentRefusal = "Agents reach Zentik through its MCP server. This API is for people."
 
-// memberships lists a subject's workspaces, and refuses a subject that is an
-// agent anywhere: agents have one way in, and this is not it.
+// memberships lists the workspaces where a subject is a person. A subject
+// that is only an agent is refused: agents have one way in, and this is not
+// it. Where it is both, each workspace is taken for itself: nobody can shut
+// a person out of one by naming them in another.
 func (s *Service) memberships(ctx context.Context, id domain.Identity) ([]ports.Membership, error) {
 	if id.Subject == "" {
 		return nil, &domain.Error{Kind: domain.Unauthenticated, Message: "Sign in first."}
@@ -44,12 +47,11 @@ func (s *Service) memberships(ctx context.Context, id domain.Identity) ([]ports.
 	if err != nil {
 		return nil, err
 	}
-	for _, m := range ms {
-		if m.Member.Kind != domain.Person {
-			return nil, domain.Forbiddenf(agentRefusal)
-		}
+	people := slices.DeleteFunc(slices.Clone(ms), func(m ports.Membership) bool { return m.Member.Kind != domain.Person })
+	if len(people) == 0 && len(ms) > 0 {
+		return nil, domain.Forbiddenf(agentRefusal)
 	}
-	return ms, nil
+	return people, nil
 }
 
 // Me lists the workspaces the caller belongs to.
@@ -57,9 +59,9 @@ func (s *Service) Me(ctx context.Context, id domain.Identity) ([]ports.Membershi
 	return s.memberships(ctx, id)
 }
 
-// ActorIn resolves the caller in the workspace with this slug. A workspace
-// the caller does not belong to is reported exactly like one that does not
-// exist.
+// ActorIn resolves the caller in the workspace with this slug, and records
+// it when it is their first time. A workspace the caller does not belong to
+// is reported exactly like one that does not exist.
 func (s *Service) ActorIn(ctx context.Context, id domain.Identity, slug string) (Actor, error) {
 	ms, err := s.memberships(ctx, id)
 	if err != nil {
@@ -67,11 +69,43 @@ func (s *Service) ActorIn(ctx context.Context, id domain.Identity, slug string) 
 	}
 	for _, m := range ms {
 		if m.Workspace.Slug == slug {
+			if err := s.arrive(ctx, &m); err != nil {
+				return Actor{}, err
+			}
 			return Actor{Subject: id.Subject, Workspace: m.Workspace, Member: m.Member}, nil
 		}
 	}
-	return Actor{}, domain.NotFoundf("There is no workspace at this address, or you are not a member of it.")
+	return Actor{}, domain.NotFoundf(noWorkspace)
 }
+
+// arrive records a person's first time in a workspace. From then on the row
+// is theirs for good, so it comes before anything they do.
+func (s *Service) arrive(ctx context.Context, m *ports.Membership) error {
+	if m.Member.SignedIn {
+		return nil
+	}
+	err := s.store.InWorkspace(ctx, m.Workspace.ID, m.Member.Subject, func(tx ports.Tx) error {
+		now, err := tx.SignIn(m.Member, s.now())
+		if err != nil || now {
+			return err
+		}
+		// Another of their own requests was first; or the owner has just
+		// given the row to a different sign-in: then nobody is read here,
+		// since they are not in the workspace.
+		members, err := tx.Members()
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(members, func(x domain.Member) bool { return x.ID == m.Member.ID && x.SignedIn }) {
+			return domain.NotFoundf(noWorkspace)
+		}
+		return nil
+	})
+	m.Member.SignedIn = err == nil
+	return err
+}
+
+const noWorkspace = "There is no workspace at this address, or you are not a member of it."
 
 func (s *Service) in(ctx context.Context, a Actor, fn func(ports.Tx) error) error {
 	return s.store.InWorkspace(ctx, a.Workspace.ID, a.Subject, func(tx ports.Tx) error {
@@ -128,7 +162,7 @@ func (s *Service) endRunOutClaims(tx ports.Tx) error {
 	if err != nil || len(gone) == 0 {
 		return err
 	}
-	return tx.EndingClaims(func() error { return endClaims(tx, gone, now) })
+	return tx.EndingClaims(now, func() error { return endClaims(tx, gone, now) })
 }
 
 func endClaims(tx ports.Tx, gone []ports.RunOut, now time.Time) error {
@@ -206,7 +240,7 @@ func (s *Service) CreateWorkspace(ctx context.Context, id domain.Identity, in Ne
 	}
 	ws := domain.Workspace{ID: newUUID(), Slug: slug, Name: name}
 	first, err := s.store.CreateWorkspace(ctx, ws, domain.Member{WorkspaceID: ws.ID, Kind: domain.Person, Name: memberName, Subject: id.Subject,
-		Role: domain.RoleOwner, AllProjects: true, AddedAt: s.now()})
+		Role: domain.RoleOwner, AllProjects: true, SignedIn: true, AddedAt: s.now()})
 	if err != nil {
 		return ports.Membership{}, err
 	}

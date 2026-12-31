@@ -56,7 +56,7 @@ func harnessFor(t *testing.T, withMCP bool) *harness {
 	t.Helper()
 	url := testdb.URL(t)
 	ctx := context.Background()
-	if _, err := postgres.Migrate(ctx, url); err != nil {
+	if _, err := postgres.Migrate(ctx, url, nil); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	store, err := postgres.Open(ctx, url)

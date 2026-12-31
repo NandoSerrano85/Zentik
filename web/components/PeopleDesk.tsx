@@ -1,12 +1,14 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { type FormEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ROLES, ROLE_LABEL, ROLE_SAYS, accessTold, opensPhrase, roleOf } from "@/lib/access";
 import { ApiError, api, messageOf } from "@/lib/client";
 import { whenPhrase } from "@/lib/format";
-import type { Person, Project, Role } from "@/lib/types";
+import type { AccessPage, Person, Project, Role } from "@/lib/types";
+
+import type { Tellers } from "@/lib/history";
 
 import { BackIcon, ChangeLine, Mark, StopIcon, useGo, useNow, walkRows } from "./bits";
 
@@ -84,7 +86,10 @@ export function PeopleDesk({ slug, me, projects, back, people: first }: Props) {
       className="wb"
       data-open={tail !== ""}
       onKeyDown={(e) => {
-        if (e.key === "Escape" && tail && !e.defaultPrevented && (e.target as HTMLElement).closest(".detail")) toList();
+        // Escape leaves for the list, but not out of a form that holds
+        // something: that takes "Go back".
+        const at = e.target as HTMLElement;
+        if (e.key === "Escape" && tail && !e.defaultPrevented && at.closest(".detail") && !at.closest("form[data-begun]")) toList();
       }}
     >
       <header className="hd">
@@ -152,32 +157,7 @@ export function PeopleDesk({ slug, me, projects, back, people: first }: Props) {
               projects={projects}
               said={said}
               onChange={(body, words) => save("PATCH", `${apiPeople}/${open.id}`, { version: open.version, ...body }, () => words)}
-              history={
-                <>
-                  {[...open.history].reverse().map((e, k) => {
-                    const told = accessTold(e, open, tellers);
-                    return (
-                      <div key={open.history.length - k} className="entry">
-                        <div className="by">
-                          <Mark member={tellers.members.get(e.actor_id)} />
-                          <span>
-                            <b>{told.who}</b>
-                            {now && <span className="quiet">, {whenPhrase(new Date(e.at), now)}</span>}
-                          </span>
-                        </div>
-                        {told.lines.length > 0 && (
-                          <div className="block past">
-                            {told.lines.map((l, n) => (
-                              <ChangeLine key={n} line={l} />
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                  {open.history.length === 0 && <p className="quiet">Nothing has changed since roles came in.</p>}
-                </>
-              }
+              history={<AccessHistory key={open.version} api={`${apiPeople}/${open.id}/history`} about={open} tellers={tellers} now={now} />}
             />
           ) : tail ? (
             <>
@@ -214,6 +194,69 @@ export function PeopleDesk({ slug, me, projects, back, people: first }: Props) {
   );
 }
 
+// One person's history of access, newest first. It is read when they are
+// opened, and again after each change to them.
+function AccessHistory(p: { api: string; about: Person; tellers: Tellers; now: Date | null }) {
+  const [page, setPage] = useState<AccessPage | null>(null);
+  const [fault, setFault] = useState("");
+  const { api: path } = p;
+  const load = useCallback(
+    async (before?: number) => {
+      setFault("");
+      try {
+        const got = await api<AccessPage>("GET", before ? `${path}?before=${before}` : path);
+        setPage((was) => ({ history: [...(before && was ? was.history : []), ...got.history], more: got.more }));
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401) return window.location.assign("/sign-in");
+        setFault(messageOf(e));
+      }
+    },
+    [path],
+  );
+  useEffect(() => void load(), [load]);
+  const oldest = page?.history.at(-1)?.number;
+  return (
+    <>
+      {page?.history.map((e) => {
+        const told = accessTold(e, p.about, p.tellers);
+        return (
+          <div key={e.number} className="entry">
+            <div className="by">
+              <Mark member={p.tellers.members.get(e.actor_id)} />
+              <span>
+                <b>{told.who}</b>
+                {p.now && <span className="quiet">, {whenPhrase(new Date(e.at), p.now)}</span>}
+              </span>
+            </div>
+            {told.lines.length > 0 && (
+              <div className="block past">
+                {told.lines.map((l, n) => (
+                  <ChangeLine key={n} line={l} />
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {page?.history.length === 0 && <p className="quiet">Nothing has changed since roles came in.</p>}
+      {!page && !fault && <p className="quiet">Reading it.</p>}
+      {fault && (
+        <p className="err" role="alert">
+          <StopIcon />
+          {fault}
+        </p>
+      )}
+      {(fault || page?.more) && (
+        <div className="actions">
+          <button type="button" className="alt" onClick={() => void load(oldest)}>
+            {fault ? "Try again" : "Show older changes"}
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
 type Result = { saved: Person } | { failed: string; field: string };
 
 interface Access {
@@ -222,7 +265,10 @@ interface Access {
   keys: string[];
 }
 
-const bodyOf = (a: Access) => ({ ...(a.role ? { role: a.role } : {}), all_projects: a.role === "owner" || a.all === true, ...(a.role !== "owner" && a.all === false ? { projects: a.keys } : {}) });
+const accessOf = (p: Person): Access => ({ role: p.role ?? "", all: p.all_projects, keys: p.projects });
+const opensAll = (a: Access) => a.role === "owner" || a.all === true;
+const projectsOf = (a: Access) => (opensAll(a) ? { all_projects: true } : { all_projects: false, projects: a.keys });
+const sameProjects = (a: Access, p: Person) => opensAll(a) === p.all_projects && (p.all_projects || [...a.keys].sort().join() === [...p.projects].sort().join());
 
 // What is still missing, before the tracker is asked.
 function missing(a: Access, isAgent: boolean): { field: string; failed: string } | null {
@@ -298,6 +344,36 @@ function AccessFields(p: { value: Access; onChange: (a: Access) => void; project
 
 const FIELDS = ["name", "sign_in", "role", "projects"];
 
+function TextField(p: { id: string; field: "name" | "sign_in"; label: string; help?: string; value: string; onChange: (v: string) => void; err: { field: string; failed: string } | null }) {
+  const wrong = p.err?.field === p.field ? p.err.failed : "";
+  return (
+    <div className="field">
+      <label htmlFor={p.id}>{p.label}</label>
+      {p.help && (
+        <span id={`${p.id}-help`} className="help">
+          {p.help}
+        </span>
+      )}
+      <input
+        id={p.id}
+        className={p.field === "sign_in" ? "input key" : "input"}
+        value={p.value}
+        onChange={(e) => p.onChange(e.target.value)}
+        maxLength={p.field === "name" ? 80 : 255}
+        autoComplete="off"
+        spellCheck={false}
+        aria-invalid={wrong ? true : undefined}
+        aria-describedby={[p.help ? `${p.id}-help` : "", wrong ? `${p.id}-err` : ""].filter(Boolean).join(" ") || undefined}
+      />
+      {wrong && (
+        <p id={`${p.id}-err`} className="err" role="alert">
+          {wrong}
+        </p>
+      )}
+    </div>
+  );
+}
+
 // The keyboard goes to what has to be put right, in the same step as the
 // error is shown. A moment later would scroll the form under somebody who has
 // already gone on.
@@ -329,45 +405,27 @@ function AddSomebody(p: { projects: Project[]; onAdd: (body: unknown) => Promise
     }
     setBusy(true);
     setErr(null);
-    const got = await p.onAdd({ kind: "person", name: name.trim(), sign_in: signIn.trim(), ...bodyOf(access) });
+    const got = await p.onAdd({ name: name.trim(), sign_in: signIn.trim(), role: access.role, ...projectsOf(access) });
     setBusy(false);
     if ("saved" in got) return p.onAdded(got.saved);
     setErr(got);
   };
-  const line = (field: "name" | "sign_in", id: string, label: string, value: string, set: (v: string) => void, help?: string) => (
-    <div className="field">
-      <label htmlFor={id}>{label}</label>
-      {help && (
-        <span id={`${id}-help`} className="help">
-          {help}
-        </span>
-      )}
-      <input
-        id={id}
-        className={field === "sign_in" ? "input key" : "input"}
-        value={value}
-        onChange={(e) => (set(e.target.value), setErr(null))}
-        maxLength={field === "name" ? 80 : 255}
-        autoComplete="off"
-        spellCheck={false}
-        aria-invalid={err?.field === field || undefined}
-        aria-describedby={[help ? `${id}-help` : "", err?.field === field ? `${id}-err` : ""].filter(Boolean).join(" ") || undefined}
-      />
-      {err?.field === field && (
-        <p id={`${id}-err`} className="err" role="alert">
-          {err.failed}
-        </p>
-      )}
-    </div>
-  );
   return (
-    <form onSubmit={submit} noValidate>
+    <form onSubmit={submit} noValidate data-begun={name || signIn || access.role || access.all !== null ? "" : undefined}>
       <h2 id="pane-head" className="head" tabIndex={-1}>
         Add somebody
       </h2>
       <p className="sub">They need a login with your sign-in provider first. This says what they can do here once they have one.</p>
-      {line("name", "a-name", "Name", name, setName)}
-      {line("sign_in", "a-sign", "Sign-in identifier", signIn, setSignIn, "Ask them to sign in to Zentik. It shows them this, to send to you.")}
+      <TextField id="a-name" field="name" label="Name" value={name} onChange={(v) => (setName(v), setErr(null))} err={err} />
+      <TextField
+        id="a-sign"
+        field="sign_in"
+        label="Sign-in identifier"
+        help="Ask them to sign in to Zentik. It shows them this, to send to you."
+        value={signIn}
+        onChange={(v) => (setSignIn(v), setErr(null))}
+        err={err}
+      />
       <AccessFields value={access} onChange={(a) => (setAccess(a), setErr(null))} projects={p.projects} isAgent={false} err={err} />
       {err && !FIELDS.includes(err.field) && (
         <p className="err" role="alert" style={{ marginTop: 14 }}>
@@ -391,10 +449,21 @@ function OnePerson(p: { person: Person; isMe: boolean; projects: Project[]; said
   const who = p.person;
   const isAgent = who.kind === "agent";
   const [mode, setMode] = useState<"" | "change" | "end">("");
-  const [access, setAccess] = useState<Access>({ role: "", all: null, keys: [] });
+  const [access, setAccess] = useState<Access>(() => accessOf(who));
+  const [signIn, setSignIn] = useState(who.sign_in ?? "");
   const [err, setErr] = useState<{ field: string; failed: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const refocus = useRef("");
+  const mayPutRight = !isAgent && !who.signed_in;
+
+  // Somebody else changed them while the form was open. It follows, so that
+  // what is sent next is a choice made about what is there now.
+  const [seen, setSeen] = useState(who.version);
+  if (seen !== who.version) {
+    setSeen(who.version);
+    setAccess(accessOf(who));
+    setSignIn(who.sign_in ?? "");
+  }
 
   useFocusOnError(err);
 
@@ -409,7 +478,8 @@ function OnePerson(p: { person: Person; isMe: boolean; projects: Project[]; said
 
   const start = (next: "change" | "end") => {
     setErr(null);
-    setAccess({ role: who.role ?? "", all: who.all_projects, keys: who.projects });
+    setAccess(accessOf(who));
+    setSignIn(who.sign_in ?? "");
     setMode(next);
   };
   const cancel = () => {
@@ -437,10 +507,19 @@ function OnePerson(p: { person: Person; isMe: boolean; projects: Project[]; said
       setErr(lacks);
       return;
     }
-    const { role, ...rest } = bodyOf(access);
-    void send(isAgent ? rest : { role, ...rest }, `${p.isMe ? "Your" : `${who.name}\u2019s`} access is changed. It holds from ${p.isMe ? "your" : "their"} next action.`);
+    // Only what differs is sent: the rest is not this owner's change.
+    const body = {
+      ...(!isAgent && access.role !== who.role ? { role: access.role } : {}),
+      ...(sameProjects(access, who) ? {} : projectsOf(access)),
+      ...(mayPutRight && signIn.trim() !== (who.sign_in ?? "") ? { sign_in: signIn.trim() } : {}),
+    };
+    if (Object.keys(body).length === 0) {
+      setErr({ field: "", failed: "Nothing here is different yet. Change something, or go back." });
+      return;
+    }
+    void send(body, `${p.isMe ? "Your" : `${who.name}\u2019s`} access is changed. It holds from ${p.isMe ? "your" : "their"} next action.`);
   };
-  const general = err && !(mode === "change" && ["role", "projects"].includes(err.field)) && (
+  const general = err && !(mode === "change" && (["role", "projects"].includes(err.field) || (mayPutRight && err.field === "sign_in"))) && (
     <p className="err" role="alert" style={{ marginTop: 14 }}>
       <StopIcon />
       {err.failed}
@@ -473,7 +552,10 @@ function OnePerson(p: { person: Person; isMe: boolean; projects: Project[]; said
         <div className="ln">
           <span className="g" aria-hidden="true" />
           <span className="lb">Sign-in</span>
-          <span className="val wide">{who.sign_in ? <span className="key">{who.sign_in}</span> : "None, so they cannot sign in"}</span>
+          <span className="val wide">
+            {who.sign_in ? <span className="key">{who.sign_in}</span> : "None, so they cannot sign in"}
+            {who.sign_in && mayPutRight && <span className="help">They have not opened this workspace yet.</span>}
+          </span>
         </div>
       </div>
 
@@ -496,6 +578,17 @@ function OnePerson(p: { person: Person; isMe: boolean; projects: Project[]; said
       ) : mode === "change" ? (
         <form onSubmit={submit} noValidate>
           <AccessFields value={access} onChange={(a) => (setAccess(a), setErr(null))} projects={p.projects} isAgent={isAgent} err={err} />
+          {mayPutRight && (
+            <TextField
+              id="a-sign"
+              field="sign_in"
+              label="Sign-in identifier"
+              help="It can be put right until they first open this workspace. After that it stays theirs."
+              value={signIn}
+              onChange={(v) => (setSignIn(v), setErr(null))}
+              err={err}
+            />
+          )}
           {general}
           <div className="actions">
             <button type="submit" className="go" aria-disabled={busy}>
@@ -528,7 +621,7 @@ function OnePerson(p: { person: Person; isMe: boolean; projects: Project[]; said
       ) : (
         <div className="actions">
           <button type="button" id="do-change" className="alt" onClick={() => start("change")}>
-            {isAgent ? "Change its projects" : "Change role or projects"}
+            {isAgent ? "Change its projects" : mayPutRight ? "Change role, projects or sign-in" : "Change role or projects"}
           </button>
           <button type="button" id="do-end" className="lnk" onClick={() => start("end")}>
             End access

@@ -464,7 +464,7 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["ta
     await page.getByRole("link", { name: /^Vera/ }).or(page.locator(".pr").filter({ hasText: vera })).first().click();
     await page.getByRole("heading", { level: 2, name: vera }).waitFor();
     await good(page, "one person");
-    await page.getByRole("button", { name: "Change role or projects" }).click();
+    await page.getByRole("button", { name: /^Change role/ }).click();
     await good(page, "one person, changing their access");
     await page.getByRole("checkbox", { name: /Checkout/ }).uncheck();
     await page.getByRole("button", { name: "Change their access" }).click();

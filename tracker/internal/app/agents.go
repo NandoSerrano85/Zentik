@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,9 +30,10 @@ func (s *Service) AgentBySubject(ctx context.Context, subject string) (AgentActo
 	if err != nil {
 		return AgentActor{}, err
 	}
-	// The database allows an agent's subject in one workspace only. More
-	// than one row means it is a person's, or the rule was lifted.
-	if len(ms) != 1 || ms[0].Member.Kind != domain.Agent {
+	// The database allows an agent's subject in one workspace only. That
+	// somebody named it as a person in another changes nothing here.
+	ms = slices.DeleteFunc(ms, func(m ports.Membership) bool { return m.Member.Kind != domain.Agent })
+	if len(ms) != 1 {
 		return AgentActor{}, domain.NotFoundf(unknownAgent)
 	}
 	return AgentActor{Workspace: ms[0].Workspace, Member: ms[0].Member}, nil
@@ -48,8 +50,17 @@ func (s *Service) AgentBySubject(ctx context.Context, subject string) (AgentActo
 // claim. Renewing locks the claim; done first, it would hold the claim
 // while the request went on to lock the issue, the other way round, and
 // the two would deadlock. Done last, nothing is asked for after it.
+//
+// The agent's own row comes before all of that. While it is held nobody can
+// end the agent's access or take a project from it, so what it could open
+// when the request began, it can open when the request writes.
 func (s *Service) inAgent(ctx context.Context, a AgentActor, fn func(ports.Tx) error) error {
 	return s.store.InWorkspace(ctx, a.Workspace.ID, a.Member.Subject, func(tx ports.Tx) error {
+		if stands, err := tx.StandsStill(a.Member.ID); err != nil {
+			return err
+		} else if !stands {
+			return domain.NotFoundf(unknownAgent)
+		}
 		if err := s.endRunOutClaims(tx); err != nil {
 			return err
 		}
@@ -400,6 +411,9 @@ func (s *Service) ApplyApproved(ctx context.Context, a AgentActor, approver doma
 	}
 	if by == nil {
 		return IssueView{}, domain.Forbiddenf(noApprover)
+	}
+	if err := s.arrive(ctx, &ports.Membership{Workspace: a.Workspace, Member: *by}); err != nil {
+		return IssueView{}, err
 	}
 	var view IssueView
 	err = s.store.InWorkspaceApproved(ctx, a.Workspace.ID, a.Member.Subject, by.ID, func(tx ports.Tx) error {

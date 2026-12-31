@@ -18,7 +18,7 @@ import (
 func TestAddMemberAndSetAccess(t *testing.T) {
 	ctx := t.Context()
 	url := testdb.URL(t)
-	if _, err := postgres.Migrate(ctx, url); err != nil {
+	if _, err := postgres.Migrate(ctx, url, nil); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("ZENTIK_DATABASE_URL", url)
@@ -62,8 +62,8 @@ func TestAddMemberAndSetAccess(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, p := range people {
-			if p.Member.Name == name {
-				if got := access(p.Member); got != want {
+			if p.Name == name {
+				if got := access(p); got != want {
 					t.Fatalf("%s: got %q, want %q", name, got, want)
 				}
 				return
@@ -77,6 +77,13 @@ func TestAddMemberAndSetAccess(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+
+	// Whoever is made an owner has to be able to come in.
+	refused(add("--name", "Nameless", "--role", "owner", "--projects", "all"), "able to sign in")
+	// A word that belongs to no option is a value cut short.
+	refused(add("--name", "Cam", "Lee", "--subject", "dev:cam-"+run, "--role", "member", "--projects", "CHK"), "Lee")
+	refused(set("--name", "Olive Owner", "--projects", "CHK", "PAY"), "PAY")
+	refused(add("--kind", "agent", "--name", "bad\x1b[2J", "--subject", "agent:bad-"+run, "--projects", "all"), "nobody can see")
 
 	cam := []string{"--name", "Cam", "--subject", "dev:cam-" + run}
 	refused(add(append(cam, "--role", "member")...), "--projects")
@@ -99,6 +106,8 @@ func TestAddMemberAndSetAccess(t *testing.T) {
 	is("Cam", "access ended")
 	ok(set("--name", "Cam", "--restore"))
 	is("Cam", "approver, opens CHK, PAY")
+	ok(set("--name", "builder-1", "--projects", " ALL "))
+	is("builder-1", "an agent, opens every project")
 	ok(set("--name", "builder-1", "--projects", "PAY"))
 	is("builder-1", "an agent, opens PAY")
 	refused(set("--name", "Olive Owner", "--end"), "at least one owner")

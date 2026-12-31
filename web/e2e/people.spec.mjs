@@ -109,7 +109,7 @@ test("an owner adds somebody on the People page, and they open one project of tw
   assert.match(await theirs.page.locator(".sub").first().textContent(), new RegExp(`Ask ${team.name}`));
 
   // Given the second project, the switcher is there, with both and no more.
-  await page.getByRole("button", { name: "Change role or projects" }).click();
+  await page.getByRole("button", { name: /^Change role/ }).click();
   await page.getByRole("checkbox", { name: /Payroll/ }).check();
   await page.getByRole("button", { name: "Change their access" }).click();
   await page.locator("#result").waitFor();
@@ -217,7 +217,7 @@ test("the last owner stays", async () => {
   await page.getByRole("button", { name: "End access" }).click();
   await page.getByRole("heading", { name: "End your own access?" }).waitFor();
   await page.getByRole("button", { name: "End access" }).click();
-  await page.getByText("A workspace keeps at least one owner.").waitFor();
+  await page.getByText("A workspace keeps at least one owner who has signed in.").waitFor();
   assert.equal(await page.locator(".pr").count(), 1);
   await context.close();
 });
@@ -272,5 +272,197 @@ test("an error on the form and the keyboard arrive together", async () => {
   await page.getByRole("button", { name: "End access" }).click();
   await page.getByRole("heading", { name: "End your own access?" }).waitFor();
   assert.equal(await on(), "end-head");
+  await context.close();
+});
+
+const openPerson = async (page, team, name) => {
+  await page.goto(`${BASE}/w/${team.slug}/people`);
+  await page.locator(".pr").filter({ hasText: name }).click();
+  await page.getByRole("heading", { level: 2, name }).waitFor();
+};
+// What the page's own session may ask of the tracker.
+const ask = (page, method, path, body) =>
+  page.evaluate(
+    async ([method, path, body]) => {
+      const res = await fetch(`/api/t${path}`, { method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body) });
+      return { status: res.status, body: await res.json() };
+    },
+    [method, path, body],
+  );
+
+test("an identifier typed wrong is put right until it is used", async () => {
+  const { page, context, errors } = await newPage(browser);
+  const team = await freshTeamAs(page, unique("Olive Owner"));
+  const cam = unique("Cam Lee");
+  addMember(team, "person", cam, "dev:mistyped-" + subjectOf(cam).slice(4));
+  await openPerson(page, team, cam);
+  await page.getByText("They have not opened this workspace yet.").waitFor();
+  await page.getByRole("button", { name: "Change role, projects or sign-in" }).click();
+  // Nothing chosen is nothing sent, and it says so.
+  await page.getByRole("button", { name: "Change their access" }).click();
+  await page.getByText("Nothing here is different yet.").waitFor();
+  const field = page.getByLabel("Sign-in identifier");
+  await field.fill(team.subject);
+  await page.getByRole("button", { name: "Change their access" }).click();
+  await page.getByText("Someone in this workspace already has that sign-in identifier.").waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.id), "a-sign", "the keyboard is on what has to be put right");
+  assert.equal(await field.getAttribute("aria-invalid"), "true");
+  await field.fill(subjectOf(cam));
+  await page.getByRole("button", { name: "Change their access" }).click();
+  await page.locator("#result").waitFor();
+  await page.locator(".past .val").filter({ hasText: "dev:mistyped-" }).waitFor();
+
+  const theirs = await newPage(browser);
+  await signIn(theirs.page, cam);
+  await theirs.page.waitForURL(/\/CHE$/);
+  await theirs.context.close();
+  await openPerson(page, team, cam);
+  await page.getByRole("button", { name: "Change role or projects" }).click();
+  assert.equal(await field.count(), 0, "an identifier in use is offered for changing");
+  // The browser itself notes the one that was refused.
+  assert.deepEqual(errors.filter((e) => !e.includes("409")), []);
+  await context.close();
+});
+
+// Two owners have the same person open. The second is told, sees what the
+// first chose, and does not undo it by pressing again.
+test("a form that is behind catches up, and sends only what was changed in it", async () => {
+  const { page, context } = await newPage(browser);
+  const team = await twoProjects(page);
+  const cam = unique("Cam Lee");
+  addMember(team, "person", cam, subjectOf(cam), { projects: "CHE" });
+  await openPerson(page, team, cam);
+  const id = page.url().split("/").at(-1);
+  const path = `/workspaces/${team.slug}/people/${id}`;
+  await page.getByRole("button", { name: /^Change role/ }).click();
+  await page.getByRole("checkbox", { name: /Payroll/ }).check();
+  assert.equal((await ask(page, "PATCH", path, { version: 1, role: "viewer" })).status, 200);
+  await page.getByRole("button", { name: "Change their access" }).click();
+  await page.getByText("access changed since you opened it. Nothing was saved.").waitFor();
+  assert.ok(await page.getByRole("radio", { name: /^Viewer/ }).isChecked(), "the form still shows the role as it was");
+  assert.ok(!(await page.getByRole("checkbox", { name: /Payroll/ }).isChecked()), "a choice made about something else is still made");
+  const sent = page.waitForRequest((r) => r.method() === "PATCH");
+  await page.getByRole("checkbox", { name: /Payroll/ }).check();
+  await page.getByRole("button", { name: "Change their access" }).click();
+  assert.deepEqual((await sent).postDataJSON(), { version: 2, all_projects: false, projects: ["CHE", "PAY"] });
+  await page.locator("#result").waitFor();
+  const now = (await ask(page, "GET", `/workspaces/${team.slug}/people`)).body.people.find((p) => p.id === id);
+  assert.deepEqual([now.role, now.projects], ["viewer", ["CHE", "PAY"]]);
+  await context.close();
+});
+
+test("the history of somebody's access is read a page at a time", async () => {
+  const { page, context } = await newPage(browser);
+  const team = await freshTeamAs(page, unique("Olive Owner"));
+  const cam = unique("Cam Lee");
+  addMember(team, "person", cam, subjectOf(cam));
+  await openPerson(page, team, cam);
+  const path = `/workspaces/${team.slug}/people/${page.url().split("/").at(-1)}`;
+  assert.equal(
+    await page.evaluate(async (path) => {
+      for (let v = 1; v <= 51; v++) {
+        const res = await fetch(`/api/t${path}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ version: v, role: v % 2 ? "viewer" : "member" }) });
+        if (!res.ok) return v;
+      }
+      return 0;
+    }, path),
+    0,
+  );
+  await page.reload();
+  const entries = page.locator(".entry");
+  await entries.first().waitFor();
+  assert.equal(await entries.count(), 50);
+  await page.getByRole("button", { name: "Show older changes" }).click();
+  await page.getByText(`added ${cam}`).waitFor();
+  assert.equal(await entries.count(), 52);
+  assert.equal(await page.getByRole("button", { name: "Show older changes" }).count(), 0);
+  // One that cannot be read says so, and can be asked for again.
+  await page.route("**/history", (r) => r.abort());
+  await page.reload();
+  await page.locator(".detail .err").waitFor();
+  await page.unroute("**/history");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await entries.first().waitFor();
+  await context.close();
+});
+
+test("Escape does not throw away what was typed", async () => {
+  const { page, context } = await newPage(browser);
+  const team = await freshTeamAs(page, unique("Olive Owner"));
+  await page.goto(`${BASE}/w/${team.slug}/people/new`);
+  const name = page.getByLabel("Name", { exact: true });
+  await name.fill("Cam");
+  await name.press("Escape");
+  await page.waitForTimeout(150);
+  assert.match(page.url(), /\/people\/new$/);
+  assert.equal(await name.inputValue(), "Cam");
+  await name.fill("");
+  await name.press("Escape");
+  await page.waitForURL(/\/people$/);
+  await context.close();
+});
+
+// An open page learns what became of its reader the next time it looks.
+test("a page that is open follows a change of role, and leaves when access ends", async () => {
+  const { page, context } = await newPage(browser);
+  const team = await twoProjects(page);
+  const cam = unique("Cam Lee");
+  addMember(team, "person", cam, subjectOf(cam));
+  const theirs = await newPage(browser);
+  await signIn(theirs.page, cam);
+  await theirs.page.getByRole("link", { name: "Write an issue" }).waitFor();
+  const id = (await ask(page, "GET", `/workspaces/${team.slug}/people`)).body.people.find((p) => p.name === cam).id;
+  const change = async (body) => assert.equal((await ask(page, "PATCH", `/workspaces/${team.slug}/people/${id}`, body)).status, 200);
+  const looks = () => theirs.page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+
+  await page.goto(`${BASE}${team.base}/CHE-1`);
+  await page.locator("#chg-holder").click();
+  await page.getByLabel("Who should hold it").selectOption({ label: cam });
+  await page.locator("form:has(#holder) button[type=submit]").click();
+  await page.locator('[data-key="CHE-1"] .s').filter({ hasText: "Next for" }).waitFor();
+  await change({ version: 1, role: "viewer" });
+  await looks();
+  await theirs.page.getByText("You can read this project and not change it.").waitFor();
+  assert.equal(await theirs.page.getByRole("link", { name: "Write an issue" }).count(), 0);
+  // What they hold stays with them, and everybody can see that it is stuck.
+  await page.reload();
+  await page.getByText(`${cam}, who can no longer work on it`).waitFor();
+  await page.locator('[data-key="CHE-1"]').filter({ hasText: "who cannot work on it" }).waitFor();
+
+  await change({ version: 2, all_projects: false, projects: ["PAY"] });
+  await looks();
+  await theirs.page.waitForURL(/\/PAY$/);
+  await change({ version: 3, ended: true });
+  await looks();
+  await theirs.page.waitForURL(/\/start/);
+  await theirs.context.close();
+  await context.close();
+});
+
+test("what an agent proposed cannot be approved once the agent has lost access, and can be rejected", async () => {
+  const { page, context } = await newPage(browser);
+  const team = await twoProjects(page);
+  const agent = await startAgent(team, "planner");
+  try {
+    await agent.ok("propose_change", { kind: "close", issue: "CHE-1", reason: "A duplicate." });
+    await page.goto(BASE + team.base);
+    await page.locator(".qr").filter({ hasText: "CHE-1" }).click();
+    await page.getByRole("button", { name: "Reject with a note" }).waitFor();
+    assert.equal(await page.locator(".detail .go").count(), 1, "it can be approved before");
+    const id = (await ask(page, "GET", `/workspaces/${team.slug}/people`)).body.people.find((p) => p.name === "planner").id;
+    assert.equal((await ask(page, "PATCH", `/workspaces/${team.slug}/people/${id}`, { version: 1, all_projects: false, projects: ["PAY"] })).status, 200);
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.getByText("planner can no longer open a project this is in").waitFor();
+    assert.equal(await page.locator(".detail .go").count(), 0, "an approval that would be refused is offered");
+    assert.equal((await ask(page, "PATCH", `/workspaces/${team.slug}/people/${id}`, { version: 2, ended: true })).status, 200);
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.getByText("access has ended, so this can no longer be made.").waitFor();
+    await page.getByRole("button", { name: "Reject with a note" }).click();
+    await page.getByLabel(/do instead/).fill("No longer needed.");
+    await page.getByRole("button", { name: "Reject and send" }).click();
+    await page.locator(".detail .status-line").waitFor();
+  } finally {
+    agent.stop();
+  }
   await context.close();
 });

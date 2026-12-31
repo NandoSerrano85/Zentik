@@ -196,10 +196,13 @@ func issue(v app.IssueView) issueJSON {
 	for _, b := range v.Blockers {
 		out.Blockers = append(out.Blockers, blockerJSON{Key: b.Key, Title: b.Title, Status: string(b.Status)})
 	}
-	e, c := v.Events, v.Comments
+	// An entry is numbered within its issue. The table's own ids are counted
+	// over every workspace, and would tell how busy the others are.
+	e, c, n := v.Events, v.Comments, 0
 	for len(e) > 0 || len(c) > 0 {
 		if len(c) == 0 || (len(e) > 0 && !e[0].At.After(c[0].At)) {
-			out.History = append(out.History, historyJSON{Type: "event", ID: "e" + strconv.FormatInt(e[0].ID, 10), ActorID: ptr(e[0].ActorID), GitHubLogin: e[0].GitHubLogin, Kind: e[0].Kind, Changes: e[0].Changes, At: e[0].At,
+			n++
+			out.History = append(out.History, historyJSON{Type: "event", ID: "e" + strconv.Itoa(n), ActorID: ptr(e[0].ActorID), GitHubLogin: e[0].GitHubLogin, Kind: e[0].Kind, Changes: e[0].Changes, At: e[0].At,
 				ApproverID: e[0].ApproverID, ProposalID: e[0].ProposalID})
 			e = e[1:]
 		} else {

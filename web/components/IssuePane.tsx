@@ -2,6 +2,7 @@
 
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
+import { projectOf } from "@/lib/access";
 import { PRIORITIES, STATUSES, STATUS_LABEL, claimLeft, holderPhrase, parseCriteria, plural, priorityAction, priorityLabel, pullRequestPhrase, statusAction, whenPhrase } from "@/lib/format";
 import { type Line, tell } from "@/lib/history";
 import { proposalLines } from "@/lib/proposals";
@@ -194,7 +195,7 @@ export function IssuePane(p: Props) {
           <span className="g" aria-hidden="true" />
           <span className="lb">Held by</span>
           <span className="val">
-            {holderPhrase(holder, base.status, p.hasAgents)}
+            {holderPhrase(holder, base.status, p.hasAgents, projectOf(p.issueKey))}
             {agent && full?.claim?.expires_at && <ClaimMeter expiresAt={full.claim.expires_at} />}
           </span>
           {change("holder", "who holds it")}

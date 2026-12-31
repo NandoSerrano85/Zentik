@@ -81,19 +81,19 @@ func (t *txStore) RunOutClaims(now time.Time) ([]ports.RunOut, error) {
 	return out, rows.Err()
 }
 
-func (t *txStore) EndingClaims(fn func() error) error {
-	via := func(source string) error {
-		_, err := t.tx.Exec(t.ctx, `SELECT set_config('app.via', $1, true)`, source)
+func (t *txStore) EndingClaims(now time.Time, fn func() error) error {
+	via := func(source, at string) error {
+		_, err := t.tx.Exec(t.ctx, `SELECT set_config('app.via', $1, true), set_config('app.now', $2, true)`, source, at)
 		return err
 	}
-	if err := via("expiry"); err != nil {
+	if err := via("expiry", now.UTC().Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
 	// When fn fails, the transaction ends with it, and app.via with that.
 	if err := fn(); err != nil {
 		return err
 	}
-	return via("")
+	return via("", "")
 }
 
 // EndClaimIfRunOut asks again as it deletes: a claim renewed since it was

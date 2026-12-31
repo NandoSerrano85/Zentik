@@ -3,7 +3,7 @@
 // would refuse.
 
 import type { Line, Tellers, Told } from "./history.ts";
-import type { AccessEvent, Member, Person, Project, Role } from "./types.ts";
+import type { AccessEvent, Member, Person, Project, Proposal, Role } from "./types.ts";
 
 export const ROLES: Role[] = ["viewer", "member", "approver", "owner"];
 
@@ -25,7 +25,7 @@ export function projectOf(issueKey: string): string {
 
 // Whom an issue can be given to: a person who edits, and opens its project.
 export function holdersFor(members: Iterable<Member>, project: string): Member[] {
-  return [...members].filter((m) => m.kind === "person" && !m.ended && mayEdit(m) && (m.projects ?? []).includes(project));
+  return [...members].filter((m) => m.kind === "person" && mayHold(m, project));
 }
 
 export function owners(members: Member[]): string[] {
@@ -46,11 +46,28 @@ export function opensPhrase(p: Pick<Person, "all_projects" | "projects">, projec
   return p.projects.map((key) => projects.find((x) => x.key === key)?.name ?? key).join(", ") || "None";
 }
 
-const ACCESS_LABEL: Record<string, string> = { role: "Role", projects: "Projects" };
+// Whether somebody who holds an issue can still work on it. An agent that
+// cannot is made to let go; a person keeps it until somebody hands it on.
+export function mayHold(m: Member, project: string): boolean {
+  return !m.ended && mayEdit(m) && (m.projects ?? []).includes(project);
+}
+
+// Why what an agent proposed can no longer be made, or "". Its approver is
+// told before they press, not after: a refused approval is spent.
+export function agentIsOut(p: Proposal, members: Iterable<Member>): string {
+  const agent = [...members].find((m) => m.kind === "agent" && m.name === p.agent);
+  if (!agent) return "";
+  if (agent.ended) return `${agent.name}\u2019s access has ended, so this can no longer be made.`;
+  const touched = [p.project, p.issue && projectOf(p.issue), p.blocker && projectOf(p.blocker)].filter((x): x is string => !!x);
+  return touched.every((x) => (agent.projects ?? []).includes(x)) ? "" : `${agent.name} can no longer open a project this is in, so it can no longer be made.`;
+}
+
+const ACCESS_LABEL: Record<string, string> = { role: "Role", projects: "Projects", sign_in: "Sign-in" };
 
 function valueOf(field: string, v: unknown): string {
   const text = String(v ?? "");
   if (field === "role") return ROLE_LABEL[text as Role] ?? text;
+  if (field === "sign_in") return text;
   return text === "every project" ? "Every project" : text;
 }
 
