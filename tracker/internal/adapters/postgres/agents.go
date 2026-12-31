@@ -96,10 +96,10 @@ func (t *txStore) EndingClaims(now time.Time, fn func() error) error {
 	return via("", "")
 }
 
-// EndClaimIfRunOut asks again as it deletes: a claim renewed since it was
+// LockRunOutClaim asks again as it locks: a claim renewed since it was
 // listed has a later end, and stays.
-func (t *txStore) EndClaimIfRunOut(issueID string, now time.Time) (bool, error) {
-	tag, err := t.tx.Exec(t.ctx, `DELETE FROM claims WHERE workspace_id = $1 AND issue_id = $2 AND NOT paused AND expires_at <= $3`, t.ws, issueID, now)
+func (t *txStore) LockRunOutClaim(issueID string, now time.Time) (bool, error) {
+	tag, err := t.tx.Exec(t.ctx, `SELECT 1 FROM claims WHERE workspace_id = $1 AND issue_id = $2 AND NOT paused AND expires_at <= $3 FOR UPDATE`, t.ws, issueID, now)
 	return err == nil && tag.RowsAffected() == 1, translate(err)
 }
 

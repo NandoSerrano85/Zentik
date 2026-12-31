@@ -83,17 +83,23 @@ export function useNow(): Date | null {
   return now;
 }
 
+// What a form carries while it holds something somebody typed, and whether
+// one on the screen does. Nothing takes such a form away by itself.
+export const begun = (yes: unknown) => (yes ? "" : undefined);
+export const holdsText = () => document.querySelector(".detail [data-begun]") !== null;
+
 // Moving between panes. The address changes at once, nothing is fetched
 // before the pane shows, and the keyboard follows once the pane asked for is
 // the one on screen. Any other change of address leaves the request waiting.
 export function useGo(): (path: string, focus: string) => void {
   const pathname = usePathname();
+  const focusOn = (what: string) => (document.querySelector<HTMLElement>(what) ?? document.querySelector<HTMLElement>(".list .row"))?.focus();
   const focusAfter = useRef<{ path: string; focus: string } | null>(null);
   useEffect(() => {
     const want = focusAfter.current;
     if (!want || want.path !== pathname) return;
     focusAfter.current = null;
-    (document.querySelector<HTMLElement>(want.focus) ?? document.querySelector<HTMLElement>(".list .row"))?.focus();
+    focusOn(want.focus);
   }, [pathname]);
   // A page answers presses a moment before the router watches the address. An
   // address changed in between is one nothing follows: it would read right and
@@ -110,6 +116,8 @@ export function useGo(): (path: string, focus: string) => void {
     return () => clearTimeout(t);
   }, []);
   return useCallback((path: string, focus: string) => {
+    // Already there: the address will not change, and nothing would follow.
+    if (!held.current && window.location.pathname === path) return focusOn(focus);
     focusAfter.current = { path, focus };
     if (ready.current) window.history.pushState(null, "", path);
     else held.current = path;

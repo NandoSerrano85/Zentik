@@ -406,6 +406,44 @@ func TestASignInCanBePutRightUntilItIsUsed(t *testing.T) {
 	}
 }
 
+// A tracker from before roles let people in and did not say so. What they
+// wrote says it: their row is theirs, and stays so.
+func TestASignInIsNotPutRightOnceTheyHaveWritten(t *testing.T) {
+	s := open(t)
+	tn := fill(t, s)
+	const right = `UPDATE members SET subject = 'put right' WHERE id = $1`
+	if err := actingAs(s, tn.ws, tn.owner, func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), `UPDATE members SET role = 'approver' WHERE id = $1`, tn.plain)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for what, c := range map[string]struct {
+		sql  string
+		args []any
+	}{
+		"a comment":          {`INSERT INTO comments (workspace_id, issue_id, author_id, body) VALUES ($1, $2, $3, 'Hello')`, []any{tn.ws, tn.issue, tn.plain}},
+		"a change":           {`INSERT INTO events (workspace_id, issue_id, actor_id, kind) VALUES ($1, $2, $3, 'changed')`, []any{tn.ws, tn.issue, tn.plain}},
+		"an approval":        {`INSERT INTO events (workspace_id, issue_id, actor_id, approver_id, proposal_id, kind) VALUES ($1, $2, $3, $4, 'chg_right', 'changed')`, []any{tn.ws, tn.issue, tn.person, tn.plain}},
+		"a change of access": {`INSERT INTO member_events (workspace_id, member_id, actor_id, kind) VALUES ($1, $2, $3, 'changed')`, []any{tn.ws, tn.agent, tn.plain}},
+	} {
+		err := actingAs(s, tn.ws, tn.owner, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(context.Background(), c.sql, c.args...); err != nil {
+				return fmt.Errorf("%s: %v", c.sql, err)
+			}
+			_, err := tx.Exec(context.Background(), right, tn.plain)
+			return err
+		})
+		if code(err) != insufficientPrivilege {
+			t.Errorf("a sign-in with %s to its name was given to somebody else: %v", what, err)
+		}
+	}
+	// What others wrote is not in the way.
+	if n, err := try(s, tn.ws, tn.owner, right, tn.plain); err != nil || n != 1 {
+		t.Errorf("a sign-in never used was not put right: %d rows, error %v", n, err)
+	}
+}
+
 // Who is here is for those who are. The workspace's id alone, which is in
 // the address GitHub is given, finds nobody.
 func TestOnlySomebodyInsideReadsWhoIsHere(t *testing.T) {
@@ -426,6 +464,18 @@ func TestOnlySomebodyInsideReadsWhoIsHere(t *testing.T) {
 	for who, subject := range map[string]string{"a viewer": tn.viewer, "an agent": tn.builder} {
 		if n := number(t, s, tn.ws, subject, others); n != 7 {
 			t.Errorf("%s read %d other members, want 7", who, n)
+		}
+	}
+	// So it is with the workspace's own row, and nobody at all reads what
+	// GitHub has delivered.
+	for subject, want := range map[string]int{"a stranger": 0, "": 0, tn.member: 0, tn.viewer: 1, tn.builder: 1} {
+		if n := number(t, s, tn.ws, subject, `SELECT count(*) FROM workspaces`); n != want {
+			t.Errorf("%q read %d workspaces, want %d", subject, n, want)
+		}
+	}
+	for _, subject := range []string{"a stranger", tn.member, tn.owner} {
+		if n := number(t, s, tn.ws, subject, `SELECT count(*) FROM github_deliveries`); n != 0 {
+			t.Errorf("%s read %d deliveries", subject, n)
 		}
 	}
 }
@@ -500,32 +550,43 @@ func TestAWorkspaceKeepsAnOwner(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var wg sync.WaitGroup
-	errs := make([]error, 2)
-	for k, subject := range []string{tn.owner, second} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			errs[k] = actingAs(s, tn.ws, subject, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(ctx, `UPDATE members SET role = 'viewer' WHERE subject = $1`, subject); err != nil {
+	for _, set := range []string{`ended_at = now()`, `role = 'viewer'`} {
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		for k, subject := range []string{tn.owner, second} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				errs[k] = actingAs(s, tn.ws, subject, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, `UPDATE members SET `+set+` WHERE subject = $1`, subject); err != nil {
+						return err
+					}
+					// Not over yet when the other one asks.
+					_, err := tx.Exec(ctx, `SELECT pg_sleep(0.3)`)
 					return err
-				}
-				// Not over yet when the other one asks.
-				_, err := tx.Exec(ctx, `SELECT pg_sleep(0.3)`)
+				})
+			}()
+		}
+		wg.Wait()
+		if (errs[0] == nil) == (errs[1] == nil) {
+			t.Errorf("two owners at once, %s: %v and %v, want one refused", set, errs[0], errs[1])
+		}
+		n := 0
+		for _, subject := range []string{tn.owner, second} {
+			n += number(t, s, tn.ws, subject, `SELECT (coalesce(app_role(), '') = 'owner')::int`)
+		}
+		if n != 1 {
+			t.Errorf("%s: the workspace has %d owners left", set, n)
+		}
+		// Whoever is left has the other back for the next round.
+		for _, subject := range []string{tn.owner, second} {
+			if err := actingAs(s, tn.ws, subject, func(tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `UPDATE members SET ended_at = NULL WHERE ended_at IS NOT NULL AND app_role() = 'owner'`)
 				return err
-			})
-		}()
-	}
-	wg.Wait()
-	if (errs[0] == nil) == (errs[1] == nil) {
-		t.Errorf("two owners stepped down at once: %v and %v, want one refused", errs[0], errs[1])
-	}
-	n := 0
-	for _, subject := range []string{tn.owner, second} {
-		n += number(t, s, tn.ws, subject, `SELECT (app_role() = 'owner')::int`)
-	}
-	if n != 1 {
-		t.Errorf("the workspace has %d owners left", n)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 
@@ -537,6 +598,10 @@ func TestTheEndOfAClaimWritesNothingElse(t *testing.T) {
 	tn := fillSplit(t, s)
 	if err := actingAs(s, tn.ws, tn.owner, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE issues SET status = 'in_progress' WHERE id = $1`, tn.issue); err != nil {
+			return err
+		}
+		// Nobody's claim is on this one: a person works on it.
+		if _, err := tx.Exec(ctx, `UPDATE issues SET status = 'in_progress' WHERE id = $1`, tn.other); err != nil {
 			return err
 		}
 		// This one's time has passed; that of the one in PAY has not.
@@ -584,8 +649,11 @@ func TestTheEndOfAClaimWritesNothingElse(t *testing.T) {
 		args []any
 	}{
 		"move it to Done":             {`UPDATE issues SET status = 'done' WHERE id = $1`, []any{tn.issue}},
-		"change its title with it":    {`UPDATE issues SET status = 'ready', title = 'Changed' WHERE id = $1`, []any{tn.issue}},
-		"move an issue that is Ready": {`UPDATE issues SET status = 'ready' WHERE id = $1`, []any{tn.free}},
+		"change its title with it":    {`UPDATE issues SET status = 'ready', version = version + 1, title = 'Changed' WHERE id = $1`, []any{tn.issue}},
+		"move it by two versions":     {`UPDATE issues SET status = 'ready', version = version + 2 WHERE id = $1`, []any{tn.issue}},
+		"move an issue that is Ready": {`UPDATE issues SET status = 'ready', version = version + 1 WHERE id = $1`, []any{tn.free}},
+		"move a person's issue":       {`UPDATE issues SET status = 'ready', version = version + 1 WHERE id = $1`, []any{tn.other}},
+		"say it of a person's issue":  {`INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes) VALUES ($1, $2, $3, 'expired', $4)`, []any{tn.ws, tn.other, tn.agent, "[" + held + "]"}},
 		"say it in a person's name":   {`INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes) VALUES ($1, $2, $3, 'expired', $4)`, []any{tn.ws, tn.issue, tn.person, "[" + strings.Replace(held, tn.agent, tn.person, 1) + "]"}},
 		"say it of another agent":     {`INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes) VALUES ($1, $2, $3, 'expired', $4)`, []any{tn.ws, tn.issue, tn.spare, "[" + held + "]"}},
 		"say something else with it":  {`INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes) VALUES ($1, $2, $3, 'expired', $4)`, []any{tn.ws, tn.issue, tn.agent, "[" + held + `,{"field": "title", "old": "a", "new": "b"}]`}},
@@ -604,20 +672,33 @@ func TestTheEndOfAClaimWritesNothingElse(t *testing.T) {
 		}
 	}
 	// A claim whose time has not passed stays, and so does one that waits
-	// for a person's answer.
-	for _, set := range []string{`expires_at = now() + interval '1 minute'`, `paused = true`} {
-		err := actingAs(s, tn.ws, tn.owner, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `UPDATE claims SET `+set+` WHERE issue_id = $1`, tn.issue); err != nil {
-				return fmt.Errorf("%s: %v", set, err)
+	// for a person's answer. Nor is the issue moved or its history written
+	// for one of those, or for one that is gone.
+	for _, before := range []string{`UPDATE claims SET expires_at = now() + interval '1 minute' WHERE issue_id = $1`, `UPDATE claims SET paused = true WHERE issue_id = $1`, `DELETE FROM claims WHERE issue_id = $1`} {
+		for what, c := range map[string]struct {
+			sql  string
+			args []any
+		}{
+			"the claim was ended":  {`DELETE FROM claims WHERE issue_id = $1`, []any{tn.issue}},
+			"the issue was moved":  {`UPDATE issues SET status = 'ready', version = version + 1 WHERE id = $1`, []any{tn.issue}},
+			"history was given it": {`INSERT INTO events (workspace_id, issue_id, actor_id, kind, changes) VALUES ($1, $2, $3, 'expired', $4)`, []any{tn.ws, tn.issue, tn.agent, "[" + held + "]"}},
+		} {
+			if strings.HasPrefix(before, "DELETE") && strings.HasPrefix(c.sql, "DELETE") {
+				continue // there is nothing left to refuse
 			}
-			if _, err := tx.Exec(ctx, `SELECT set_config('app.via', 'expiry', true)`); err != nil {
+			err := actingAs(s, tn.ws, tn.owner, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, before, tn.issue); err != nil {
+					return fmt.Errorf("%s: %v", before, err)
+				}
+				if _, err := tx.Exec(ctx, `SELECT set_config('app.via', 'expiry', true)`); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, c.sql, c.args...)
 				return err
+			})
+			if code(err) != insufficientPrivilege {
+				t.Errorf("after %q %s as if it had run out: %v", before, what, err)
 			}
-			_, err := tx.Exec(ctx, `DELETE FROM claims WHERE issue_id = $1`, tn.issue)
-			return err
-		})
-		if code(err) != insufficientPrivilege {
-			t.Errorf("a claim with %s was ended as if it had run out: %v", set, err)
 		}
 	}
 	// And it opens no project to the viewer who noticed.
@@ -827,7 +908,7 @@ func TestThePeopleFromBeforeRolesKeepWhatTheyHad(t *testing.T) {
 	if _, err := conn.Exec(ctx, `
 		INSERT INTO workspaces (id, slug, name) VALUES ('00000000-0000-4000-8000-000000000001', 'one', 'One'), ('00000000-0000-4000-8000-000000000002', 'two', 'Two'), ('00000000-0000-4000-8000-000000000003', 'six', 'Six');
 		INSERT INTO members (workspace_id, kind, name, subject, approver, created_at) VALUES
-			('00000000-0000-4000-8000-000000000001', 'person', 'Maker', 'maker', true, '2026-12-01'),
+			('00000000-0000-4000-8000-000000000001', 'person', E'Ma\x1b[2Jker', 'maker', true, '2026-12-01'),
 			('00000000-0000-4000-8000-000000000001', 'person', 'Early', 'early', false, '2026-11-01'),
 			('00000000-0000-4000-8000-000000000001', 'person', 'Named', 'named', true, '2026-12-02'),
 			('00000000-0000-4000-8000-000000000001', 'person', 'Unsigned', NULL, false, '2026-12-03'),
@@ -848,19 +929,19 @@ func TestThePeopleFromBeforeRolesKeepWhatTheyHad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"Alone: owner, approves, opens all", "builder: none, opens all", "Early: member, opens all", "Imported: member, opens all", "Maker: owner, approves, opens all", "Named: approver, approves, opens all", "Unsigned: member, opens all"}
+	want := []string{"Alone: owner, approves, opens all", "builder: none, opens all", "Early: member, opens all", "Imported: member, opens all", "Ma\x1b[2Jker: owner, approves, opens all", "Named: approver, approves, opens all", "Unsigned: member, opens all"}
 	sort.Strings(got)
 	sort.Strings(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
 	// Whoever runs it reads who the owners are, and where there is none.
-	if want := []string{"workspace one: its owner is Maker", "workspace six: no owner, because nobody in it can sign in", "workspace two: its owner is Alone"}; !slices.Equal(said, want) {
+	if want := []string{`workspace one: its owner is "Ma\u001b[2Jker"`, "workspace six: no owner, because nobody in it can sign in", `workspace two: its owner is "Alone"`}; !slices.Equal(said, want) {
 		t.Errorf("said %q\nwant %q", said, want)
 	}
 	// Everybody who could sign in is taken to have done so.
 	var signedIn string
-	if err := conn.QueryRow(ctx, `SELECT string_agg(name, ' ' ORDER BY name) FROM members WHERE signed_in_at IS NOT NULL`).Scan(&signedIn); err != nil || signedIn != "Alone Early Maker Named" {
+	if err := conn.QueryRow(ctx, `SELECT string_agg(name, ' ' ORDER BY name) FROM members WHERE signed_in_at IS NOT NULL`).Scan(&signedIn); err != nil || signedIn != "Alone Early Ma\x1b[2Jker Named" {
 		t.Errorf("signed in: %q, error %v", signedIn, err)
 	}
 	var forced bool

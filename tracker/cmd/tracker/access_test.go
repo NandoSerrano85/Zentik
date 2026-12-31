@@ -3,6 +3,8 @@ package main
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -114,6 +116,30 @@ func TestAddMemberAndSetAccess(t *testing.T) {
 
 	// A name is one member's alone, so the command cannot end the wrong one's.
 	refused(add("--name", "CAM", "--subject", "dev:other-"+run, "--role", "viewer", "--projects", "all"), "name")
+
+	// A command is the operator's doing. Whoever it names has not come in by
+	// it: their identifier can still be put right, and an owner nobody has
+	// seen does not let the last one go.
+	ok(add("--name", "Second", "--subject", "dev:second-"+run, "--role", "owner", "--projects", "all"))
+	second := []string{"--workspace", ws.Slug, "--as", "dev:second-" + run}
+	ok(gateReport(ctx, second))
+	ok(addMember(ctx, append(slices.Clone(second), "--name", "Dee", "--role", "viewer", "--projects", "CHK")))
+	ok(setAccess(ctx, append(slices.Clone(second), "--name", "Dee", "--role", "member")))
+	ok(linkRepository(ctx, append(slices.Clone(second), "--project", "CHK", "--repository", "acme/checkout-"+run)))
+	file := filepath.Join(t.TempDir(), "github")
+	ok(os.WriteFile(file, []byte(hex.EncodeToString(append(raw, make([]byte, 32)...))), 0o600))
+	t.Setenv("ZENTIK_GITHUB_WEBHOOK_SECRET_FILE", file)
+	ok(webhookSecret(ctx, second))
+	people, err := svc.People(ctx, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range people {
+		if p.SignedIn != (p.Name == "Olive Owner") {
+			t.Errorf("%s: signed in %v, and only Olive came in", p.Name, p.SignedIn)
+		}
+	}
+	refused(set("--name", "Olive Owner", "--end"), "at least one owner")
 
 	// Somebody who is no owner is not obeyed, though they can name one.
 	base = []string{"--workspace", ws.Slug, "--as", "dev:cam-" + run}

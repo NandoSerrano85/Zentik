@@ -36,6 +36,7 @@ var calls = map[string]request{
 	"POST /v1/workspaces/{workspace}/projects/{project}/imports/jira-csv": {path: "{ws}/projects/CHK/imports/jira-csv", csv: "Summary,Issue key,Status\nPlanted,OLD-1,Done\n"},
 	"GET /v1/workspaces/{workspace}/issues/{issue}":                       {path: "{ws}/issues/CHK-1"},
 	"PATCH /v1/workspaces/{workspace}/issues/{issue}":                     {path: "{ws}/issues/CHK-1", body: map[string]any{"version": 1, "title": "Planted", "status": "done"}},
+	"GET /v1/workspaces/{workspace}/proposals/{proposal}":                 {path: "{ws}/proposals/chg_planted"},
 	"PUT /v1/workspaces/{workspace}/issues/{issue}/blockers/{blocker}":    {path: "{ws}/issues/CHK-1/blockers/CHK-3"},
 	"DELETE /v1/workspaces/{workspace}/issues/{issue}/blockers/{blocker}": {path: "{ws}/issues/CHK-2/blockers/CHK-1"},
 	"POST /v1/workspaces/{workspace}/issues/{issue}/comments":             {path: "{ws}/issues/CHK-1/comments", body: map[string]any{"text": "Planted"}},

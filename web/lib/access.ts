@@ -3,7 +3,7 @@
 // would refuse.
 
 import type { Line, Tellers, Told } from "./history.ts";
-import type { AccessEvent, Member, Person, Project, Proposal, Role } from "./types.ts";
+import type { AccessEvent, Member, Person, Project, Role } from "./types.ts";
 
 export const ROLES: Role[] = ["viewer", "member", "approver", "owner"];
 
@@ -37,7 +37,7 @@ export function anyOf(names: string[]): string {
   return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`;
 }
 
-export function roleOf(p: Pick<Person, "role">): string {
+export function roleOf(p: { role?: Role | null }): string {
   return p.role ? ROLE_LABEL[p.role] : "Agent";
 }
 
@@ -50,16 +50,6 @@ export function opensPhrase(p: Pick<Person, "all_projects" | "projects">, projec
 // cannot is made to let go; a person keeps it until somebody hands it on.
 export function mayHold(m: Member, project: string): boolean {
   return !m.ended && mayEdit(m) && (m.projects ?? []).includes(project);
-}
-
-// Why what an agent proposed can no longer be made, or "". Its approver is
-// told before they press, not after: a refused approval is spent.
-export function agentIsOut(p: Proposal, members: Iterable<Member>): string {
-  const agent = [...members].find((m) => m.kind === "agent" && m.name === p.agent);
-  if (!agent) return "";
-  if (agent.ended) return `${agent.name}\u2019s access has ended, so this can no longer be made.`;
-  const touched = [p.project, p.issue && projectOf(p.issue), p.blocker && projectOf(p.blocker)].filter((x): x is string => !!x);
-  return touched.every((x) => (agent.projects ?? []).includes(x)) ? "" : `${agent.name} can no longer open a project this is in, so it can no longer be made.`;
 }
 
 const ACCESS_LABEL: Record<string, string> = { role: "Role", projects: "Projects", sign_in: "Sign-in" };

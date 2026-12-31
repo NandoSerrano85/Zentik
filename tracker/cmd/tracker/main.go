@@ -383,7 +383,7 @@ func addMember(ctx context.Context, args []string) error {
 	}
 	defer store.Close()
 	svc := app.New(store, nil)
-	actor, err := svc.ActorIn(ctx, domain.Identity{Subject: *as}, *workspace)
+	actor, err := svc.ActorNamed(ctx, *as, *workspace)
 	if err != nil {
 		return err
 	}
@@ -471,7 +471,7 @@ func setAccess(ctx context.Context, args []string) error {
 	}
 	defer store.Close()
 	svc := app.New(store, nil)
-	actor, err := svc.ActorIn(ctx, domain.Identity{Subject: *as}, *workspace)
+	actor, err := svc.ActorNamed(ctx, *as, *workspace)
 	if err != nil {
 		return err
 	}
@@ -552,7 +552,7 @@ func linkRepository(ctx context.Context, args []string) error {
 	}
 	defer store.Close()
 	svc := app.New(store, nil)
-	actor, err := svc.ActorIn(ctx, domain.Identity{Subject: *as}, *workspace)
+	actor, err := svc.ActorNamed(ctx, *as, *workspace)
 	if err != nil {
 		return err
 	}
@@ -599,7 +599,7 @@ func webhookSecret(ctx context.Context, args []string) error {
 		return err
 	}
 	defer store.Close()
-	actor, err := app.New(store, nil).ActorIn(ctx, domain.Identity{Subject: *as}, *workspace)
+	actor, err := app.New(store, nil).ActorNamed(ctx, *as, *workspace)
 	if err != nil {
 		return err
 	}
@@ -628,7 +628,7 @@ func gateReport(ctx context.Context, args []string) error {
 	}
 	defer store.Close()
 	svc := app.New(store, nil)
-	actor, err := svc.ActorIn(ctx, domain.Identity{Subject: *as}, *workspace)
+	actor, err := svc.ActorNamed(ctx, *as, *workspace)
 	if err != nil {
 		return err
 	}

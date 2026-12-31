@@ -6,7 +6,7 @@ import { ApiError, api } from "@/lib/client";
 import { PRIORITIES, PRIORITY_LABEL, parseCriteria } from "@/lib/format";
 import type { Issue, Priority } from "@/lib/types";
 
-import { StopIcon } from "./bits";
+import { StopIcon, begun } from "./bits";
 
 // Write an issue: get a clear issue down fast, with acceptance criteria as
 // their own field.
@@ -44,12 +44,13 @@ export function NewIssuePane(p: { apiPath: string; hasAgents: boolean; onCreated
   const says = (field: string) =>
     err?.field === field ? (
       <p id={`n-${field}-err`} className="err" role="alert">
+        <StopIcon />
         {err.message}
       </p>
     ) : null;
 
   return (
-    <form onSubmit={submit} noValidate>
+    <form onSubmit={submit} noValidate data-begun={begun(title || description || criteria)}>
       <h2 id="pane-head" className="head" tabIndex={-1}>
         Write an issue
       </h2>

@@ -35,6 +35,8 @@ UPDATE members m SET all_projects = true,
   ELSE 'member' END;
 -- Whoever runs this is told who that is, and of any workspace where nobody
 -- can sign in, which has no owner and which nobody could open before either.
+-- A name goes out quoted: one from before names were checked may hold what a
+-- terminal would obey.
 ALTER TABLE workspaces NO FORCE ROW LEVEL SECURITY;
 DO $$
 DECLARE w record;
@@ -44,7 +46,7 @@ BEGIN
     IF w.name IS NULL THEN
       RAISE NOTICE 'workspace %: no owner, because nobody in it can sign in', w.slug;
     ELSE
-      RAISE NOTICE 'workspace %: its owner is %', w.slug, w.name;
+      RAISE NOTICE 'workspace %: its owner is %', w.slug, to_json(w.name);
     END IF;
   END LOOP;
 END $$;
@@ -162,6 +164,13 @@ CREATE POLICY owners_read ON member_events AS RESTRICTIVE
 -- only the workspace's id, finds nobody but themselves.
 CREATE POLICY only_from_inside ON members AS RESTRICTIVE
   USING (CASE WHEN subject = app_subject() OR app_via() IN ('access', 'github') THEN true ELSE (SELECT is_here()) END);
+-- So it is with the workspace itself. What GitHub has delivered is read and
+-- written by a delivery, and by nobody else.
+CREATE POLICY only_from_inside ON workspaces AS RESTRICTIVE FOR SELECT
+  USING (app_via() IN ('access', 'github')
+         OR EXISTS (SELECT 1 FROM members m WHERE m.workspace_id = workspaces.id AND m.subject = app_subject() AND m.ended_at IS NULL));
+CREATE POLICY only_from_github ON github_deliveries AS RESTRICTIVE
+  USING (app_via() IS NOT DISTINCT FROM 'github');
 -- Signing in finds memberships that stand, and no others.
 ALTER POLICY own_memberships ON members USING (subject = app_subject() AND ended_at IS NULL);
 
@@ -266,7 +275,12 @@ CREATE TRIGGER numbers_only_go_up BEFORE UPDATE ON projects
 -- A member's row is one person's or one agent's for good. Giving it another
 -- sign-in would hand somebody's history, and access, to somebody else. Until
 -- a person has signed in there is neither, and a sign-in typed wrong can be
--- put right. That they have signed in is said by them, and never unsaid.
+-- put right. That they have signed in is said by them, and never unsaid. A
+-- tracker from before this does not say it, so what they wrote is asked too.
+CREATE FUNCTION has_written(member uuid) RETURNS boolean LANGUAGE sql STABLE AS
+$$ SELECT EXISTS (SELECT 1 FROM events e WHERE e.workspace_id = app_workspace_id() AND member IN (e.actor_id, e.approver_id))
+       OR EXISTS (SELECT 1 FROM comments c WHERE c.workspace_id = app_workspace_id() AND c.author_id = member)
+       OR EXISTS (SELECT 1 FROM member_events a WHERE a.workspace_id = app_workspace_id() AND a.actor_id = member) $$;
 CREATE FUNCTION a_member_stays_who_it_is() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
@@ -277,8 +291,8 @@ BEGIN
     RETURN NEW;
   END IF;
   IF (NEW.id, NEW.workspace_id, NEW.kind) IS DISTINCT FROM (OLD.id, OLD.workspace_id, OLD.kind)
-     OR NEW.subject IS DISTINCT FROM OLD.subject
-        AND (OLD.kind <> 'person' OR OLD.signed_in_at IS NOT NULL OR NEW.signed_in_at IS NOT NULL OR NEW.subject IS NULL) THEN
+     OR (CASE WHEN NEW.subject IS NOT DISTINCT FROM OLD.subject THEN false
+              ELSE OLD.kind <> 'person' OR OLD.signed_in_at IS NOT NULL OR NEW.signed_in_at IS NOT NULL OR NEW.subject IS NULL OR has_written(OLD.id) END) THEN
     RAISE EXCEPTION 'a member cannot be made into another'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
@@ -295,8 +309,9 @@ CREATE TRIGGER a_member_stays_who_it_is BEFORE INSERT OR UPDATE ON members
 -- A workspace always has an owner who has signed in: one who was only named,
 -- perhaps by an identifier typed wrong, could leave it with nobody. The
 -- workspace's row is locked first, so that two owners who step down at the
--- same moment do not both succeed.
-CREATE FUNCTION an_owner_remains() RETURNS trigger LANGUAGE plpgsql AS $$
+-- same moment do not both succeed; under 'access', because an owner who has
+-- just left would no longer find it.
+CREATE FUNCTION an_owner_remains() RETURNS trigger LANGUAGE plpgsql SET app.via = 'access' AS $$
 BEGIN
   PERFORM 1 FROM workspaces w WHERE w.id = OLD.workspace_id FOR NO KEY UPDATE;
   IF NOT an_owner_is_left(OLD.workspace_id) THEN
@@ -311,34 +326,35 @@ CREATE TRIGGER an_owner_remains AFTER UPDATE ON members
 
 -- A claim that ran out is ended by whoever looks next, and that may be
 -- somebody who only reads. So it is done apart from them, and can do only
--- this: take an issue from In progress to Ready, remove a claim, and say so
--- in history. The entry is the agent's own, and says no more than that.
+-- this: take an issue from In progress to Ready, say so in history, and
+-- remove the claim. The first two only while there is a claim on that issue
+-- that ran out, so the claim goes last. The entry is in the name of the agent
+-- whose claim it was, and says no more than that.
 --
 -- 'links' and 'access' only ever ask, so nothing at all is written under
--- them. A delivery's own table is written by a delivery and by nobody else.
+-- them.
 --
 -- The server says what time it takes it to be, in app.now, because it is the
 -- server that counts an agent's half hour.
 CREATE FUNCTION app_expiry_now() RETURNS timestamptz LANGUAGE sql STABLE AS
 $$ SELECT coalesce(nullif(current_setting('app.now', true), '')::timestamptz, now()) $$;
+CREATE FUNCTION ran_out(claims) RETURNS boolean LANGUAGE sql STABLE AS
+$$ SELECT NOT $1.paused AND $1.expires_at <= app_expiry_now() $$;
 CREATE FUNCTION each_source_writes_only_its_own() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE moves text[] := ARRAY['status', 'version', 'updated_at', 'status_changed_at'];
 BEGIN
   IF app_via() IN ('links', 'access') THEN
     RAISE EXCEPTION 'only questions are asked this way, and nothing is written to %', TG_TABLE_NAME
       USING ERRCODE = 'insufficient_privilege';
-  ELSIF TG_TABLE_NAME = 'github_deliveries' AND app_via() IS DISTINCT FROM 'github' THEN
-    RAISE EXCEPTION 'only a delivery from GitHub is recorded as one'
-      USING ERRCODE = 'insufficient_privilege';
   ELSIF app_via() IS DISTINCT FROM 'expiry' THEN
     NULL;
   ELSIF TG_TABLE_NAME = 'claims' AND TG_OP = 'DELETE'
-     AND NOT (to_jsonb(OLD) ->> 'paused')::boolean AND (to_jsonb(OLD) ->> 'expires_at')::timestamptz <= app_expiry_now() THEN
+     AND EXISTS (SELECT 1 FROM claims c WHERE c.issue_id::text = to_jsonb(OLD) ->> 'issue_id' AND ran_out(c)) THEN
     NULL;
   ELSIF TG_TABLE_NAME = 'events' AND TG_OP = 'INSERT' AND to_jsonb(NEW) ->> 'kind' = 'expired'
      AND to_jsonb(NEW) ->> 'approver_id' IS NULL
-     AND EXISTS (SELECT 1 FROM members m WHERE m.workspace_id = app_workspace_id() AND m.kind = 'agent'
-                 AND m.id::text = to_jsonb(NEW) ->> 'actor_id')
+     AND EXISTS (SELECT 1 FROM claims c WHERE c.issue_id::text = to_jsonb(NEW) ->> 'issue_id'
+                 AND c.agent_id::text = to_jsonb(NEW) ->> 'actor_id' AND ran_out(c))
      AND to_jsonb(NEW) -> 'changes' IN (
        jsonb_build_array(jsonb_build_object('field', 'holder', 'old', to_jsonb(NEW) -> 'actor_id', 'new', NULL)),
        jsonb_build_array(jsonb_build_object('field', 'status', 'old', 'in_progress', 'new', 'ready'),
@@ -346,7 +362,9 @@ BEGIN
     NULL;
   ELSIF TG_TABLE_NAME = 'issues' AND TG_OP = 'UPDATE'
      AND to_jsonb(OLD) ->> 'status' = 'in_progress' AND to_jsonb(NEW) ->> 'status' = 'ready'
-     AND to_jsonb(NEW) - moves = to_jsonb(OLD) - moves THEN
+     AND to_jsonb(NEW) - moves = to_jsonb(OLD) - moves
+     AND (to_jsonb(NEW) ->> 'version')::integer = (to_jsonb(OLD) ->> 'version')::integer + 1
+     AND EXISTS (SELECT 1 FROM claims c WHERE c.issue_id::text = to_jsonb(OLD) ->> 'id' AND ran_out(c)) THEN
     NULL;
   ELSE
     RAISE EXCEPTION 'a claim that ran out cannot write this to %', TG_TABLE_NAME
@@ -480,3 +498,12 @@ END $$;
 -- history still cannot be deleted.
 GRANT SELECT, INSERT, DELETE ON project_access TO zentik_app;
 GRANT SELECT, INSERT ON member_events TO zentik_app;
+
+-- These rules ask for tables by their bare names. A table that hid one of
+-- them would answer instead, so the server's role may make none: not a
+-- temporary one, and not in this schema, which older versions let anybody do.
+DO $$
+BEGIN
+  EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
+END $$;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;

@@ -25,6 +25,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,6 +45,9 @@ type mcpRig struct {
 	desk string // the approval API's address
 	// agents are the users in the scope file, by name.
 	agents map[string]string
+	// loseAnswer has the tracker write the next approved change and its answer
+	// not arrive.
+	loseAnswer atomic.Bool
 }
 
 func mcpBinary(t *testing.T) string {
@@ -63,9 +67,16 @@ func newMCPRig(t *testing.T, agents ...string) *mcpRig {
 	t.Helper()
 	bin := mcpBinary(t)
 	h := newHarness(t)
-	tracker := httptest.NewServer(h.handler)
-	t.Cleanup(tracker.Close)
 	r := &mcpRig{t: t, h: h, tm: h.team("Team"), bin: bin, agents: map[string]string{}}
+	tracker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/v1/agent/changes" && r.loseAnswer.CompareAndSwap(true, false) {
+			h.handler.ServeHTTP(httptest.NewRecorder(), req)
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		h.handler.ServeHTTP(w, req)
+	}))
+	t.Cleanup(tracker.Close)
 	dir := t.TempDir()
 	var scopes strings.Builder
 	for _, name := range agents {
@@ -799,5 +810,27 @@ func TestThroughTheMCPServerAnApproverSeesOnlyProposalsInTheirProjects(t *testin
 	r.tm.must(http.StatusOK, "PATCH", r.tm.base+"/people/"+str(who["id"]), map[string]any{"version": who["version"], "all_projects": true})
 	if got := r.waiting(limited.token); len(got) != 3 {
 		t.Errorf("with every project they are shown %d, want 3", len(got))
+	}
+}
+
+// An approval is written and its answer is lost, and then an owner ends the
+// agent's access. Approving again finds what was written: nobody has to let
+// the agent back in to learn it, and it is not reported as anything else.
+func TestThroughTheMCPServerAWrittenChangeIsFoundAfterTheAgentsAccessEnds(t *testing.T) {
+	r := newMCPRig(t, "planner")
+	r.tm.newIssue("Rounding in refunds", map[string]any{"status": "ready"})
+	id := str(r.start("planner").ok("propose_change", map[string]any{"kind": "close", "issue": "CHK-1", "reason": "Done."})["change_id"])
+	r.loseAnswer.Store(true)
+	if status, out := r.decide(r.tm.token, "POST", "/"+id+"/approve", nil); status != http.StatusBadGateway {
+		t.Fatalf("a lost answer reads as %d %v", status, out)
+	}
+	planner := people(r.tm, r.tm.client)["planner"]
+	r.tm.must(http.StatusOK, "PATCH", r.tm.base+"/people/"+str(planner["id"]), map[string]any{"version": planner["version"], "ended": true})
+	written := len(history(r.tm.issue("CHK-1")))
+	if status, out := r.decide(r.tm.token, "POST", "/"+id+"/approve", nil); status != http.StatusOK || out["status"] != "applied" || out["issue"] != "CHK-1" {
+		t.Errorf("approving again answers %d %v", status, out)
+	}
+	if got := r.tm.issue("CHK-1"); got["status"] != "done" || len(history(got)) != written {
+		t.Errorf("the issue is %v with %d lines of history, was %d", got["status"], len(history(got)), written)
 	}
 }

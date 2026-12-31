@@ -57,6 +57,7 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 		"POST /v1/workspaces/{workspace}/projects/{project}/imports/jira-csv",
 		"GET /v1/workspaces/{workspace}/issues/{issue}",
 		"PATCH /v1/workspaces/{workspace}/issues/{issue}",
+		"GET /v1/workspaces/{workspace}/proposals/{proposal}",
 		"PUT /v1/workspaces/{workspace}/issues/{issue}/blockers/{blocker}",
 		"DELETE /v1/workspaces/{workspace}/issues/{issue}/blockers/{blocker}",
 		"POST /v1/workspaces/{workspace}/issues/{issue}/comments",

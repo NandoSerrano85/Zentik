@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ROLES, ROLE_LABEL, ROLE_SAYS, accessTold, agentIsOut, anyOf, holdersFor, mayEdit, mayOwn, opensPhrase, owners, projectOf } from "../lib/access.ts";
+import { ROLES, ROLE_LABEL, ROLE_SAYS, accessTold, anyOf, holdersFor, mayEdit, mayOwn, opensPhrase, owners, projectOf } from "../lib/access.ts";
 import { holderPhrase, rowState } from "../lib/format.ts";
 import { rowOf } from "../lib/list.ts";
 import { splitWaiting, waitingItems } from "../lib/proposals.ts";
@@ -78,17 +78,6 @@ test("somebody who can no longer work on what they hold still holds it, and it s
   assert.equal(holderPhrase(bo, "in_progress", true, "CHK"), "Bo");
   assert.equal(holderPhrase(ana, "in_progress", true, "PAY"), "Ana");
   assert.equal(holderPhrase(builder, "in_progress", true, "CHK"), "builder-1, agent");
-});
-
-test("a change whose agent lost access is not offered for approval", () => {
-  const change = (over: Partial<Proposal>) => ({ agent: "builder-1", kind: "close", issue: "CHK-1", ...over }) as Proposal;
-  assert.equal(agentIsOut(change({}), team), "");
-  assert.match(agentIsOut(change({ issue: "PAY-1" }), team), /can no longer open a project/);
-  assert.match(agentIsOut(change({ blocker: "PAY-1" }), team), /can no longer open a project/);
-  assert.match(agentIsOut(change({ issue: undefined, project: "PAY" }), team), /can no longer open a project/);
-  assert.match(agentIsOut(change({}), [member("builder-1", null, [], { ended: true })]), /access has ended/);
-  // A person of that name is not the agent.
-  assert.equal(agentIsOut(change({ agent: "Gone" }), team), "");
 });
 
 test("an identifier that was put right is told as it was and as it is", () => {

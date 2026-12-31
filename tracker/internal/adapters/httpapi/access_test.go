@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ var least = map[string]domain.Role{
 	"POST /v1/workspaces/{workspace}/projects/{project}/imports/jira-csv": domain.RoleMember,
 	"GET /v1/workspaces/{workspace}/issues/{issue}":                       domain.RoleViewer,
 	"PATCH /v1/workspaces/{workspace}/issues/{issue}":                     domain.RoleMember,
+	"GET /v1/workspaces/{workspace}/proposals/{proposal}":                 domain.RoleApprover,
 	"PUT /v1/workspaces/{workspace}/issues/{issue}/blockers/{blocker}":    domain.RoleMember,
 	"DELETE /v1/workspaces/{workspace}/issues/{issue}/blockers/{blocker}": domain.RoleMember,
 	"POST /v1/workspaces/{workspace}/issues/{issue}/comments":             domain.RoleMember,
@@ -617,6 +619,27 @@ func TestAnApproverDecidesOnlyWhereTheyCanLook(t *testing.T) {
 	if r := agent.approvedBy(limited).do("POST", "/v1/agent/changes", body); r.status != http.StatusForbidden || tells(r.body) != "" {
 		t.Errorf("asked again by somebody who cannot open PAY: %d %s", r.status, r.body)
 	}
+	// Whether it was written can be asked without an agent's name. It is not
+	// said to somebody who cannot open PAY, who is told what everybody is told
+	// of a proposal nobody has written.
+	asked := func(c *client, id string) string {
+		t.Helper()
+		r := c.do("GET", tm.base+"/proposals/"+id, nil)
+		if r.status != http.StatusOK {
+			t.Fatalf("%d %s", r.status, r.body)
+		}
+		return strings.TrimSpace(string(r.body))
+	}
+	if got := asked(tm.client, "chg_applied_in_pay"); !regexp.MustCompile(`^{"approved_by":"[^"]+","issue":"PAY-1","written":true}$`).MatchString(got) {
+		t.Errorf("a proposal that was written: %s", got)
+	}
+	never := asked(tm.client, "chg_never_written")
+	if got := asked(limited, "chg_applied_in_pay"); got != never || got != `{"written":false}` {
+		t.Errorf("to somebody who cannot open PAY it answers %s, and of one never written %s", got, never)
+	}
+	if r := tm.do("GET", tm.base+"/proposals/not%20an%20id", nil); r.status != http.StatusUnprocessableEntity {
+		t.Errorf("an id that is not one: %d %s", r.status, r.body)
+	}
 	// An owner closes PAY to the agent. What was written is still found by
 	// whoever opens PAY, and nothing new is.
 	planner := people(tm, tm.client)["planner"]
@@ -791,6 +814,9 @@ func TestApprovingIsSigningIn(t *testing.T) {
 	agent := tm.agent("helper").approvedBy(approver)
 	agent.must(http.StatusOK, "POST", "/v1/agent/changes", map[string]any{"proposal_id": "chg_first", "kind": "update", "issue": "CHK-1",
 		"set": map[string]any{"priority": "low"}, "expect": map[string]any{"priority": "high"}})
+	if people(tm, tm.client)["Approver"]["signed_in"] != true {
+		t.Error("somebody who approved a change with their own sign-in is shown as never having come in")
+	}
 	if r := tm.do("PATCH", tm.base+"/people/"+id, map[string]any{"version": 1, "sign_in": "another"}); r.status != http.StatusConflict {
 		t.Errorf("the identifier of somebody who approved a change was changed: %d %s", r.status, r.body)
 	}

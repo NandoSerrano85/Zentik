@@ -208,12 +208,15 @@ the workspace, or the ones listed for them. An owner opens every one.
 | Only somebody here, in a role that approves, who opens every project a change touches can be its approver | The program and the database | `TestAnApproverDecidesOnlyWhereTheyCanLook`, `TestAnApprovalNeedsSomebodyWhoOpensTheProject` |
 | Ended access opens nothing, from the next request | The program and the database | `TestEndedAccessOpensNothing` |
 | A workspace keeps an owner who has signed in, also when two step down at once | The database, under a lock on the workspace | `TestAWorkspaceKeepsAnOwner`, `TestTheLastOwnerStays` |
-| A member's row stays one person's: once it was signed in with, its identifier never changes, and only that person's own request says that it was | The database | `TestASignInCanBePutRightUntilItIsUsed`, `TestAMemberCannotBeMadeIntoAnother`, `TestASignInInUseIsNotPutRight` |
-| Who is in a workspace is read only from inside it | The database, by a restrictive policy on `members` | `TestOnlySomebodyInsideReadsWhoIsHere` |
+| A member's row stays one person's: once it was signed in with, its identifier never changes, and only that person's own request says that it was. A command an operator runs in their name does not. Anything written in their name settles it too, since the tracker from before roles let people in and did not record it | The database; the program for commands | `TestASignInCanBePutRightUntilItIsUsed`, `TestASignInIsNotPutRightOnceTheyHaveWritten`, `TestAMemberCannotBeMadeIntoAnother`, `TestASignInInUseIsNotPutRight`, `TestAddMemberAndSetAccess` |
+| Who is in a workspace, and its name, are read only from inside it; what GitHub delivered, by a delivery alone | The database, by restrictive policies on `members`, `workspaces` and `github_deliveries` | `TestOnlySomebodyInsideReadsWhoIsHere` |
 | What an owner of one workspace writes changes nothing about a person's others | A person's sign-in is looked up among people, an agent's among agents; the People page adds only people | `TestOneWorkspaceDoesNotDecideAnothersSignIn` |
 | Every change of access an owner makes is recorded, and cannot be edited | The database refuses to change `member_events` | `TestAnOwnerManagesWhoIsHere`, `rls_test.go` |
 | Two requests that meet leave what one after the other would | Row locks, and the version in the write itself | `turns_test.go`: an agent taking an issue as it loses the project, two owners and one person, a sign-in put right as it is used |
-| Work done in nobody's name writes only its own | The database: a delivery writes no access and no claim, the end of a claim removes only one that ran out and writes only the line that says so, and a question between tables writes nothing | `TestTheDatabaseLimitsWhatADeliveryFromGitHubWrites`, `TestTheEndOfAClaimWritesNothingElse`, `TestAskingWritesNothing` |
+| An owner who ends an agent's access is not kept waiting by it | An agent's requests that write take its row one at a time, in line with the owner; those that read take nothing | `TestABusyAgentDoesNotKeepAnOwnerWaiting` |
+| How long an answer takes does not tell a hidden issue from a missing one | The project is looked for first, among those the asker opens, and without it no issue is looked at | `TestAHiddenIssueIsMissedWithoutALookAtIssues` |
+| Work done in nobody's name writes only its own | The database: a delivery writes no access and no claim, the end of a claim removes only one that ran out, moves its issue and writes the line that says so only while that claim is there, and a question between tables writes nothing | `TestTheDatabaseLimitsWhatADeliveryFromGitHubWrites`, `TestTheEndOfAClaimWritesNothingElse`, `TestAskingWritesNothing` |
+| The server's role makes no tables, temporary ones included, so none can stand in for one these rules ask | The database | `TestNothingRunsAroundTheServersRole` |
 | Names and identifiers hold only what can be seen | The program | `TestCleanNameTakesOnlyWhatCanBeSeen`, `TestCleanSubjectCountsCharacters`, `TestWhatIsSaidOfAPersonIsLimited` |
 
 An issue that waits on one in a hidden project says how many such blockers it
@@ -237,6 +240,14 @@ What this does not do:
 - It does not tell letters of two alphabets apart. A name in Cyrillic can
   look like one in Latin; the identifier on the People page tells them
   apart.
+- It does not keep an agent's login out of every workspace. If an owner
+  somewhere adds an agent's identifier as a person, that sign-in is a person
+  there, and may make a workspace of its own. It opens nothing of the agent's
+  team by that. The other way round is worse: if an agent's row anywhere
+  refused a sign-in, a stranger could shut a person out.
+- Two requests that both end run-out claims and then take another issue can
+  each hold what the other wants. PostgreSQL ends one of them; the caller is
+  told that the workspace is busy, and nothing is written.
 - The database takes the time a claim is judged by from the program
   (`app.now`), so that one clock decides. Somebody who can run statements as
   the server could end an unpaused claim early.
@@ -268,6 +279,7 @@ and the message is written to be shown to a person.
 | `POST /v1/workspaces/{workspace}/projects/{project}/imports/jira-csv` | Imports a Jira CSV export, sent as the body |
 | `GET /v1/workspaces/{workspace}/issues/{issue}` | One issue with its blockers and history |
 | `PATCH /v1/workspaces/{workspace}/issues/{issue}` | Changes fields. Needs the `version` you read; a stale one gets 409 |
+| `GET /v1/workspaces/{workspace}/proposals/{proposal}` | Whether an agent's proposal was `written`, and then in which `issue` and by whose approval. It writes nothing. One in a project you cannot open reads as not written. Approvers |
 | `PUT`, `DELETE /v1/workspaces/{workspace}/issues/{issue}/blockers/{blocker}` | Adds or removes a blocker. A loop is refused |
 | `POST /v1/workspaces/{workspace}/issues/{issue}/comments` | Adds a comment |
 | `DELETE /v1/workspaces/{workspace}/issues/{issue}/claim` | Takes an issue back from the agent holding it, at once |

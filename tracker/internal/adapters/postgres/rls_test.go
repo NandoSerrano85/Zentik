@@ -67,12 +67,15 @@ func fill(t *testing.T, s *Store) tenant {
 			args []any
 			into *string
 		}{
-			{`INSERT INTO workspaces (id, slug, name) VALUES ($1::uuid, 'rls-' || left(replace($1::text, '-', ''), 20), 'RLS test') RETURNING id::text`, []any{tn.ws}, &tn.ws},
 			{`INSERT INTO members (workspace_id, kind, name, subject, role, all_projects, signed_in_at) VALUES ($1::uuid, 'person', 'Person', 'rls:' || $1::text, 'owner', true, now()) RETURNING id::text`, []any{tn.ws}, &tn.person},
 			{`INSERT INTO members (workspace_id, kind, name, subject, role, all_projects) VALUES ($1::uuid, 'person', 'Plain', 'rls-plain:' || $1::text, 'member', true) RETURNING id::text`, []any{tn.ws}, &tn.plain},
 			{`INSERT INTO members (workspace_id, kind, name, subject, all_projects) VALUES ($1::uuid, 'agent', 'builder', 'rls-agent:' || $1::text, true) RETURNING id::text`, []any{tn.ws}, &tn.agent},
 			{`INSERT INTO members (workspace_id, kind, name, subject, all_projects) VALUES ($1::uuid, 'agent', 'spare', 'rls-spare:' || $1::text, true) RETURNING id::text`, []any{tn.ws}, &tn.spare},
 			{`INSERT INTO projects (workspace_id, key, name) VALUES ($1, 'CHK', 'Checkout') RETURNING id::text`, []any{tn.ws}, &tn.project},
+		}
+		// Its maker is not in it yet, and so reads nothing of it back.
+		if _, err := tx.Exec(ctx, `INSERT INTO workspaces (id, slug, name) VALUES ($1::uuid, 'rls-' || left(replace($1::text, '-', ''), 20), 'RLS test')`, tn.ws); err != nil {
+			return err
 		}
 		for _, st := range steps {
 			if err := tx.QueryRow(ctx, st.sql, st.args...).Scan(st.into); err != nil {
@@ -213,11 +216,20 @@ func TestAnotherWorkspacesRowsCannotBeReadOrChanged(t *testing.T) {
 	args := []any{theirs.ws, theirs.project, theirs.issue, theirs.other, theirs.agent, theirs.person}
 
 	// run executes one statement as the server would for "mine", in its own
-	// transaction, and reports rows affected and the error.
+	// transaction, and reports rows affected and the error. What GitHub has
+	// delivered is open to a delivery alone, so there it asks as one.
+	via := ""
+	enter := func(tx pgx.Tx) error {
+		if err := s.scope(ctx, tx, mine.ws, "rls:"+mine.ws); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `SELECT set_config('app.via', $1, true)`, via)
+		return err
+	}
 	run := func(sql string, a ...any) (int64, error) {
 		var n int64
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := s.scope(ctx, tx, mine.ws, "rls:"+mine.ws); err != nil {
+			if err := enter(tx); err != nil {
 				return err
 			}
 			tag, err := tx.Exec(ctx, sql, a...)
@@ -230,7 +242,7 @@ func TestAnotherWorkspacesRowsCannotBeReadOrChanged(t *testing.T) {
 		t.Helper()
 		var n int
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := s.scope(ctx, tx, mine.ws, "rls:"+mine.ws); err != nil {
+			if err := enter(tx); err != nil {
 				return err
 			}
 			return tx.QueryRow(ctx, sql, a...).Scan(&n)
@@ -246,6 +258,9 @@ func TestAnotherWorkspacesRowsCannotBeReadOrChanged(t *testing.T) {
 		if !ok {
 			t.Errorf("%s: no cross-workspace probe. Add one to this test before adding a table.", table)
 			continue
+		}
+		if via = ""; table == "github_deliveries" {
+			via = "github"
 		}
 		t.Run(table, func(t *testing.T) {
 			if n := count(fmt.Sprintf(`SELECT count(*) FROM %s`, table)); n == 0 {
@@ -572,20 +587,20 @@ func TestNothingRunsAroundTheServersRole(t *testing.T) {
 		SELECT p.polname || ' on ' || p.polrelid::regclass FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = 'public' AND p.polpermissive AND p.polname NOT IN ('tenant', 'own_memberships', 'own_workspaces')`)
 	// A function that sets app.via sees past the limits on projects while it
-	// runs. There are six, and each gives back a number, a yes, or the
-	// asker's own list.
-	list("a function, not one of the six, that sets something while it runs", `
+	// runs. There are seven. Six give back a number, a yes, or the asker's
+	// own list, and one gives back nothing: it only refuses.
+	list("a function, not one of the seven, that sets something while it runs", `
 		SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-		WHERE n.nspname = 'public' AND p.proconfig IS NOT NULL AND p.proname NOT IN ('listed_projects', 'is_here', 'somebody_is_in', 'an_owner_is_left', 'open_blockers_anywhere', 'issue_waits_on_anywhere')`)
+		WHERE n.nspname = 'public' AND p.proconfig IS NOT NULL AND p.proname NOT IN ('listed_projects', 'is_here', 'somebody_is_in', 'an_owner_is_left', 'an_owner_remains', 'open_blockers_anywhere', 'issue_waits_on_anywhere')`)
 
-	var login, createRole, createDB, replication, makesTables bool
-	err := s.pool.QueryRow(ctx, `SELECT rolcanlogin, rolcreaterole, rolcreatedb, rolreplication, has_schema_privilege(rolname, 'public', 'CREATE') FROM pg_roles WHERE rolname = $1`, AppRole).
-		Scan(&login, &createRole, &createDB, &replication, &makesTables)
+	var login, createRole, createDB, replication, makesTables, makesTemporary bool
+	err := s.pool.QueryRow(ctx, `SELECT rolcanlogin, rolcreaterole, rolcreatedb, rolreplication, has_schema_privilege(rolname, 'public', 'CREATE'), has_database_privilege(rolname, current_database(), 'TEMPORARY') FROM pg_roles WHERE rolname = $1`, AppRole).
+		Scan(&login, &createRole, &createDB, &replication, &makesTables, &makesTemporary)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if login || createRole || createDB || replication || makesTables {
-		t.Errorf("the server's role: can log in %v, create roles %v, create databases %v, replicate %v, create tables %v", login, createRole, createDB, replication, makesTables)
+	if login || createRole || createDB || replication || makesTables || makesTemporary {
+		t.Errorf("the server's role: can log in %v, create roles %v, create databases %v, replicate %v, create tables %v, create temporary ones %v", login, createRole, createDB, replication, makesTables, makesTemporary)
 	}
 
 	// It cannot switch the protections off either.

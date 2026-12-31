@@ -577,7 +577,9 @@ page. These are the smaller choices made on the way.
   history of access: nobody decided it.
 - A person's first visit to a workspace is recorded. Until then an owner can
   put right a sign-in identifier that was typed wrong; after it, the
-  identifier stays theirs. Only an owner who has been here counts as the one
+  identifier stays theirs, and so it does once anything was written in their
+  name. A command an operator runs as them is not a visit. Only an owner who
+  has been here counts as the one
   a workspace has to keep, so it is never left with one nobody can sign in
   as.
 - An owner opens every project. Otherwise they could hide one from
@@ -591,8 +593,12 @@ page. These are the smaller choices made on the way.
   and the issue say that they can no longer work on it, until somebody hands
   it on.
 - What an agent proposed cannot be approved once the agent has lost its
-  access or a project the change is in. The page says so and offers only
-  rejecting.
+  access or a project the change is in, or once the person it would hand the
+  issue to can no longer work on it. The page says so in the approval
+  service's words and offers only rejecting.
+- Somebody who is writing when their role, their project or their access is
+  taken keeps their words on the screen, with why they cannot be saved, until
+  they go on.
 - An agent is added by a command, because its subject is made beside the MCP
   server's settings. An owner changes its projects and ends its access on the
   People page.

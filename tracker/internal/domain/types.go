@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/text/secure/precis"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -365,16 +366,20 @@ func CleanComment(s string) (string, error) {
 // the same must be the same: accents are stored one way, and a character
 // that shows nothing is refused.
 func CleanName(field, what, s string) (string, error) {
-	var before rune
-	for _, r := range s {
-		if r == utf8.RuneError || !unicode.IsSpace(r) && !unicode.IsGraphic(r) && !joins(before, r) || unseen(r) {
-			return "", Invalidf(field, "The name has a character in it that nobody can see. Type it rather than paste it.")
-		}
-		before = r
-	}
 	s = norm.NFC.String(strings.Join(strings.Fields(s), " "))
 	if s == "" {
 		return "", Invalidf(field, "Give %s a name.", what)
+	}
+	runes := []rune(s)
+	shows := false // an accent or a joiner needs something to stand on
+	for i, r := range runes {
+		if r == utf8.RuneError || !unicode.IsGraphic(r) && !joins(runes, i) || unseen(r) {
+			return "", Invalidf(field, "The name has a character in it that nobody can see. Type it rather than paste it.")
+		}
+		shows = shows || unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S)
+	}
+	if !shows {
+		return "", Invalidf(field, "Nobody could read that name. Give %s one with letters in it.", what)
 	}
 	if n := utf8.RuneCountInString(s); n > MaxName {
 		return "", Invalidf(field, "Shorten the name to %d characters or fewer. It has %d.", MaxName, n)
@@ -386,17 +391,50 @@ func CleanName(field, what, s string) (string, error) {
 // nothing. Control and format characters are not here: they are not graphic.
 func unseen(r rune) bool {
 	switch r {
-	case 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0:
+	case 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0, 0x13441, 0x13442, 0x1D159:
 		return true
 	}
 	return unicode.Is(unicode.Variation_Selector, r)
 }
 
-// joins reports the two joiners where they are part of how a word is
-// written, as in Persian and the scripts of India: after one of their letters.
-func joins(before, r rune) bool {
-	return (r == 0x200C || r == 0x200D) && unicode.In(before, unicode.Arabic, unicode.Syriac, unicode.Devanagari, unicode.Bengali, unicode.Gurmukhi,
-		unicode.Gujarati, unicode.Oriya, unicode.Tamil, unicode.Telugu, unicode.Kannada, unicode.Malayalam, unicode.Sinhala)
+const (
+	nonJoiner = 0x200C
+	joiner    = 0x200D
+)
+
+var (
+	joined   = []*unicode.RangeTable{unicode.Arabic, unicode.Syriac, unicode.Devanagari, unicode.Bengali, unicode.Gurmukhi, unicode.Gujarati, unicode.Oriya, unicode.Tamil, unicode.Telugu, unicode.Kannada, unicode.Malayalam, unicode.Sinhala}
+	freeform = precis.NewFreeform()
+)
+
+// joins reports a joiner that is part of how a word is written, as in
+// Persian and the scripts of India. It stands between two letters of one
+// such script, and where the rules for names (RFC 5892, appendix A) say that
+// it changes how they are drawn. Anywhere else it shows nothing.
+func joins(name []rune, i int) bool {
+	isJoiner := func(r rune) bool { return r == nonJoiner || r == joiner }
+	if !isJoiner(name[i]) || i == 0 || i == len(name)-1 {
+		return false
+	}
+	// Bengali writes ra before ya with one that those rules leave out.
+	if name[i] == joiner && name[i-1] == 'র' && name[i+1] == '্' {
+		return true
+	}
+	from := i
+	for from > 0 && name[from-1] != ' ' && !isJoiner(name[from-1]) {
+		from--
+	}
+	before := i - 1
+	for before > from && unicode.IsMark(name[before]) {
+		before--
+	}
+	if !slices.ContainsFunc(joined, func(script *unicode.RangeTable) bool {
+		return unicode.IsLetter(name[before]) && unicode.Is(script, name[before]) && unicode.IsLetter(name[i+1]) && unicode.Is(script, name[i+1])
+	}) {
+		return false
+	}
+	_, err := freeform.String(string(name[from : i+2]))
+	return err == nil
 }
 
 func CleanProjectKey(s string) (string, error) {

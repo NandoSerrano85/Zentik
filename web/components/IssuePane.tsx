@@ -8,7 +8,7 @@ import { type Line, tell } from "@/lib/history";
 import { proposalLines } from "@/lib/proposals";
 import type { Criterion, Issue, IssueRow, Member, Priority, Proposal, Status } from "@/lib/types";
 
-import { ChangeLine, Mark, StopIcon } from "./bits";
+import { ChangeLine, Mark, StopIcon, begun } from "./bits";
 
 export type Patch = Partial<Pick<Issue, "title" | "description" | "criteria" | "status" | "priority" | "assignee_id">>;
 
@@ -25,10 +25,10 @@ interface Props {
   now: Date | null;
   fault: string;
   onOpen: (key: string) => void;
-  onPatch: (patch: Patch, said: string) => void;
+  onPatch: (patch: Patch, said: string, whenRefused?: () => void) => void;
   onBlock: (key: string) => Promise<string | null>;
   onUnblock: (key: string) => Promise<string | null>;
-  onComment: (text: string) => void;
+  onComment: (text: string, whenRefused: () => void) => void;
   pending: Proposal[]; // changes agents proposed to this issue, not yet decided
   onReview: (id: string) => void;
   onTakeBack: () => void;
@@ -62,6 +62,11 @@ export function IssuePane(p: Props) {
   // tracker has recorded the answer. The typed text is kept until then.
   const [answered, setAnswered] = useState<"" | "sending" | "done">("");
   const [draft, setDraft] = useState("");
+  // A title, description and criteria that were not taken: they come back
+  // with the form, as an answer does.
+  const [unsaved, setUnsaved] = useState<Patch | null>(null);
+  const shownKey = useRef(p.issueKey);
+  shownKey.current = p.issueKey;
   const refocus = useRef("");
   const result = useRef<HTMLParagraphElement>(null);
 
@@ -71,6 +76,7 @@ export function IssuePane(p: Props) {
     setLanded("");
     setAnswered("");
     setDraft("");
+    setUnsaved(null);
   }, [p.issueKey]);
 
   // After an answer, the keyboard is on the result, with the next item one Tab away.
@@ -363,8 +369,22 @@ export function IssuePane(p: Props) {
       ) : editing === "text" ? (
         <TextEditor
           issue={full}
-          onSave={(patch) => apply("text", patch, "Text saved.")}
-          onBack={() => close("text")}
+          draft={unsaved}
+          onSave={(patch) => {
+            const key = p.issueKey;
+            p.onPatch(patch, "Text saved.", () => {
+              if (shownKey.current !== key) return;
+              setUnsaved(patch);
+              setEditing("text");
+            });
+            setUnsaved(null);
+            setLanded("text");
+            close("text");
+          }}
+          onBack={() => {
+            setUnsaved(null);
+            close("text");
+          }}
         />
       ) : (
         <>
@@ -458,6 +478,7 @@ function AnswerForm({ agent, question, draft, onAnswer }: { agent: string; quest
   return (
     <form
       noValidate
+      data-begun={begun(text)}
       onSubmit={(e) => {
         e.preventDefault();
         if (!text.trim()) {
@@ -477,6 +498,7 @@ function AnswerForm({ agent, question, draft, onAnswer }: { agent: string; quest
         <textarea ref={field} id="answer" className="textarea" rows={3} maxLength={2000} value={text} onChange={(e) => (setText(e.target.value), setErr(""))} aria-invalid={err ? true : undefined} aria-describedby={err ? "answer-err" : undefined} />
         {err && (
           <p id="answer-err" className="err" role="alert">
+            <StopIcon />
             {err}
           </p>
         )}
@@ -563,7 +585,7 @@ function BlockerEditor(p: { issue: Issue; onBlock: Props["onBlock"]; onUnblock: 
           ))}
         </ul>
       )}
-      <form className="inline" onSubmit={add} noValidate>
+      <form className="inline" onSubmit={add} noValidate data-begun={begun(key)}>
         <div className="grow">
           <label htmlFor="blocker">This issue waits on</label>
           <input
@@ -591,6 +613,7 @@ function BlockerEditor(p: { issue: Issue; onBlock: Props["onBlock"]; onUnblock: 
       </form>
       {err && (
         <p id="blocker-err" className="err" role="alert">
+          <StopIcon />
           {err}
         </p>
       )}
@@ -598,10 +621,11 @@ function BlockerEditor(p: { issue: Issue; onBlock: Props["onBlock"]; onUnblock: 
   );
 }
 
-function TextEditor(p: { issue: Issue; onSave: (patch: Patch) => void; onBack: () => void }) {
-  const [title, setTitle] = useState(p.issue.title);
-  const [description, setDescription] = useState(p.issue.description);
-  const [criteria, setCriteria] = useState(p.issue.criteria.map((c) => c.text).join("\n"));
+function TextEditor(p: { issue: Issue; draft: Patch | null; onSave: (patch: Patch) => void; onBack: () => void }) {
+  const stored = { title: p.issue.title, description: p.issue.description, criteria: p.issue.criteria.map((c) => c.text).join("\n") };
+  const [title, setTitle] = useState(p.draft?.title ?? stored.title);
+  const [description, setDescription] = useState(p.draft?.description ?? stored.description);
+  const [criteria, setCriteria] = useState(p.draft?.criteria?.map((c) => c.text).join("\n") ?? stored.criteria);
   const [err, setErr] = useState("");
   const first = useRef<HTMLInputElement>(null);
   useEffect(() => first.current?.focus(), []);
@@ -616,12 +640,13 @@ function TextEditor(p: { issue: Issue; onSave: (patch: Patch) => void; onBack: (
     p.onSave({ title, description, criteria: parseCriteria(criteria, p.issue.criteria) });
   };
   return (
-    <form onSubmit={save} noValidate>
+    <form onSubmit={save} noValidate data-begun={begun(p.draft || title !== stored.title || description !== stored.description || criteria !== stored.criteria)}>
       <div className="field">
         <label htmlFor="e-title">Title</label>
         <input ref={first} id="e-title" className="input" value={title} onChange={(e) => (setTitle(e.target.value), setErr(""))} maxLength={255} aria-invalid={err ? true : undefined} aria-describedby={err ? "e-title-err" : undefined} />
         {err && (
           <p id="e-title-err" className="err" role="alert">
+            <StopIcon />
             {err}
           </p>
         )}
@@ -649,19 +674,21 @@ function TextEditor(p: { issue: Issue; onSave: (patch: Patch) => void; onBack: (
   );
 }
 
-function CommentForm({ onComment }: { onComment: (text: string) => void }) {
+function CommentForm({ onComment }: { onComment: (text: string, whenRefused: () => void) => void }) {
   const [text, setText] = useState("");
   const [err, setErr] = useState("");
   return (
     <form
       noValidate
+      data-begun={begun(text)}
       onSubmit={(e) => {
         e.preventDefault();
         if (!text.trim()) {
           setErr("Write a comment first.");
           return;
         }
-        onComment(text);
+        // Refused, it comes back, unless something else is typed by then.
+        onComment(text, () => setText((now) => now || text));
         setText("");
       }}
     >
@@ -670,6 +697,7 @@ function CommentForm({ onComment }: { onComment: (text: string) => void }) {
         <textarea id="comment" className="textarea" rows={2} value={text} onChange={(e) => (setText(e.target.value), setErr(""))} aria-invalid={err ? true : undefined} aria-describedby={err ? "comment-err" : undefined} />
         {err && (
           <p id="comment-err" className="err" role="alert">
+            <StopIcon />
             {err}
           </p>
         )}

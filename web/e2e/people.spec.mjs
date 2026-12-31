@@ -372,9 +372,14 @@ test("the history of somebody's access is read a page at a time", async () => {
   const entries = page.locator(".entry");
   await entries.first().waitFor();
   assert.equal(await entries.count(), 50);
-  await page.getByRole("button", { name: "Show older changes" }).click();
+  // Pressed twice before the first press is answered: read once, shown once.
+  await page.route("**/history?*", async (r) => (await new Promise((ok) => setTimeout(ok, 300)), r.continue()));
+  await page.getByRole("button", { name: "Show older changes" }).dblclick();
   await page.getByText(`added ${cam}`).waitFor();
+  await page.waitForTimeout(500);
   assert.equal(await entries.count(), 52);
+  assert.equal(await entries.nth(50).evaluate((e) => e === document.activeElement), true, "the keyboard is on the first change that was added");
+  await page.locator('[role="status"]').filter({ hasText: "2 changes added to the list." }).waitFor({ state: "attached" });
   assert.equal(await page.getByRole("button", { name: "Show older changes" }).count(), 0);
   // One that cannot be read says so, and can be asked for again.
   await page.route("**/history", (r) => r.abort());
@@ -383,6 +388,7 @@ test("the history of somebody's access is read a page at a time", async () => {
   await page.unroute("**/history");
   await page.getByRole("button", { name: "Try again" }).click();
   await entries.first().waitFor();
+  assert.equal(await entries.first().evaluate((e) => e === document.activeElement), true, "the keyboard is on the newest change");
   await context.close();
 });
 
@@ -396,9 +402,205 @@ test("Escape does not throw away what was typed", async () => {
   await page.waitForTimeout(150);
   assert.match(page.url(), /\/people\/new$/);
   assert.equal(await name.inputValue(), "Cam");
+  // Nor does the link to the form that is open, or a look at somebody else.
+  const steps = await page.evaluate(() => window.history.length);
+  await page.getByRole("link", { name: "Add somebody" }).click();
+  assert.equal(await page.evaluate(() => document.activeElement.id), "a-name", "the keyboard is on the form");
+  assert.equal(await page.evaluate(() => window.history.length), steps, "an address was added to the browser's history");
+  await page.locator(".list .row").first().click();
+  await page.waitForURL(/\/people\/[0-9a-f-]{36}$/);
+  await page.getByRole("link", { name: "Add somebody" }).click();
+  assert.equal(await name.inputValue(), "Cam");
   await name.fill("");
   await name.press("Escape");
   await page.waitForURL(/\/people$/);
+
+  const cam = unique("Cam Lee");
+  addMember(team, "person", cam, subjectOf(cam));
+  await openPerson(page, team, cam);
+  await page.getByRole("button", { name: "Change role, projects or sign-in" }).click();
+  const field = page.getByLabel("Sign-in identifier");
+  for (const [what, edit, undo] of [
+    ["a role", () => page.getByRole("radio", { name: /^Viewer/ }).check(), () => page.getByRole("radio", { name: /^Member/ }).check()],
+    ["the projects", () => page.getByRole("radio", { name: /^Only the ones/ }).check(), () => page.getByRole("radio", { name: /^Every project/ }).check()],
+    ["an identifier", () => field.fill("dev:other"), () => field.fill(subjectOf(cam))],
+  ]) {
+    await edit();
+    await field.press("Escape");
+    await page.waitForTimeout(150);
+    assert.equal(await field.count(), 1, `Escape threw away ${what}`);
+    await undo();
+  }
+  await field.press("Escape");
+  await page.waitForURL(/\/people$/);
+  await context.close();
+});
+
+// What the page says of somebody is the answer to the change itself. It does
+// not wait for the rest to be read again, and does not follow to another page.
+test("ended access is shown as ended, on that person's page alone", async () => {
+  const { page, context } = await newPage(browser);
+  const team = await freshTeamAs(page, unique("Olive Owner"));
+  const [cam, bo] = [unique("Cam Lee"), unique("Bo Diaz")];
+  for (const who of [cam, bo]) addMember(team, "person", who, subjectOf(who));
+  await openPerson(page, team, cam);
+  await page.locator(".list .row").filter({ hasText: bo }).click();
+  await page.getByRole("heading", { level: 2, name: bo }).waitFor();
+  await page.route("**/people", (r) => r.abort());
+  await page.getByRole("button", { name: "End access" }).click();
+  await page.getByRole("button", { name: "End access" }).click();
+  await page.locator("#result").filter({ hasText: "access has ended" }).waitFor();
+  await page.getByText("Their access has ended.").waitFor();
+  assert.equal(await page.getByRole("button", { name: "End access" }).count(), 0);
+  await page.locator('section[aria-labelledby="g-ended"] .row').filter({ hasText: bo }).waitFor();
+  await page.goBack();
+  await page.getByRole("heading", { level: 2, name: cam }).waitFor();
+  assert.equal(await page.locator("#result").count(), 0, "what was said of one person is on another's page");
+  await context.close();
+});
+
+// The person comes in for the first time while an owner has the form open.
+test("a form notices that the person has signed in", async () => {
+  const { page, context } = await newPage(browser);
+  const team = await freshTeamAs(page, unique("Olive Owner"));
+  const cam = unique("Cam Lee");
+  addMember(team, "person", cam, subjectOf(cam));
+  await openPerson(page, team, cam);
+  await page.getByRole("button", { name: "Change role, projects or sign-in" }).click();
+  await page.getByLabel("Sign-in identifier").fill("dev:somebody-else");
+  await page.getByRole("radio", { name: /^Viewer/ }).check();
+  const theirs = await newPage(browser);
+  await signIn(theirs.page, cam);
+  await theirs.page.waitForURL(/\/CHE$/);
+  await theirs.context.close();
+  await page.getByRole("button", { name: "Change their access" }).click();
+  await page.getByText("so it stays theirs").waitFor();
+  assert.equal(await page.getByLabel("Sign-in identifier").count(), 0);
+  assert.equal(await page.getByText("They have not opened this workspace yet.").count(), 0);
+  // The role that was chosen is still chosen, and goes through on its own.
+  await page.getByRole("button", { name: "Change their access" }).click();
+  await page.locator("#result").waitFor();
+  await page.locator(".block .val").filter({ hasText: /^Viewer$/ }).first().waitFor();
+  await context.close();
+});
+
+// Somebody is in the middle of a sentence when an owner takes from them what
+// they need to save it. The words stay until their writer goes on.
+test("what somebody is writing outlives the role, the project and the access they wrote it with", async () => {
+  const { page, context } = await newPage(browser);
+  const team = await twoProjects(page);
+  const cam = unique("Cam Lee");
+  addMember(team, "person", cam, subjectOf(cam));
+  const theirs = await newPage(browser);
+  const cams = theirs.page;
+  await signIn(cams, cam);
+  await cams.waitForURL(/\/CHE$/);
+  const id = (await ask(page, "GET", `/workspaces/${team.slug}/people`)).body.people.find((p) => p.name === cam).id;
+  let version = 0;
+  const change = async (body) => assert.equal((await ask(page, "PATCH", `/workspaces/${team.slug}/people/${id}`, { version: ++version, ...body })).status, 200);
+  const looks = () => cams.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  const lost = cams.locator("#lost");
+  const onReason = () => cams.evaluate(() => document.activeElement.id);
+
+  // A new issue, and the role.
+  await cams.getByRole("link", { name: "Write an issue" }).click();
+  await cams.getByLabel("Title").fill("Half a thought");
+  await cams.getByLabel("Description").fill("And the other half");
+  await change({ role: "viewer" });
+  await looks();
+  await lost.filter({ hasText: "Your role is now Viewer" }).waitFor();
+  assert.equal(await onReason(), "lost", "the keyboard is on the reason");
+  assert.equal(await cams.getByRole("link", { name: "Write an issue" }).count(), 0);
+  // Sent all the same, it is refused, and still there.
+  await cams.getByRole("button", { name: "Add it to Backlog" }).click();
+  await looks();
+  await cams.waitForTimeout(400);
+  assert.equal(await cams.getByLabel("Title").inputValue(), "Half a thought");
+  assert.equal(await cams.getByLabel("Description").inputValue(), "And the other half");
+  // Given back in time, it is saved after all.
+  await change({ role: "member" });
+  await looks();
+  await lost.waitFor({ state: "detached" });
+  await change({ role: "viewer" });
+  await looks();
+  await lost.waitFor();
+  await cams.getByRole("button", { name: "Go on without it" }).click();
+  await cams.getByRole("heading", { level: 2, name: "You can read this project and not change it" }).waitFor();
+  await cams.waitForFunction(() => document.activeElement.id === "pane-head");
+
+  // A comment, sent before the page has noticed: refused, and given back.
+  await change({ role: "member" });
+  await looks();
+  await cams.goto(`${BASE}${team.base}/CHE-1`);
+  await cams.getByLabel("Add a comment").fill("I looked, and");
+  await change({ role: "viewer" });
+  await cams.getByRole("button", { name: "Comment", exact: true }).click();
+  await lost.waitFor();
+  assert.equal(await cams.getByLabel("Add a comment").inputValue(), "I looked, and");
+
+  // The same for the text of an issue.
+  await change({ role: "member" });
+  await cams.reload();
+  await cams.getByRole("button", { name: "Edit the title, description and criteria" }).click();
+  await cams.getByLabel("Description").fill("Rewritten");
+  await change({ role: "viewer" });
+  await cams.getByRole("button", { name: "Save the text" }).click();
+  await lost.waitFor();
+  assert.equal(await cams.getByLabel("Description").inputValue(), "Rewritten");
+
+  // The project, and then all access.
+  await change({ role: "member" });
+  for (const [body, why, to] of [
+    [{ all_projects: false, projects: ["PAY"] }, "You can no longer open this project", /\/PAY$/],
+    [{ ended: true }, "Your access to this workspace has ended", /\/start/],
+  ]) {
+    await cams.goto(`${BASE}/`);
+    await cams.waitForURL(/\/(CHE|PAY)$/);
+    await cams.locator(".list .row[data-key]").first().click();
+    await cams.getByLabel("Add a comment").fill("In the middle of");
+    await change(body);
+    await looks();
+    await lost.filter({ hasText: why }).waitFor();
+    await cams.waitForTimeout(400);
+    assert.equal(await cams.getByLabel("Add a comment").inputValue(), "In the middle of");
+    await cams.getByRole("button", { name: "Go on without it" }).click();
+    await cams.waitForURL(to);
+  }
+  await theirs.context.close();
+  await context.close();
+});
+
+// Two answers about the reader's role, the first of them held up on the way.
+test("an older answer about somebody's role does not replace a newer one", async () => {
+  const { page, context } = await newPage(browser);
+  const team = await freshTeamAs(page, unique("Olive Owner"));
+  const cam = unique("Cam Lee");
+  addMember(team, "person", cam, subjectOf(cam), { role: "viewer" });
+  const theirs = await newPage(browser);
+  await signIn(theirs.page, cam);
+  await theirs.page.getByText("You can read this project and not change it.").waitFor();
+  const id = (await ask(page, "GET", `/workspaces/${team.slug}/people`)).body.people.find((p) => p.name === cam).id;
+  const looks = () => theirs.page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  let first = true;
+  let arrived;
+  const late = new Promise((ok) => (arrived = ok));
+  await theirs.page.route(new RegExp(`/api/t/workspaces/${team.slug}$`), async (r) => {
+    if (!first) return r.continue();
+    first = false;
+    const old = await r.fetch();
+    await new Promise((ok) => setTimeout(ok, 1500));
+    await r.fulfill({ response: old });
+    arrived();
+  });
+  await looks();
+  await theirs.page.waitForTimeout(500);
+  assert.equal((await ask(page, "PATCH", `/workspaces/${team.slug}/people/${id}`, { version: 1, role: "member" })).status, 200);
+  await looks();
+  await theirs.page.getByRole("link", { name: "Write an issue" }).waitFor();
+  await late;
+  await theirs.page.waitForTimeout(300);
+  assert.equal(await theirs.page.getByRole("link", { name: "Write an issue" }).count(), 1);
+  await theirs.context.close();
   await context.close();
 });
 
@@ -452,11 +654,11 @@ test("what an agent proposed cannot be approved once the agent has lost access, 
     const id = (await ask(page, "GET", `/workspaces/${team.slug}/people`)).body.people.find((p) => p.name === "planner").id;
     assert.equal((await ask(page, "PATCH", `/workspaces/${team.slug}/people/${id}`, { version: 1, all_projects: false, projects: ["PAY"] })).status, 200);
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    await page.getByText("planner can no longer open a project this is in").waitFor();
+    await page.getByText("planner can no longer open every project this is in").waitFor();
     assert.equal(await page.locator(".detail .go").count(), 0, "an approval that would be refused is offered");
     assert.equal((await ask(page, "PATCH", `/workspaces/${team.slug}/people/${id}`, { version: 2, ended: true })).status, 200);
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    await page.getByText("access has ended, so this can no longer be made.").waitFor();
+    await page.getByText("access has ended, so it cannot be written.").waitFor();
     await page.getByRole("button", { name: "Reject with a note" }).click();
     await page.getByLabel(/do instead/).fill("No longer needed.");
     await page.getByRole("button", { name: "Reject and send" }).click();

@@ -358,6 +358,21 @@ func (s *Server) getIssue(w http.ResponseWriter, r *http.Request, a app.Actor) e
 	return nil
 }
 
+// proposalWritten says whether an agent's proposal was written, for an
+// approver whose approval was cut off before the answer arrived.
+func (s *Server) proposalWritten(w http.ResponseWriter, r *http.Request, a app.Actor) error {
+	applied, err := s.Service.ProposalWritten(r.Context(), a, r.PathValue("proposal"))
+	if err != nil {
+		return err
+	}
+	out := map[string]any{"written": applied != nil}
+	if applied != nil {
+		out["issue"], out["approved_by"] = applied.Issue, applied.By
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
 // updateIssue reads a patch field by field, because "assignee_id": null
 // (hand it to nobody) and no assignee_id at all (leave it) differ.
 func (s *Server) updateIssue(w http.ResponseWriter, r *http.Request, a app.Actor) error {

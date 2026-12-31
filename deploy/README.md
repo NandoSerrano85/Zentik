@@ -343,6 +343,12 @@ sign-in was not: nobody is in the realm yet.
   error, reading too, until somebody who may write asks. What a viewer may
   not write is still refused by the database. Prepare prints who became the
   owner of each workspace that was there; read it before moving the tracker.
+  Everybody who had an identifier is taken to have signed in with it. If the
+  owner it names has one that was typed wrong, nobody can come in as them.
+  Then make somebody else an owner from the command line, in that owner's
+  name: `tracker set-access --workspace <address> --as <the identifier it has>
+  --name <somebody who can sign in> --role owner --projects all`. The new
+  owner can end the other's access on the People page.
 - **Backups and upgrades** of either database, and of Keycloak, are the
   platform's and the owner's. Nothing here does them.
 - **Agents and GitHub** are not connected by this: see "Settings".

@@ -73,6 +73,7 @@ func Routes() []Route {
 		{Method: "POST", Pattern: ws + "/projects/{project}/imports/jira-csv", Scoped: true, scoped: (*Server).importJira},
 		{Method: "GET", Pattern: ws + "/issues/{issue}", Scoped: true, scoped: (*Server).getIssue},
 		{Method: "PATCH", Pattern: ws + "/issues/{issue}", Scoped: true, scoped: (*Server).updateIssue},
+		{Method: "GET", Pattern: ws + "/proposals/{proposal}", Scoped: true, scoped: (*Server).proposalWritten},
 		{Method: "PUT", Pattern: ws + "/issues/{issue}/blockers/{blocker}", Scoped: true, scoped: (*Server).addBlocker},
 		{Method: "DELETE", Pattern: ws + "/issues/{issue}/blockers/{blocker}", Scoped: true, scoped: (*Server).removeBlocker},
 		{Method: "POST", Pattern: ws + "/issues/{issue}/comments", Scoped: true, scoped: (*Server).addComment},

@@ -944,6 +944,23 @@ p {
   vertical-align: -2px;
   margin-right: 6px;
 }
+/* Over a form that can no longer be saved: why, and the way on. */
+.lost {
+  margin-bottom: 26px;
+  max-width: 640px;
+  box-sizing: border-box;
+  padding: 14px 18px 16px;
+  border: 1px solid var(--blocked);
+  border-radius: 3px;
+}
+.lost .sect {
+  margin-top: 0;
+  color: var(--blocked);
+}
+.lost svg {
+  vertical-align: -2px;
+  margin-right: 6px;
+}
 .status-line {
   margin-top: 16px;
   max-width: 60ch;

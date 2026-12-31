@@ -181,10 +181,16 @@ has made it, so nobody reads that somebody is out while they are still in. The s
 identifier is a field in the same form until the person first opens the workspace. When
 somebody else changed the person meanwhile, the form shows what is there now and nothing is
 saved. History comes 50 changes at a time. Escape goes back to the list, but not out of a
-form that holds something.
+form that holds something, and somebody being added is still there after a look at
+somebody else.
 
 A person who can no longer work on an issue they hold is named as its holder with those
 words, in the quiet tone: nothing is wrong yet, and somebody has to hand it on.
+
+When an owner takes away the role, the project or the access that somebody is writing
+with, their form stays. A box over it, with the stop sign, says what changed and that the
+text cannot be saved, and the keyboard goes to it. "Go on without it" then shows what is
+left to them. With nothing typed, that happens by itself.
 
 What a role may not do is not drawn, rather than drawn and disabled. A viewer's own line
 at the foot of the list says that they can read the project and not change it.

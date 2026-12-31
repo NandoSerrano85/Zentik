@@ -218,6 +218,13 @@ func (s *Service) ChangeAccess(ctx context.Context, a Actor, memberID string, ve
 				case subject == "":
 					return domain.Invalidf("sign_in", "Give the identifier the sign-in provider has for them.")
 				}
+				// A version of the tracker from before first visits were
+				// recorded may have let them in.
+				if wrote, err := tx.HasWritten(was.ID); err != nil {
+					return err
+				} else if wrote {
+					return domain.Conflictf("sign_in", "%s has written here with that identifier, so it stays theirs.", was.Name)
+				}
 				m.Subject = subject
 			}
 			if c.Role != nil {

@@ -228,6 +228,24 @@ func TestASignInInUseIsNotPutRight(t *testing.T) {
 	}
 }
 
+// Somebody an older tracker let in, without saying so, has written here. The
+// owner who would put their sign-in right is told why not.
+func TestASignInWithWordsToItsNameIsNotPutRight(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	svc, tn, owner, _ := opened(t, s)
+	if err := s.InWorkspace(ctx, tn.ws, tn.owner, func(tx ports.Tx) error {
+		_, err := tx.InsertComment(domain.Comment{IssueID: tn.issue, AuthorID: tn.plain, Text: "Hello", At: time.Now()})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	other := "put-right:" + tn.ws
+	if _, err := svc.ChangeAccess(ctx, owner, tn.plain, 1, app.AccessChange{Subject: &other}); kindOf(err) != domain.Conflict || !strings.Contains(err.Error(), "has written here") {
+		t.Errorf("giving somebody's words to another sign-in: %v, want a conflict that says so", err)
+	}
+}
+
 // What a transaction may no longer write is refused in words, and is no
 // fault of the server's.
 func TestAccessLostHalfWayIsSaidInWords(t *testing.T) {
@@ -266,5 +284,101 @@ func TestSomebodyWhoCannotSignInIsNotMadeAnOwner(t *testing.T) {
 	var e *domain.Error
 	if !errors.As(err, &e) || e.Kind != domain.Invalid || !strings.Contains(e.Message, "no sign-in identifier") {
 		t.Errorf("an owner who cannot sign in: %v", err)
+	}
+}
+
+// An agent's requests that write have its row one at a time, so an owner who
+// wants to end its access stands in the same line and gets their turn.
+// Shared, the row would pass from one of its requests to the next for as long
+// as it kept asking.
+func TestABusyAgentDoesNotKeepAnOwnerWaiting(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	svc, tn, _, agent := opened(t, s)
+	still := func(tx *txStore) error {
+		stands, err := tx.StandsStill(agent.Member.ID)
+		if err == nil && !stands {
+			t.Error("the agent is not here")
+		}
+		return err
+	}
+	// The second is another request of the same agent, and waits.
+	if err := meet(t, s, tn.ws, tn.builder, still, func() error {
+		_, err := svc.Claim(ctx, agent, "CHK-3")
+		return err
+	}, nothingMore); err != nil {
+		t.Fatal(err)
+	}
+	// What only reads takes no place in the line.
+	if err := actingAs(s, tn.ws, tn.owner, func(tx pgx.Tx) error {
+		if err := (&txStore{ctx: ctx, tx: tx, ws: tn.ws}).LockMember(agent.Member.ID); err != nil {
+			return err
+		}
+		short, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		_, err := svc.IssueForAgent(short, agent, "CHK-1")
+		return err
+	}); err != nil {
+		t.Errorf("reading waited for an owner: %v", err)
+	}
+}
+
+// Changing somebody's access waits for them before it holds any issue. The
+// other way round, an agent at work on an issue whose claim ran out and an
+// owner would each hold what the other wants.
+func TestAccessIsChangedBeforeAnyIssueIsHeld(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	svc, tn, owner, agent := opened(t, s)
+	if err := actingAs(s, tn.ws, tn.owner, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE claims SET expires_at = now() - interval '1 minute' WHERE issue_id = $1`, tn.issue)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	some := false
+	if err := meet(t, s, tn.ws, tn.builder, func(tx *txStore) error {
+		_, err := tx.StandsStill(agent.Member.ID)
+		return err
+	}, func() error {
+		_, err := svc.ChangeAccess(ctx, owner, agent.Member.ID, 1, app.AccessChange{AllProjects: &some, Projects: []string{"PAY"}})
+		return err
+	}, func(tx *txStore) error {
+		_, err := tx.tx.Exec(ctx, `SELECT 1 FROM issues WHERE id = $1 FOR NO KEY UPDATE NOWAIT`, tn.issue)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An issue in a project somebody cannot open is missed the way one that was
+// never there is: without a look at any issue. The time it takes would tell
+// the two apart.
+func TestAHiddenIssueIsMissedWithoutALookAtIssues(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	tn := fillSplit(t, s)
+	if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// Whoever looks at an issue now waits. Only a table's owner can do this.
+		if _, err := tx.Exec(ctx, `RESET ROLE; LOCK TABLE issues IN ACCESS EXCLUSIVE MODE`); err != nil {
+			return err
+		}
+		for what, key := range map[string]struct {
+			project string
+			number  int
+		}{"one that is there": {"PAY", 1}, "one that is not": {"PAY", 999}, "one in no project": {"NOPE", 1}} {
+			short, cancel := context.WithTimeout(ctx, 2*time.Second)
+			err := s.InWorkspace(short, tn.ws, tn.member, func(tx ports.Tx) error {
+				_, err := tx.IssueByKey(key.project, key.number, false)
+				return err
+			})
+			cancel()
+			if kindOf(err) != domain.NotFound {
+				t.Errorf("%s: %v, want it missed without a look", what, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

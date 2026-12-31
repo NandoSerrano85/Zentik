@@ -506,6 +506,25 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["ta
     await good(theirs.page, "writing an issue, for a viewer");
     await theirs.page.goto(`${BASE}/w/${team.slug}/people`);
     await good(theirs.page, "the people, for a viewer");
+    // Made a member, and a viewer again in the middle of writing.
+    const role = (role) =>
+      page.evaluate(
+        async ([slug, name, role]) => {
+          const path = `/api/t/workspaces/${slug}/people`;
+          const who = (await (await fetch(path)).json()).people.find((p) => p.name === name);
+          return (await fetch(`${path}/${who.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ version: who.version, role }) })).status;
+        },
+        [team.slug, vera, role],
+      );
+    assert.equal(await role("member"), 200);
+    await theirs.page.goto(`${BASE}${team.base}/new`);
+    await theirs.page.getByLabel("Title").fill("Half a thought");
+    assert.equal(await role("viewer"), 200);
+    await theirs.page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await theirs.page.locator("#lost").waitFor();
+    await good(theirs.page, "an issue that can no longer be saved");
+    const small = await theirs.page.locator(".lost button").evaluate((e) => e.getBoundingClientRect().height < 44);
+    assert.equal(small && size !== "desktop" && size !== "tablet", false, "the way on is under 44 px");
 
     await page.locator(".detail").waitFor();
     await page.goto(`${BASE}/w/${team.slug}/people`);

@@ -2,15 +2,16 @@
 
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { signOut } from "@/app/actions";
-import { agentIsOut, anyOf, holdersFor, mayEdit, mayOwn, owners, projectOf } from "@/lib/access";
+import { anyOf, holdersFor, mayEdit, mayOwn, owners, projectOf, roleOf } from "@/lib/access";
 import { ApiError, api, call, messageOf } from "@/lib/client";
 import { placeRow, rowOf } from "@/lib/list";
 import { type Waiting, inboxFault, nextLabel, splitWaiting, waitingItems, waitingPrompt } from "@/lib/proposals";
 import type { Boot, Inbox, Issue, IssueRow, Project, Proposal, Section, Status, Verdict } from "@/lib/types";
 
-import { BackIcon, useGo, useNow } from "./bits";
+import { BackIcon, StopIcon, holdsText, useGo, useNow } from "./bits";
 import { ChangePane } from "./ChangePane";
 import { ImportPane } from "./ImportPane";
 import { IssueList } from "./IssueList";
@@ -28,6 +29,13 @@ function paneOf(pathname: string, base: string): Pane {
   if (/^change\/chg_[A-Za-z0-9_-]{8,40}$/.test(rest)) return { kind: "change", id: rest.slice(7) };
   if (/^[A-Za-z][A-Za-z0-9]{1,9}-[1-9][0-9]{0,8}$/.test(rest)) return { kind: "issue", key: rest.toUpperCase() };
   return { kind: "none" };
+}
+
+// What was taken from the reader while they were writing, and what to do
+// about it once they have read that.
+interface Lost {
+  why: string;
+  goOn: () => void;
 }
 
 interface Props {
@@ -63,6 +71,7 @@ export function Workbench({ boot: firstBoot, project, sections: firstSections, a
   const [listFault, setListFault] = useState("");
   const [unfold, setUnfold] = useState<Partial<Record<Status, boolean>>>({});
   const [said, setSaid] = useState("");
+  const [lost, setLost] = useState<Lost | null>(null);
   const [inbox, setInbox] = useState(firstInbox);
   const [inboxLoaded, setInboxLoaded] = useState(true);
   // Changes decided on this screen stay readable after they leave the inbox.
@@ -122,20 +131,41 @@ export function Workbench({ boot: firstBoot, project, sections: firstSections, a
     [apiIssues],
   );
 
+  // lose is for what takes a form away: a role that no longer writes, a
+  // project that closed, a sign-in that ended. If a form holds something, it
+  // stays, with why it cannot be saved over it, until its writer goes on.
+  const lose = useCallback((why: string, goOn: () => void) => {
+    if (holdsText()) setLost((was) => (was?.why === why ? { ...was, goOn } : { why, goOn }));
+    else goOn();
+  }, []);
+  const signedOut = useCallback(() => lose("You are signed out", () => window.location.assign("/sign-in")), [lose]);
+
   // Who is here and what the reader may do. An owner may have changed either
   // since the page was opened. Somebody who can no longer open this project
   // is taken to what they can.
+  const bootSeq = useRef(0);
+  const bootShown = useRef(boot);
+  bootShown.current = boot;
   const loadBoot = useCallback(async () => {
+    const seq = ++bootSeq.current;
+    const home = () => window.location.assign("/");
     try {
       const got = await api<Boot>("GET", apiWs);
-      if (!got.projects.some((x) => x.key === project.key)) return window.location.assign("/");
-      setBoot((was) => (JSON.stringify(was) === JSON.stringify(got) ? was : got));
+      if (seq !== bootSeq.current) return;
+      if (!got.projects.some((x) => x.key === project.key)) return lose("You can no longer open this project", home);
+      const take = () => {
+        setLost(null);
+        setBoot((was) => (JSON.stringify(was) === JSON.stringify(got) ? was : got));
+      };
+      if (mayEdit(bootShown.current.me) && !mayEdit(got.me)) return lose(`Your role is now ${roleOf(got.me)}`, take);
+      take();
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) window.location.assign("/sign-in");
-      else if (e instanceof ApiError && (e.status === 403 || e.status === 404)) window.location.assign("/");
+      if (seq !== bootSeq.current) return;
+      if (e instanceof ApiError && e.status === 401) signedOut();
+      else if (e instanceof ApiError && (e.status === 403 || e.status === 404)) lose("Your access to this workspace has ended", home);
       // Otherwise what is shown stays. The list says when nothing answers.
     }
-  }, [apiWs, project.key]);
+  }, [apiWs, lose, project.key, signedOut]);
 
   // What agents proposed. A failure is said in the list; it never reads as
   // "nothing needs you".
@@ -146,12 +176,12 @@ export function Workbench({ boot: firstBoot, project, sections: firstSections, a
       // was last read stays on the screen, under the reason it is not fresh.
       setInbox((was) => (got.fault ? { ...was, fault: got.fault } : got));
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) return window.location.assign("/sign-in");
+      if (e instanceof ApiError && e.status === 401) return signedOut();
       setInbox((was) => ({ ...was, fault: messageOf(e) }));
     } finally {
       setInboxLoaded(true);
     }
-  }, [apiInbox]);
+  }, [apiInbox, signedOut]);
 
   const loadIssue = useCallback(
     async (key: string) => {
@@ -166,12 +196,14 @@ export function Workbench({ boot: firstBoot, project, sections: firstSections, a
           return rest;
         });
       } catch (e) {
-        if (e instanceof ApiError && e.status === 404) setGone((g) => ({ ...g, [key]: true }));
-        else if (e instanceof ApiError && e.status === 401) window.location.assign("/sign-in");
+        // It was here and somebody is writing on it: loadBoot says why.
+        if (e instanceof ApiError && e.status === 404 && saved.current[key] && holdsText()) void loadBoot();
+        else if (e instanceof ApiError && e.status === 404) setGone((g) => ({ ...g, [key]: true }));
+        else if (e instanceof ApiError && e.status === 401) signedOut();
         else setFault({ key, message: messageOf(e) });
       }
     },
-    [apiWs, show],
+    [apiWs, loadBoot, show, signedOut],
   );
 
   // Open issue: fetch it when the address changes, except on first paint,
@@ -240,7 +272,7 @@ export function Workbench({ boot: firstBoot, project, sections: firstSections, a
   // change shows the result at once, then saves it. Changes to one issue are
   // sent one after another, each built on the version the last one returned.
   const change = useCallback(
-    (key: string, ahead: (i: Issue) => Issue, send: (latest: Issue) => Promise<Issue>, words: string, whenSaved?: (failed: string | null) => void) => {
+    (key: string, ahead: (i: Issue) => Issue, send: (latest: Issue) => Promise<Issue>, words: string, whenSaved?: (failed: string | null) => void, whenRefused?: () => void) => {
       const current = shown.current[key];
       if (!current) return whenSaved?.("This issue is not loaded yet. Try again in a moment.");
       show(ahead(current));
@@ -257,9 +289,12 @@ export function Workbench({ boot: firstBoot, project, sections: firstSections, a
             whenSaved(null);
           }
         } catch (e) {
-          if (e instanceof ApiError && e.status === 401) return window.location.assign("/sign-in");
-          // Refused for what they may do: read again what that is.
-          if (e instanceof ApiError && e.status === 403) void loadBoot();
+          // What was typed is given back first, so that nothing below takes
+          // the page away from under it.
+          if (whenRefused) flushSync(whenRefused);
+          if (e instanceof ApiError && e.status === 401) return signedOut();
+          // Refused for what they may do, or can see: read again what that is.
+          if (e instanceof ApiError && (e.status === 403 || e.status === 404)) void loadBoot();
           setFault({ key, message: messageOf(e) });
           setSaid("");
           whenSaved?.(messageOf(e));
@@ -276,23 +311,27 @@ export function Workbench({ boot: firstBoot, project, sections: firstSections, a
         }
       });
     },
-    [apiWs, loadBoot, loadList, show],
+    [apiWs, loadBoot, loadList, show, signedOut],
   );
 
-  const patch = (key: string) => (fields: Patch, words: string) =>
+  const patch = (key: string) => (fields: Patch, words: string, whenRefused?: () => void) =>
     change(
       key,
       (i) => ({ ...i, ...fields, status_changed_at: fields.status && fields.status !== i.status ? new Date().toISOString() : i.status_changed_at }),
       (latest) => api<Issue>("PATCH", `${apiWs}/issues/${key}`, { version: latest.version, ...fields }),
       words,
+      undefined,
+      whenRefused,
     );
 
-  const comment = (key: string) => (text: string) =>
+  const comment = (key: string) => (text: string, whenRefused: () => void) =>
     change(
       key,
       (i) => ({ ...i, history: [...i.history, { type: "comment", id: `pending-${i.history.length}`, actor_id: boot.me.id, text: text.trim(), at: new Date().toISOString() }] }),
       () => api<Issue>("POST", `${apiWs}/issues/${key}/comments`, { text }),
       "Comment added.",
+      undefined,
+      whenRefused,
     );
 
   // Blockers need the server's answer (it knows the other issue's title and
@@ -372,7 +411,6 @@ export function Workbench({ boot: firstBoot, project, sections: firstSections, a
   }, [inbox.proposals]);
   // After a decision, the next waiting item is offered; on a narrow screen
   // with nothing left, the way back to the list is.
-  const agentOut = (x: Proposal | undefined) => (x ? agentIsOut(x, boot.members) : "");
   const agentName = (id: string) => members.get(id)?.name ?? "an agent";
   const openWaiting = (w: Waiting) => (w.kind === "change" ? openChange(w.id) : openIssue(w.id));
   const nextAfter = (id: string) => {
@@ -386,6 +424,13 @@ export function Workbench({ boot: firstBoot, project, sections: firstSections, a
     extra.current[status] = (extra.current[status] ?? 0) + 100;
     void loadList(queryRef.current);
   };
+
+  // The keyboard goes to the reason, once. Leaving the form for something
+  // else is going on.
+  useEffect(() => {
+    if (lost?.why) document.getElementById("lost")?.focus();
+  }, [lost?.why]);
+  useEffect(() => lost?.goOn(), [paneId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const total = sections.reduce((n, s) => n + s.total, 0);
   const selected = pane.kind === "issue" ? pane.key : null;
@@ -407,7 +452,7 @@ export function Workbench({ boot: firstBoot, project, sections: firstSections, a
         </button>
         <ProjectSwitcher slug={slug} current={project} projects={boot.projects} mayAdd={mayOwn(boot.me)} />
         <div className="tools">
-          {edits && (
+          {edits && !lost && (
             <a
               className="alt small"
               href={`${base}/new`}
@@ -451,7 +496,7 @@ export function Workbench({ boot: firstBoot, project, sections: firstSections, a
           fault={listFault}
           foot={
             <div className="list-foot">
-              {edits && (
+              {edits && !lost && (
                 <a
                   className="lnk"
                   href={`${base}/import`}
@@ -482,6 +527,27 @@ export function Workbench({ boot: firstBoot, project, sections: firstSections, a
         />
 
         <main className="detail" aria-labelledby="pane-head">
+          {lost && (
+            <section className="lost" aria-labelledby="lost">
+              <h2 id="lost" className="sect" tabIndex={-1}>
+                <StopIcon />
+                {lost.why}
+              </h2>
+              <p className="prose">So this cannot be saved. What you wrote is still here. Copy it if you want to keep it, then go on.</p>
+              <div className="actions">
+                <button
+                  type="button"
+                  className="go"
+                  onClick={() => {
+                    lost.goOn();
+                    requestAnimationFrame(() => document.getElementById("pane-head")?.focus());
+                  }}
+                >
+                  Go on without it
+                </button>
+              </div>
+            </section>
+          )}
           {pane.kind === "issue" && (
             <IssuePane
               issue={issues[pane.key] ?? null}
@@ -513,7 +579,6 @@ export function Workbench({ boot: firstBoot, project, sections: firstSections, a
               proposal={inbox.proposals.find((x) => x.id === pane.id) ?? decided[pane.id]?.proposal ?? null}
               loading={!inboxLoaded}
               mayDecide={inbox.may_decide}
-              agentOut={agentOut(inbox.proposals.find((x) => x.id === pane.id))}
               decided={decided[pane.id]?.verdict ?? null}
               about={issues[(inbox.proposals.find((x) => x.id === pane.id) ?? decided[pane.id]?.proposal)?.issue ?? ""] ?? null}
               tellers={tellers}

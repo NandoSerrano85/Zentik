@@ -171,6 +171,9 @@ export interface Proposal {
   // A decision that was taken and never settled, because the tracker could
   // not be reached. Only the same decision can be made again.
   unfinished?: "approval" | "rejection";
+  // Why it can no longer be approved, when somebody's access changed while it
+  // waited. It can still be rejected.
+  cannot_be_written?: string;
 }
 
 export interface Inbox {

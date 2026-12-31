@@ -117,9 +117,16 @@ type Tx interface {
 	// change to them, and for whatever an agent is doing at the moment. Call
 	// it before any issue is held.
 	LockMember(id string) error
-	// StandsStill reports whether a member's access stands, and keeps it as
-	// it is until the transaction ends. Call it before any issue is held.
+	// IsHere reports whether a member's access stands at this moment.
+	IsHere(id string) (bool, error)
+	// StandsStill is IsHere, and keeps it so until the transaction ends. One
+	// transaction at a time has a member stand still, and those who want the
+	// same row have it in the order they came. Call it before any issue is
+	// held.
 	StandsStill(id string) (bool, error)
+	// HasWritten reports whether anything in the workspace carries a member's
+	// name as the one who wrote or approved it.
+	HasWritten(id string) (bool, error)
 	// SignIn records that a member opened the workspace for the first time.
 	// It reports false when there was nothing to record.
 	SignIn(m domain.Member, now time.Time) (bool, error)
@@ -194,9 +201,9 @@ type Tx interface {
 	// The database lets fn end a claim that is over by now, return its issue to Ready and say so
 	// in history, and refuses anything else it tries to write.
 	EndingClaims(now time.Time, fn func() error) error
-	// EndClaimIfRunOut removes the claim on an issue if its time has still
+	// LockRunOutClaim holds the claim on an issue if its time has still
 	// passed, and reports whether it did. Call it with the issue locked.
-	EndClaimIfRunOut(issueID string, now time.Time) (bool, error)
+	LockRunOutClaim(issueID string, now time.Time) (bool, error)
 
 	// LockProposal makes this transaction the only one applying this
 	// proposal until it ends. Taken before anything is read, so that the same

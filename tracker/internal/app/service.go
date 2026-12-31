@@ -63,19 +63,34 @@ func (s *Service) Me(ctx context.Context, id domain.Identity) ([]ports.Membershi
 // it when it is their first time. A workspace the caller does not belong to
 // is reported exactly like one that does not exist.
 func (s *Service) ActorIn(ctx context.Context, id domain.Identity, slug string) (Actor, error) {
-	ms, err := s.memberships(ctx, id)
+	m, err := s.membershipIn(ctx, id, slug)
 	if err != nil {
 		return Actor{}, err
 	}
+	if err := s.arrive(ctx, &m); err != nil {
+		return Actor{}, err
+	}
+	return Actor{Subject: id.Subject, Workspace: m.Workspace, Member: m.Member}, nil
+}
+
+// ActorNamed is somebody an operator's command acts as. The operator typed
+// who that is and nobody signed in, so it is not recorded as their coming.
+func (s *Service) ActorNamed(ctx context.Context, subject, slug string) (Actor, error) {
+	m, err := s.membershipIn(ctx, domain.Identity{Subject: subject}, slug)
+	return Actor{Subject: subject, Workspace: m.Workspace, Member: m.Member}, err
+}
+
+func (s *Service) membershipIn(ctx context.Context, id domain.Identity, slug string) (ports.Membership, error) {
+	ms, err := s.memberships(ctx, id)
+	if err != nil {
+		return ports.Membership{}, err
+	}
 	for _, m := range ms {
 		if m.Workspace.Slug == slug {
-			if err := s.arrive(ctx, &m); err != nil {
-				return Actor{}, err
-			}
-			return Actor{Subject: id.Subject, Workspace: m.Workspace, Member: m.Member}, nil
+			return m, nil
 		}
 	}
-	return Actor{}, domain.NotFoundf(noWorkspace)
+	return ports.Membership{}, domain.NotFoundf(noWorkspace)
 }
 
 // arrive records a person's first time in a workspace. From then on the row
@@ -171,11 +186,9 @@ func endClaims(tx ports.Tx, gone []ports.RunOut, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		ended, err := tx.EndClaimIfRunOut(issue.ID, now)
-		if err != nil {
+		if over, err := tx.LockRunOutClaim(issue.ID, now); err != nil {
 			return err
-		}
-		if !ended {
+		} else if !over {
 			continue
 		}
 		// History says when the claim ran out, not when somebody next looked.
@@ -198,6 +211,11 @@ func endClaims(tx ports.Tx, gone []ports.RunOut, now time.Time) error {
 		}
 		changes = append(changes, domain.Change{Field: "holder", Old: g.Claim.AgentID, New: nil})
 		if err := tx.InsertEvent(domain.Event{IssueID: issue.ID, ActorID: g.Claim.AgentID, Kind: domain.EventExpired, Changes: changes, At: at}); err != nil {
+			return err
+		}
+		// Last: the database allows the two writes above only while there is
+		// a claim here that ran out.
+		if err := tx.DeleteClaim(issue.ID); err != nil {
 			return err
 		}
 	}

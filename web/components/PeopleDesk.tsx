@@ -5,12 +5,12 @@ import { type FormEvent, type MouseEvent, useCallback, useEffect, useMemo, useRe
 
 import { ROLES, ROLE_LABEL, ROLE_SAYS, accessTold, opensPhrase, roleOf } from "@/lib/access";
 import { ApiError, api, messageOf } from "@/lib/client";
-import { whenPhrase } from "@/lib/format";
+import { plural, whenPhrase } from "@/lib/format";
 import type { AccessPage, Person, Project, Role } from "@/lib/types";
 
 import type { Tellers } from "@/lib/history";
 
-import { BackIcon, ChangeLine, Mark, StopIcon, useGo, useNow, walkRows } from "./bits";
+import { BackIcon, ChangeLine, Mark, StopIcon, begun, useGo, useNow, walkRows } from "./bits";
 
 interface Props {
   slug: string;
@@ -29,17 +29,22 @@ export function PeopleDesk({ slug, me, projects, back, people: first }: Props) {
   const pathname = usePathname();
   const tail = pathname.slice(base.length).replace(/^\/+|\/+$/g, "");
   const [people, setPeople] = useState(first);
-  const [said, setSaid] = useState("");
+  // The result of the last change, and whose page it belongs on.
+  const [result, setResult] = useState({ who: "", words: "" });
+  // Somebody being added, kept when another row is looked at meanwhile.
+  const [adding, setAdding] = useState(NOBODY_YET);
   const now = useNow();
   const go = useGo();
   const tellers = useMemo(() => ({ me, members: new Map(people.map((p) => [p.id, p])) }), [me, people]);
   const open = people.find((p) => p.id === tail);
+  const said = result.who === tail ? result.words : "";
+  const clearSaid = () => setResult({ who: "", words: "" });
 
   const toList = () => go(base, tail && tail !== "new" ? `[data-id="${tail}"]` : ".list .row");
   const show = (id: string) => (e: MouseEvent) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
     e.preventDefault();
-    setSaid("");
+    clearSaid();
     go(`${base}/${id}`, "#pane-head");
   };
 
@@ -61,12 +66,16 @@ export function PeopleDesk({ slug, me, projects, back, people: first }: Props) {
   const save = async (method: "POST" | "PATCH", path: string, body: unknown, words: (p: Person) => string): Promise<{ saved: Person } | { failed: string; field: string }> => {
     try {
       const saved = await api<Person>(method, path, body);
+      // Shown from the answer itself, so that it stands also when reading
+      // everybody again fails.
+      setPeople((was) => (was.some((p) => p.id === saved.id) ? was.map((p) => (p.id === saved.id ? saved : p)) : [...was, saved]));
+      setResult({ who: saved.id, words: words(saved) });
       await reload();
-      setSaid(words(saved));
       return { saved };
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) window.location.assign("/sign-in");
-      if (e instanceof ApiError && e.code === "stale") await reload();
+      // Refused for how they are now, and not as shown here: read that again.
+      if (e instanceof ApiError && (e.code === "stale" || (method === "PATCH" && e.field === "sign_in"))) await reload();
       return { failed: messageOf(e), field: e instanceof ApiError ? e.field : "" };
     }
   };
@@ -109,7 +118,7 @@ export function PeopleDesk({ slug, me, projects, back, people: first }: Props) {
             onClick={(e) => {
               if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
               e.preventDefault();
-              setSaid("");
+              clearSaid();
               go(`${base}/new`, "#a-name");
             }}
           >
@@ -145,9 +154,17 @@ export function PeopleDesk({ slug, me, projects, back, people: first }: Props) {
           {tail === "new" ? (
             <AddSomebody
               projects={projects}
+              draft={adding}
+              onDraft={setAdding}
               onAdd={(body) => save("POST", apiPeople, body, (p) => `${p.name} was added.`)}
-              onAdded={(p) => go(`${base}/${p.id}`, "#pane-head")}
-              onBack={toList}
+              onAdded={(p) => {
+                setAdding(NOBODY_YET);
+                go(`${base}/${p.id}`, "#pane-head");
+              }}
+              onBack={() => {
+                setAdding(NOBODY_YET);
+                toList();
+              }}
             />
           ) : open ? (
             <OnePerson
@@ -199,28 +216,50 @@ export function PeopleDesk({ slug, me, projects, back, people: first }: Props) {
 function AccessHistory(p: { api: string; about: Person; tellers: Tellers; now: Date | null }) {
   const [page, setPage] = useState<AccessPage | null>(null);
   const [fault, setFault] = useState("");
+  const [told, setTold] = useState("");
+  const [busy, setBusy] = useState(false);
+  const reading = useRef(false);
+  const first = useRef<HTMLDivElement>(null); // the newest entry the last press brought
+  const [from, setFrom] = useState(0); // its number
   const { api: path } = p;
   const load = useCallback(
-    async (before?: number) => {
-      setFault("");
+    async (before?: number, pressed = false) => {
+      if (reading.current) return;
+      reading.current = true;
+      setBusy(true);
+      if (pressed) setTold("Reading it.");
       try {
         const got = await api<AccessPage>("GET", before ? `${path}?before=${before}` : path);
         setPage((was) => ({ history: [...(before && was ? was.history : []), ...got.history], more: got.more }));
+        setFault("");
+        if (pressed) {
+          setFrom(got.history[0]?.number ?? 0);
+          setTold(`${plural(got.history.length, "change", "changes")} added to the list.`);
+        }
       } catch (e) {
         if (e instanceof ApiError && e.status === 401) return window.location.assign("/sign-in");
         setFault(messageOf(e));
+        setTold("");
+      } finally {
+        reading.current = false;
+        setBusy(false);
       }
     },
     [path],
   );
   useEffect(() => void load(), [load]);
+  // The button may be gone now. The keyboard goes to what it brought.
+  useEffect(() => first.current?.focus(), [from]);
   const oldest = page?.history.at(-1)?.number;
   return (
     <>
+      <p className="sr" role="status">
+        {told}
+      </p>
       {page?.history.map((e) => {
         const told = accessTold(e, p.about, p.tellers);
         return (
-          <div key={e.number} className="entry">
+          <div key={e.number} className="entry" {...(e.number === from ? { ref: first, tabIndex: -1 } : {})}>
             <div className="by">
               <Mark member={p.tellers.members.get(e.actor_id)} />
               <span>
@@ -239,7 +278,11 @@ function AccessHistory(p: { api: string; about: Person; tellers: Tellers; now: D
         );
       })}
       {page?.history.length === 0 && <p className="quiet">Nothing has changed since roles came in.</p>}
-      {!page && !fault && <p className="quiet">Reading it.</p>}
+      {!page && !fault && (
+        <p className="quiet" role="status">
+          Reading it.
+        </p>
+      )}
       {fault && (
         <p className="err" role="alert">
           <StopIcon />
@@ -248,7 +291,7 @@ function AccessHistory(p: { api: string; about: Person; tellers: Tellers; now: D
       )}
       {(fault || page?.more) && (
         <div className="actions">
-          <button type="button" className="alt" onClick={() => void load(oldest)}>
+          <button type="button" className="alt" aria-disabled={busy} onClick={() => void load(oldest, true)}>
             {fault ? "Try again" : "Show older changes"}
           </button>
         </div>
@@ -367,6 +410,7 @@ function TextField(p: { id: string; field: "name" | "sign_in"; label: string; he
       />
       {wrong && (
         <p id={`${p.id}-err`} className="err" role="alert">
+          <StopIcon />
           {wrong}
         </p>
       )}
@@ -383,13 +427,22 @@ function useFocusOnError(err: { field: string } | null) {
   }, [err]);
 }
 
-function AddSomebody(p: { projects: Project[]; onAdd: (body: unknown) => Promise<Result>; onAdded: (who: Person) => void; onBack: () => void }) {
-  const [name, setName] = useState("");
-  const [signIn, setSignIn] = useState("");
-  const [access, setAccess] = useState<Access>({ role: "", all: null, keys: [] });
+interface Draft {
+  name: string;
+  signIn: string;
+  access: Access;
+}
+const NOBODY_YET: Draft = { name: "", signIn: "", access: { role: "", all: null, keys: [] } };
+
+function AddSomebody(p: { projects: Project[]; draft: Draft; onDraft: (d: Draft) => void; onAdd: (body: unknown) => Promise<Result>; onAdded: (who: Person) => void; onBack: () => void }) {
+  const { name, signIn, access } = p.draft;
   const [err, setErr] = useState<{ field: string; failed: string } | null>(null);
   const [busy, setBusy] = useState(false);
   useFocusOnError(err);
+  const change = (some: Partial<Draft>) => {
+    p.onDraft({ ...p.draft, ...some });
+    setErr(null);
+  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -411,22 +464,22 @@ function AddSomebody(p: { projects: Project[]; onAdd: (body: unknown) => Promise
     setErr(got);
   };
   return (
-    <form onSubmit={submit} noValidate data-begun={name || signIn || access.role || access.all !== null ? "" : undefined}>
+    <form onSubmit={submit} noValidate data-begun={begun(name || signIn || access.role || access.all !== null)}>
       <h2 id="pane-head" className="head" tabIndex={-1}>
         Add somebody
       </h2>
       <p className="sub">They need a login with your sign-in provider first. This says what they can do here once they have one.</p>
-      <TextField id="a-name" field="name" label="Name" value={name} onChange={(v) => (setName(v), setErr(null))} err={err} />
+      <TextField id="a-name" field="name" label="Name" value={name} onChange={(v) => change({ name: v })} err={err} />
       <TextField
         id="a-sign"
         field="sign_in"
         label="Sign-in identifier"
         help="Ask them to sign in to Zentik. It shows them this, to send to you."
         value={signIn}
-        onChange={(v) => (setSignIn(v), setErr(null))}
+        onChange={(v) => change({ signIn: v })}
         err={err}
       />
-      <AccessFields value={access} onChange={(a) => (setAccess(a), setErr(null))} projects={p.projects} isAgent={false} err={err} />
+      <AccessFields value={access} onChange={(a) => change({ access: a })} projects={p.projects} isAgent={false} err={err} />
       {err && !FIELDS.includes(err.field) && (
         <p className="err" role="alert" style={{ marginTop: 14 }}>
           <StopIcon />
@@ -576,7 +629,7 @@ function OnePerson(p: { person: Person; isMe: boolean; projects: Project[]; said
           {general}
         </>
       ) : mode === "change" ? (
-        <form onSubmit={submit} noValidate>
+        <form onSubmit={submit} noValidate data-begun={begun(access.role !== (who.role ?? "") || !sameProjects(access, who) || (mayPutRight && signIn !== (who.sign_in ?? "")))}>
           <AccessFields value={access} onChange={(a) => (setAccess(a), setErr(null))} projects={p.projects} isAgent={isAgent} err={err} />
           {mayPutRight && (
             <TextField

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -322,9 +323,25 @@ func (t *txStore) LockMember(id string) error {
 	return translate(err)
 }
 
-func (t *txStore) StandsStill(id string) (bool, error) {
-	tag, err := t.tx.Exec(t.ctx, `SELECT 1 FROM members WHERE workspace_id = $1 AND id = $2 AND ended_at IS NULL FOR SHARE`, t.ws, id)
+const standing = `SELECT 1 FROM members WHERE workspace_id = $1 AND id = $2 AND ended_at IS NULL`
+
+func (t *txStore) IsHere(id string) (bool, error) {
+	tag, err := t.tx.Exec(t.ctx, standing, t.ws, id)
 	return err == nil && tag.RowsAffected() == 1, translate(err)
+}
+
+// StandsStill takes the lock an owner takes, not a shared one. Shared locks
+// let each other past somebody who waits, so that an agent with requests
+// always under way could hold off the owner who is ending its access.
+func (t *txStore) StandsStill(id string) (bool, error) {
+	tag, err := t.tx.Exec(t.ctx, standing+` FOR NO KEY UPDATE`, t.ws, id)
+	return err == nil && tag.RowsAffected() == 1, translate(err)
+}
+
+func (t *txStore) HasWritten(id string) (bool, error) {
+	var found bool
+	err := t.tx.QueryRow(t.ctx, `SELECT has_written($1)`, id).Scan(&found)
+	return found, translate(err)
 }
 
 func (t *txStore) SignIn(m domain.Member, now time.Time) (bool, error) {
@@ -483,7 +500,17 @@ const issueColumns = `
 // event, a blocker) need not wait for this lock.
 const lockIssue = ` FOR NO KEY UPDATE OF i`
 
+// IssueByKey looks for the project first, among all the asker can open, and
+// goes no further without it. An issue in a project they cannot open then
+// takes as long to miss as one that was never there.
 func (t *txStore) IssueByKey(projectKey string, number int, lock bool) (domain.Issue, error) {
+	projects, err := t.Projects()
+	if err != nil {
+		return domain.Issue{}, translate(err)
+	}
+	if !slices.ContainsFunc(projects, func(p domain.Project) bool { return p.Key == projectKey }) {
+		return domain.Issue{}, noIssue(domain.IssueKey(projectKey, number))
+	}
 	q := issueColumns + ` AND p.key = $2 AND i.number = $3`
 	if lock {
 		q += lockIssue
@@ -495,13 +522,15 @@ func (t *txStore) IssueByID(id string) (domain.Issue, error) {
 	return t.issue("with that id", issueColumns+` AND i.id = $2`+lockIssue, t.ws, id)
 }
 
+func noIssue(called string) error { return domain.NotFoundf("There is no issue %s.", called) }
+
 func (t *txStore) issue(called, sql string, args ...any) (domain.Issue, error) {
 	i := domain.Issue{WorkspaceID: t.ws}
 	var criteria []byte
 	err := t.tx.QueryRow(t.ctx, sql, args...).Scan(&i.ID, &i.ProjectID, &i.ProjectKey, &i.Number, &i.Title, &i.Description, &criteria,
 		&i.Status, &i.Priority, &i.AssigneeID, &i.Version, &i.ImportedFrom, &i.CreatedAt, &i.UpdatedAt, &i.StatusChangedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return i, domain.NotFoundf("There is no issue %s.", called)
+		return i, noIssue(called)
 	}
 	if err != nil {
 		return i, err
