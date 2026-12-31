@@ -247,3 +247,30 @@ test("in a workspace with no project yet, its owner makes one and anybody else i
   await page.getByRole("heading", { level: 1, name: "Add your first project" }).waitFor();
   await context.close();
 });
+
+// The form scrolls to what the keyboard is on. When the keyboard moved a frame
+// after the error showed, that scroll took the button from under the next
+// press, and the press was lost.
+test("an error on the form and the keyboard arrive together", async () => {
+  const { page, context } = await newPage(browser);
+  const team = await freshTeamAs(page, unique("Olive Owner"));
+  // Frames so slow that whatever waits for one is seen to be late.
+  await page.addInitScript(() => (window.requestAnimationFrame = (f) => setTimeout(() => f(performance.now()), 1500)));
+  await page.goto(`${BASE}/w/${team.slug}/people/new`);
+  const add = page.getByRole("button", { name: /^Add them/ });
+  const on = () => page.evaluate(() => document.activeElement.id);
+  await add.click();
+  await page.getByText("Give their name, as the team knows them.").waitFor();
+  assert.equal(await on(), "a-name");
+  await page.getByLabel("Name", { exact: true }).fill("Cam");
+  await page.getByLabel("Sign-in identifier").fill("dev:cam");
+  await add.click();
+  await page.getByText("Choose a role.").waitFor();
+  assert.equal(await on(), "role-set");
+  await page.goto(`${BASE}/w/${team.slug}/people`);
+  await page.locator(".pr").first().click();
+  await page.getByRole("button", { name: "End access" }).click();
+  await page.getByRole("heading", { name: "End your own access?" }).waitFor();
+  assert.equal(await on(), "end-head");
+  await context.close();
+});

@@ -298,9 +298,13 @@ function AccessFields(p: { value: Access; onChange: (a: Access) => void; project
 
 const FIELDS = ["name", "sign_in", "role", "projects"];
 
-// The keyboard goes to what has to be put right.
-function focusOn(field: string) {
-  requestAnimationFrame(() => document.getElementById({ name: "a-name", sign_in: "a-sign", role: "role-set", projects: "projects-set" }[field] ?? "")?.focus());
+// The keyboard goes to what has to be put right, in the same step as the
+// error is shown. A moment later would scroll the form under somebody who has
+// already gone on.
+function useFocusOnError(err: { field: string } | null) {
+  useEffect(() => {
+    if (err) document.getElementById({ name: "a-name", sign_in: "a-sign", role: "role-set", projects: "projects-set" }[err.field] ?? "")?.focus();
+  }, [err]);
 }
 
 function AddSomebody(p: { projects: Project[]; onAdd: (body: unknown) => Promise<Result>; onAdded: (who: Person) => void; onBack: () => void }) {
@@ -309,6 +313,7 @@ function AddSomebody(p: { projects: Project[]; onAdd: (body: unknown) => Promise
   const [access, setAccess] = useState<Access>({ role: "", all: null, keys: [] });
   const [err, setErr] = useState<{ field: string; failed: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  useFocusOnError(err);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -320,7 +325,6 @@ function AddSomebody(p: { projects: Project[]; onAdd: (body: unknown) => Promise
         : missing(access, false);
     if (lacks) {
       setErr(lacks);
-      focusOn(lacks.field);
       return;
     }
     setBusy(true);
@@ -329,7 +333,6 @@ function AddSomebody(p: { projects: Project[]; onAdd: (body: unknown) => Promise
     setBusy(false);
     if ("saved" in got) return p.onAdded(got.saved);
     setErr(got);
-    focusOn(got.field);
   };
   const line = (field: "name" | "sign_in", id: string, label: string, value: string, set: (v: string) => void, help?: string) => (
     <div className="field">
@@ -393,18 +396,21 @@ function OnePerson(p: { person: Person; isMe: boolean; projects: Project[]; said
   const [busy, setBusy] = useState(false);
   const refocus = useRef("");
 
-  // After a form closes the keyboard is on the result, or where it came from.
+  useFocusOnError(err);
+
+  // A form that opens takes the keyboard. After it closes the keyboard is on
+  // the result, or where it came from.
   useEffect(() => {
-    if (mode || !refocus.current) return;
+    if (mode) return document.getElementById(mode === "end" ? "end-head" : isAgent ? "projects-set" : "role-set")?.focus();
+    if (!refocus.current) return;
     document.getElementById(refocus.current)?.focus();
     refocus.current = "";
-  }, [mode, p.said]);
+  }, [mode, p.said, isAgent]);
 
   const start = (next: "change" | "end") => {
     setErr(null);
     setAccess({ role: who.role ?? "", all: who.all_projects, keys: who.projects });
     setMode(next);
-    requestAnimationFrame(() => document.getElementById(next === "end" ? "end-head" : isAgent ? "projects-set" : "role-set")?.focus());
   };
   const cancel = () => {
     refocus.current = mode === "end" ? "do-end" : "do-change";
@@ -423,14 +429,12 @@ function OnePerson(p: { person: Person; isMe: boolean; projects: Project[]; said
       return;
     }
     setErr(got);
-    focusOn(got.field);
   };
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const lacks = missing(access, isAgent);
     if (lacks) {
       setErr(lacks);
-      focusOn(lacks.field);
       return;
     }
     const { role, ...rest } = bodyOf(access);
