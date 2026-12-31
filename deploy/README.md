@@ -334,11 +334,15 @@ sign-in was not: nobody is in the realm yet.
   applied goes on running: a migration must leave what it reads in place.
   The tracker from before roles was run on a database with migration 0004:
   it signs people in, reads, edits and comments, and serves agents, as
-  before. It cannot make a workspace or add a member there, and answers
-  with an error; that lasts from when prepare has run until the new tracker
-  answers. Move the web app last: its People page needs the new tracker.
+  before. It cannot make a workspace or add a member there, and a member or
+  approver cannot add a project; each is answered with an error. That lasts
+  from when prepare has run until the new tracker answers. Move the web app last: its People page needs the new tracker.
   Going back to the older tracker later means the same limits for as long as
-  it runs, and what a viewer may not write is still refused by the database.
+  it runs, and one more: it ends run-out claims in the name of whoever asks,
+  so while one waits to be ended a viewer's requests are answered with an
+  error, reading too, until somebody who may write asks. What a viewer may
+  not write is still refused by the database. Prepare prints who became the
+  owner of each workspace that was there; read it before moving the tracker.
 - **Backups and upgrades** of either database, and of Keycloak, are the
   platform's and the owner's. Nothing here does them.
 - **Agents and GitHub** are not connected by this: see "Settings".

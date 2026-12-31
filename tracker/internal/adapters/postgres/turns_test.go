@@ -137,6 +137,10 @@ func TestAnAgentNeverKeepsAnIssueItLost(t *testing.T) {
 		if kindOf(err) != domain.NotFound || holder(tn) != 0 {
 			t.Errorf("an agent whose access ended took an issue: %v", err)
 		}
+		// Told of itself, as its next request will be, and not of the issue.
+		if err == nil || !strings.Contains(err.Error(), "No agent has that sign-in") {
+			t.Errorf("an agent whose access ended was told: %v", err)
+		}
 	})
 }
 

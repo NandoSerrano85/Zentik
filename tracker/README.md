@@ -3,9 +3,9 @@
 The service that owns issues: workspaces, projects, issues with criteria and
 blockers, comments, history, and Jira CSV import. Go, PostgreSQL 16 or newer; CI and the deployment run 18.
 
-This is phase 1 of [the design doc](../docs/design-doc.md). Claims,
-proposals and GitHub are later phases; their tables exist and nothing writes
-to them yet.
+It follows [the design doc](../docs/design-doc.md). Agents work through it by
+way of the MCP server, which holds what they propose; GitHub's deliveries
+move issues.
 
 ## Layout
 
@@ -207,15 +207,21 @@ the workspace, or the ones listed for them. An owner opens every one.
 | A role writes what it may and no more | The program, per route, and the database by triggers on every table | `TestEveryRouteAnswersToTheRolesItIsFor` fails if a route names no least role; `TestEachRoleWritesWhatItMayAndNoMore` goes past the program |
 | Only somebody here, in a role that approves, who opens every project a change touches can be its approver | The program and the database | `TestAnApproverDecidesOnlyWhereTheyCanLook`, `TestAnApprovalNeedsSomebodyWhoOpensTheProject` |
 | Ended access opens nothing, from the next request | The program and the database | `TestEndedAccessOpensNothing` |
-| A workspace keeps an owner, also when two step down at once | The database, under a lock on the workspace | `TestAWorkspaceKeepsAnOwner`, `TestTheLastOwnerStays` |
-| A member's row stays one person's: its sign-in never changes to another's | The database | `TestAMemberCannotBeMadeIntoAnother` |
-| Every change of access is recorded, with who made it, and cannot be edited | The database refuses to change `member_events` | `TestAnOwnerManagesWhoIsHere`, `rls_test.go` |
+| A workspace keeps an owner who has signed in, also when two step down at once | The database, under a lock on the workspace | `TestAWorkspaceKeepsAnOwner`, `TestTheLastOwnerStays` |
+| A member's row stays one person's: once it was signed in with, its identifier never changes, and only that person's own request says that it was | The database | `TestASignInCanBePutRightUntilItIsUsed`, `TestAMemberCannotBeMadeIntoAnother`, `TestASignInInUseIsNotPutRight` |
+| Who is in a workspace is read only from inside it | The database, by a restrictive policy on `members` | `TestOnlySomebodyInsideReadsWhoIsHere` |
+| What an owner of one workspace writes changes nothing about a person's others | A person's sign-in is looked up among people, an agent's among agents; the People page adds only people | `TestOneWorkspaceDoesNotDecideAnothersSignIn` |
+| Every change of access an owner makes is recorded, and cannot be edited | The database refuses to change `member_events` | `TestAnOwnerManagesWhoIsHere`, `rls_test.go` |
+| Two requests that meet leave what one after the other would | Row locks, and the version in the write itself | `turns_test.go`: an agent taking an issue as it loses the project, two owners and one person, a sign-in put right as it is used |
+| Work done in nobody's name writes only its own | The database: a delivery writes no access and no claim, the end of a claim removes only one that ran out and writes only the line that says so, and a question between tables writes nothing | `TestTheDatabaseLimitsWhatADeliveryFromGitHubWrites`, `TestTheEndOfAClaimWritesNothingElse`, `TestAskingWritesNothing` |
+| Names and identifiers hold only what can be seen | The program | `TestCleanNameTakesOnlyWhatCanBeSeen`, `TestCleanSubjectCountsCharacters`, `TestWhatIsSaidOfAPersonIsLimited` |
 
 An issue that waits on one in a hidden project says how many such blockers it
 has (`hidden_blockers`) and nothing about them; in history the other issue is
 "an issue you cannot open". It counts as blocked for everybody, or an agent
 would start work that is not ready. Two database functions look across
-projects for this, and give back a number and a yes or no.
+projects for this, and give back a number and a yes or no, and only about
+an issue the asker can open.
 
 What this does not do:
 
@@ -225,6 +231,17 @@ What this does not do:
 - It does not take back what somebody has read.
 - Free text can still name a hidden project: a person or an agent that opens
   both can write one's name in the other.
+- One pull request belongs to one issue. Linking one that an issue in a hidden
+  project already has is refused as "already linked to another issue", which
+  says that there is one and not which.
+- It does not tell letters of two alphabets apart. A name in Cyrillic can
+  look like one in Latin; the identifier on the People page tells them
+  apart.
+- The database takes the time a claim is judged by from the program
+  (`app.now`), so that one clock decides. Somebody who can run statements as
+  the server could end an unpaused claim early.
+- Whom the migration made an owner is printed when it runs and is not in the
+  history of access.
 
 What an agent read is the reason to limit it. Text hidden in an issue can
 have an agent repeat, in a comment on its own issue, what it can read
@@ -242,9 +259,10 @@ and the message is written to be shown to a person.
 | `POST /v1/workspaces` | Creates a workspace with you as its owner |
 | `GET /v1/workspaces/{workspace}` | Its members, and the projects you can open |
 | `POST /v1/workspaces/{workspace}/projects` | Creates a project. Owners |
-| `GET /v1/workspaces/{workspace}/people` | Everybody, with role, projects, sign-in and history of access. Owners |
-| `POST /v1/workspaces/{workspace}/people` | Adds somebody, with a role and projects. Owners |
-| `PATCH /v1/workspaces/{workspace}/people/{member}` | Changes a role or projects, or ends access (`ended`) and gives it back. Needs the `version` you read. Owners |
+| `GET /v1/workspaces/{workspace}/people` | Everybody, with role, projects, sign-in and whether they have used it (`signed_in`). Owners |
+| `GET /v1/workspaces/{workspace}/people/{member}/history` | Changes to one person's access, newest first, 50 at a time; `before` takes the last number of the page before. Owners |
+| `POST /v1/workspaces/{workspace}/people` | Adds a person, with a role and projects. An agent is added by a command. Owners |
+| `PATCH /v1/workspaces/{workspace}/people/{member}` | Changes a role or projects, puts right a `sign_in` nobody has used yet, or ends access (`ended`) and gives it back. Needs the `version` you read. Owners |
 | `GET /v1/workspaces/{workspace}/projects/{project}/issues` | The list, by status. `q` finds, `status`, `offset` and `limit` page |
 | `POST /v1/workspaces/{workspace}/projects/{project}/issues` | Writes an issue |
 | `POST /v1/workspaces/{workspace}/projects/{project}/imports/jira-csv` | Imports a Jira CSV export, sent as the body |

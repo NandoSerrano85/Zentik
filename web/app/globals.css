@@ -1028,13 +1028,12 @@ p {
 .choice .help {
   font-weight: 400;
 }
+/* A fieldset is as wide as its longest word, so a long name has to break. */
 .choice > span {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-/* A fieldset is as wide as its longest word unless it is told otherwise. */
 .field.set {
-  min-width: 0;
   border: 0;
   padding: 0;
   margin-inline: 0;

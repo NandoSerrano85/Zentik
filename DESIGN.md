@@ -177,7 +177,14 @@ field block like an issue's, their history of access is the change block, and ch
 their role or projects is one form of plain radio buttons and checkboxes. Nothing is
 chosen in advance when somebody is added. Ending access asks once more and says what it
 does. It is never red: red means blocked. A change of access shows only when the server
-has made it, so nobody reads that somebody is out while they are still in.
+has made it, so nobody reads that somebody is out while they are still in. The sign-in
+identifier is a field in the same form until the person first opens the workspace. When
+somebody else changed the person meanwhile, the form shows what is there now and nothing is
+saved. History comes 50 changes at a time. Escape goes back to the list, but not out of a
+form that holds something.
+
+A person who can no longer work on an issue they hold is named as its holder with those
+words, in the quiet tone: nothing is wrong yet, and somebody has to hand it on.
 
 What a role may not do is not drawn, rather than drawn and disabled. A viewer's own line
 at the foot of the list says that they can read the project and not change it.

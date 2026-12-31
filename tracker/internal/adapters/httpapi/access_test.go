@@ -617,6 +617,19 @@ func TestAnApproverDecidesOnlyWhereTheyCanLook(t *testing.T) {
 	if r := agent.approvedBy(limited).do("POST", "/v1/agent/changes", body); r.status != http.StatusForbidden || tells(r.body) != "" {
 		t.Errorf("asked again by somebody who cannot open PAY: %d %s", r.status, r.body)
 	}
+	// An owner closes PAY to the agent. What was written is still found by
+	// whoever opens PAY, and nothing new is.
+	planner := people(tm, tm.client)["planner"]
+	tm.must(http.StatusOK, "PATCH", tm.base+"/people/"+str(planner["id"]), map[string]any{"version": planner["version"], "all_projects": false, "projects": []string{"CHK"}})
+	if r := agent.approvedBy(tm.client).do("POST", "/v1/agent/changes", body); r.status != http.StatusConflict || !strings.Contains(string(r.body), `"issue":"PAY-1"`) {
+		t.Errorf("a change that was written, after the agent lost its project: %d %s", r.status, r.body)
+	}
+	if r := agent.approvedBy(limited).do("POST", "/v1/agent/changes", body); r.status != http.StatusForbidden || tells(r.body) != "" {
+		t.Errorf("the same, asked by somebody who cannot open PAY: %d %s", r.status, r.body)
+	}
+	if r := send(tm.client, low("PAY-3")); r.status != http.StatusNotFound {
+		t.Errorf("a new change for an agent that lost its project: %d %s", r.status, r.body)
+	}
 	// Once their access ends or their role is lowered, their token approves
 	// nothing, though it has hours left.
 	id := str(people(tm, tm.client)["Limited approver"]["id"])

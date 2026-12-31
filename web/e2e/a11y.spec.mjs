@@ -478,6 +478,14 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["ta
     await page.getByRole("radio", { name: /^Member/ }).check();
     await page.getByRole("radio", { name: "Only the ones chosen here" }).check();
     await good(page, "add somebody");
+    // The longest name a project can have, with nowhere to break it.
+    const long = await page.evaluate(async (slug) => (await fetch(`/api/t/workspaces/${slug}/projects`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "W".repeat(80), key: "LONG" }) })).status, team.slug);
+    assert.equal(long, 201);
+    await page.reload();
+    await page.getByRole("radio", { name: /^Member/ }).check();
+    await page.getByRole("radio", { name: "Only the ones chosen here" }).check();
+    await page.getByRole("checkbox", { name: /WWW/ }).check();
+    await good(page, "add somebody, with a long project name");
     await page.getByRole("button", { name: "Add them as a member" }).click();
     await page.locator(".err").first().waitFor();
     await good(page, "add somebody, with its error");

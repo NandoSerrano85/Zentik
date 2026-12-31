@@ -120,7 +120,8 @@ Added by the owner on 30 December 2026. A person has one role in a workspace.
 - **What is hidden is not named:** not in the list, find, "Needs you", blockers or history, and not in an answer to an agent. An issue that waits on hidden work says that it waits, and not on what.
 - **Approving** takes a person who can open every project the change touches.
 - **Nobody is removed.** Access ends and can be given back, and history keeps the name. Every change of access is itself in a history that cannot be edited.
-- **A workspace always has an owner.** The last one can neither leave nor step down.
+- **A workspace always has an owner** who has signed in. The last one can neither leave nor step down.
+- **A sign-in identifier typed wrong** can be put right by an owner until that person first opens the workspace. After that it is theirs for good.
 - **The database holds these rules.** A query that forgets them reads nothing it should not, and a write that forgets them is refused.
 
 The sign-in itself is made at the sign-in provider. Inviting somebody by email, groups of people and roles made to order are left out.
@@ -181,7 +182,7 @@ Agents have one way in, and it goes through the MCP server.
 
 | Table | Holds | Rule the database enforces |
 | --- | --- | --- |
-| `workspaces`, `members` | Teams, who belongs and their role | Row-level security on every table below; at least one owner |
+| `workspaces`, `members` | Teams, who belongs and their role | Row-level security on every table below; at least one owner who has signed in; read only by those inside |
 | `project_access` | Which projects somebody opens, when it is not all | A hidden project's rows are not returned, whatever asks |
 | `member_events` | Every change of access: who, whose, old and new value | Rows can be added, never edited |
 | `projects` | Name, key, linked repository | Key unique in a workspace |

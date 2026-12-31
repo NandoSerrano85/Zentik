@@ -569,16 +569,30 @@ be changed.
 The owner asked for four roles, projects chosen per person, and a People
 page. These are the smaller choices made on the way.
 
-- The first person who can sign in to a workspace from before roles becomes
-  its owner, approvers stay approvers, and everyone keeps every project.
+- In a workspace from before roles, the approver who was added first and can
+  sign in becomes its owner; with no approver, the first person who can.
+  Other approvers stay approvers, and everyone keeps every project. The
+  migration prints who became the owner of each workspace, and names any
+  where nobody can sign in. Being made owner by the migration is not in the
+  history of access: nobody decided it.
+- A person's first visit to a workspace is recorded. Until then an owner can
+  put right a sign-in identifier that was typed wrong; after it, the
+  identifier stays theirs. Only an owner who has been here counts as the one
+  a workspace has to keep, so it is never left with one nobody can sign in
+  as.
 - An owner opens every project. Otherwise they could hide one from
   themselves and have nobody to ask.
 - Everybody's name is shown to everybody in the workspace, because history
   and "Held by" name people. A hidden project's name is not.
 - An issue held by somebody whose access ended stays in their name, and says
   so, until a person hands it on. One held by an agent goes back to Ready.
-- A viewer cannot hold an issue, nor can somebody who does not open its
-  project.
+- An issue cannot be given to a viewer, nor to somebody who does not open its
+  project. A person who holds one and becomes either keeps it, and the list
+  and the issue say that they can no longer work on it, until somebody hands
+  it on.
+- What an agent proposed cannot be approved once the agent has lost its
+  access or a project the change is in. The page says so and offers only
+  rejecting.
 - An agent is added by a command, because its subject is made beside the MCP
   server's settings. An owner changes its projects and ends its access on the
   People page.

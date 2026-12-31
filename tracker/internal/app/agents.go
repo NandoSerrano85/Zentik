@@ -415,6 +415,17 @@ func (s *Service) ApplyApproved(ctx context.Context, a AgentActor, approver doma
 	if err := s.arrive(ctx, &ports.Membership{Workspace: a.Workspace, Member: *by}); err != nil {
 		return IssueView{}, err
 	}
+	// One that was written is found also after the agent lost the project:
+	// it is looked for as the approver, who has to open every project it is
+	// in. Otherwise an approval whose answer was lost would read as refused.
+	if err := s.store.InWorkspace(ctx, a.Workspace.ID, approver.Subject, func(tx ports.Tx) error {
+		if err := opensAll(tx, by.ID, p); err != nil {
+			return err
+		}
+		return alreadyApplied(tx, p.ProposalID)
+	}); err != nil {
+		return IssueView{}, err
+	}
 	var view IssueView
 	err = s.store.InWorkspaceApproved(ctx, a.Workspace.ID, a.Member.Subject, by.ID, func(tx ports.Tx) error {
 		// A person's approval is not the agent's activity: claims that ran
@@ -434,12 +445,8 @@ func (s *Service) ApplyApproved(ctx context.Context, a AgentActor, approver doma
 		if err := tx.LockProposal(p.ProposalID); err != nil {
 			return err
 		}
-		if applied, err := tx.ProposalApplied(p.ProposalID); err != nil {
+		if err := alreadyApplied(tx, p.ProposalID); err != nil {
 			return err
-		} else if applied != nil {
-			refused := domain.Conflictf("proposal_id", "That proposal has already been applied. Nothing was written this time.")
-			refused.Applied = applied
-			return refused
 		}
 		if err := p.OnlyWhatItsKindTakes(); err != nil {
 			return err
@@ -468,6 +475,18 @@ func (s *Service) ApplyApproved(ctx context.Context, a AgentActor, approver doma
 		return err
 	})
 	return view, err
+}
+
+// alreadyApplied refuses a proposal that was written, and says by whose
+// approval.
+func alreadyApplied(tx ports.Tx, proposalID string) error {
+	applied, err := tx.ProposalApplied(proposalID)
+	if err != nil || applied == nil {
+		return err
+	}
+	refused := domain.Conflictf("proposal_id", "That proposal has already been applied. Nothing was written this time.")
+	refused.Applied = applied
+	return refused
 }
 
 // opensAll refuses an approver who cannot open every project the change is

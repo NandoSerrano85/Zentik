@@ -654,11 +654,16 @@ func TestThroughTheMCPServerAStoppedAgentLosesItsClaimAndAnotherFinishesTheIssue
 
 	first.ok("claim_issue", map[string]any{"issue": "CHK-1"})
 	first.ok("add_comment", map[string]any{"issue": "CHK-1", "text": "Tried a fixed delay; the queue test still fails."})
+	first.ok("propose_change", map[string]any{"kind": "update", "issue": "CHK-1", "priority": "high", "reason": "Deliveries are lost."})
 	first.kill()
 
 	// While the claim stands, nobody else can have the issue, however busy
-	// the other agent is. Its activity renews nothing of the first one's.
+	// the other agent is. Its activity renews nothing of the first one's, and
+	// neither do people who look at what the first one proposed.
 	r.h.later(29 * time.Minute)
+	if got := r.waiting(r.tm.token); len(got) != 1 {
+		t.Fatalf("%d proposals wait, want 1", len(got))
+	}
 	if isError, said := second.call("claim_issue", map[string]any{"issue": "CHK-1"}); !isError {
 		t.Fatalf("a second agent took the issue one minute before the claim ran out: %s", said)
 	}
