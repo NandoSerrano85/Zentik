@@ -66,6 +66,15 @@ func TestEveryRouteAnswersToTheRolesItIsFor(t *testing.T) {
 				if r.status != http.StatusForbidden || r.errorCode() != "forbidden" {
 					t.Errorf("as %s: status %d, want 403: %s", role, r.status, r.body)
 				}
+				// Refused before anything is asked of the database, in words
+				// that say what would help.
+				want := "An owner of the workspace can change your role"
+				if need == domain.RoleOwner {
+					want = "Only an owner"
+				}
+				if !strings.Contains(string(r.body), want) {
+					t.Errorf("as %s: told %s, want it to say %q", role, r.body, want)
+				}
 				if snapshot(tm) != before {
 					t.Errorf("as %s: a refused request changed the workspace", role)
 				}

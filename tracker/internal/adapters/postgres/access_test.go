@@ -363,6 +363,14 @@ func TestEndedAccessOpensNothing(t *testing.T) {
 		if ms, err := s.Memberships(ctx, subject); err != nil || len(ms) != 0 {
 			t.Errorf("%s still signs in: %d memberships, error %v", subject, len(ms), err)
 		}
+		// The same asked of the database alone, as signing in asks it, and
+		// as somebody already in the workspace.
+		if n := number(t, s, "", subject, `SELECT count(*) FROM members`); n != 0 {
+			t.Errorf("%s is still found by their sign-in", subject)
+		}
+		if n := number(t, s, tn.ws, subject, `SELECT count(app_role())`); n != 0 {
+			t.Errorf("%s still has a role", subject)
+		}
 		if n := number(t, s, tn.ws, subject, `SELECT (SELECT count(*) FROM issues) + (SELECT count(*) FROM projects) + (SELECT count(*) FROM comments) + (SELECT count(*) FROM project_access)`); n != 0 {
 			t.Errorf("%s still reads %d rows", subject, n)
 		}
@@ -397,7 +405,11 @@ func TestAWorkspaceKeepsAnOwner(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			errs[k] = actingAs(s, tn.ws, subject, func(tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, `UPDATE members SET role = 'viewer' FROM pg_sleep(0.2) WHERE subject = $1`, subject)
+				if _, err := tx.Exec(ctx, `UPDATE members SET role = 'viewer' WHERE subject = $1`, subject); err != nil {
+					return err
+				}
+				// Not over yet when the other one asks.
+				_, err := tx.Exec(ctx, `SELECT pg_sleep(0.3)`)
 				return err
 			})
 		}()
