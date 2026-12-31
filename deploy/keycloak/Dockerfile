@@ -4,8 +4,8 @@
 #   docker build -f deploy/keycloak/Dockerfile -t zentik-keycloak .
 #
 # The image is the one Keycloak's makers publish, with the realm file,
-# Zentik's look for its pages and a start script that refuses to start on settings that would leave sign-in
-# open or broken.
+# Zentik's look for its pages and a start script that refuses to start on
+# settings that would leave sign-in open or broken.
 ARG KEYCLOAK_IMAGE=keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
 
 FROM ${KEYCLOAK_IMAGE} AS build
