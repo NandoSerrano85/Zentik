@@ -47,6 +47,8 @@ type tenant struct {
 	// plain is a person who may not approve; spare is an agent that holds
 	// nothing. agentSubject is the sign-in of agent.
 	plain, spare, agentSubject string
+	// owner is the sign-in of person, who owns the workspace.
+	owner string
 }
 
 // fill creates a workspace and puts at least one row in every table, the
@@ -55,8 +57,9 @@ func fill(t *testing.T, s *Store) tenant {
 	t.Helper()
 	ctx := context.Background()
 	tn := tenant{ws: uuid(t, s)}
+	tn.owner = "rls:" + tn.ws
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
+		if err := s.scope(ctx, tx, tn.ws, tn.owner); err != nil {
 			return err
 		}
 		steps := []struct {
@@ -65,10 +68,10 @@ func fill(t *testing.T, s *Store) tenant {
 			into *string
 		}{
 			{`INSERT INTO workspaces (id, slug, name) VALUES ($1::uuid, 'rls-' || left(replace($1::text, '-', ''), 20), 'RLS test') RETURNING id::text`, []any{tn.ws}, &tn.ws},
-			{`INSERT INTO members (workspace_id, kind, name, subject, approver) VALUES ($1::uuid, 'person', 'Person', 'rls:' || $1::text, true) RETURNING id::text`, []any{tn.ws}, &tn.person},
-			{`INSERT INTO members (workspace_id, kind, name, subject) VALUES ($1::uuid, 'person', 'Plain', 'rls-plain:' || $1::text) RETURNING id::text`, []any{tn.ws}, &tn.plain},
-			{`INSERT INTO members (workspace_id, kind, name, subject) VALUES ($1::uuid, 'agent', 'builder', 'rls-agent:' || $1::text) RETURNING id::text`, []any{tn.ws}, &tn.agent},
-			{`INSERT INTO members (workspace_id, kind, name, subject) VALUES ($1::uuid, 'agent', 'spare', 'rls-spare:' || $1::text) RETURNING id::text`, []any{tn.ws}, &tn.spare},
+			{`INSERT INTO members (workspace_id, kind, name, subject, role, all_projects) VALUES ($1::uuid, 'person', 'Person', 'rls:' || $1::text, 'owner', true) RETURNING id::text`, []any{tn.ws}, &tn.person},
+			{`INSERT INTO members (workspace_id, kind, name, subject, role, all_projects) VALUES ($1::uuid, 'person', 'Plain', 'rls-plain:' || $1::text, 'member', true) RETURNING id::text`, []any{tn.ws}, &tn.plain},
+			{`INSERT INTO members (workspace_id, kind, name, subject, all_projects) VALUES ($1::uuid, 'agent', 'builder', 'rls-agent:' || $1::text, true) RETURNING id::text`, []any{tn.ws}, &tn.agent},
+			{`INSERT INTO members (workspace_id, kind, name, subject, all_projects) VALUES ($1::uuid, 'agent', 'spare', 'rls-spare:' || $1::text, true) RETURNING id::text`, []any{tn.ws}, &tn.spare},
 			{`INSERT INTO projects (workspace_id, key, name) VALUES ($1, 'CHK', 'Checkout') RETURNING id::text`, []any{tn.ws}, &tn.project},
 		}
 		for _, st := range steps {
@@ -89,8 +92,10 @@ func fill(t *testing.T, s *Store) tenant {
 			`INSERT INTO events (workspace_id, issue_id, actor_id, kind) VALUES ($1, $2, $4, 'created')`,
 			`INSERT INTO pull_requests (workspace_id, issue_id, repository, number, state) VALUES ($1, $2, 'acme/checkout', 88, 'open')`,
 			`INSERT INTO github_deliveries (workspace_id, delivery_id) VALUES ($1, 'a-delivery')`,
+			`INSERT INTO project_access (workspace_id, member_id, project_id) VALUES ($1, $7, $6)`,
+			`INSERT INTO member_events (workspace_id, member_id, actor_id, kind) VALUES ($1, $7, $4, 'added')`,
 		} {
-			q2, used := bind(q, tn.ws, tn.issue, tn.other, tn.person, tn.agent)
+			q2, used := bind(q, tn.ws, tn.issue, tn.other, tn.person, tn.agent, tn.project, tn.plain)
 			if _, err := tx.Exec(ctx, q2, used...); err != nil {
 				return fmt.Errorf("%s: %w", q, err)
 			}
@@ -185,7 +190,7 @@ func TestAnotherWorkspacesRowsCannotBeReadOrChanged(t *testing.T) {
 	type probe struct{ wsCol, update, insert string }
 	probes := map[string]probe{
 		"workspaces":        {"id", `name = name`, `INSERT INTO workspaces (id, slug, name) VALUES (gen_random_uuid(), 'planted-' || left(md5(random()::text), 12), 'Planted')`},
-		"members":           {"workspace_id", `name = name`, `INSERT INTO members (workspace_id, kind, name) VALUES ($1, 'person', 'Planted')`},
+		"members":           {"workspace_id", `name = name`, `INSERT INTO members (workspace_id, kind, name, role) VALUES ($1, 'person', 'Planted', 'member')`},
 		"projects":          {"workspace_id", `name = name`, `INSERT INTO projects (workspace_id, key, name) VALUES ($1, 'PLANT', 'Planted')`},
 		"issues":            {"workspace_id", `title = title`, `INSERT INTO issues (workspace_id, project_id, number, title, status) VALUES ($1, $2, 99, 'Planted', 'ready')`},
 		"blockers":          {"workspace_id", `created_at = created_at`, `INSERT INTO blockers (workspace_id, issue_id, blocked_by_id) VALUES ($1, $4, $3)`},
@@ -193,6 +198,8 @@ func TestAnotherWorkspacesRowsCannotBeReadOrChanged(t *testing.T) {
 		"comments":          {"workspace_id", `body = body`, `INSERT INTO comments (workspace_id, issue_id, author_id, body) VALUES ($1, $3, $6, 'Planted')`},
 		"events":            {"workspace_id", `kind = kind`, `INSERT INTO events (workspace_id, issue_id, actor_id, kind) VALUES ($1, $3, $6, 'created')`},
 		"pull_requests":     {"workspace_id", `state = state`, `INSERT INTO pull_requests (workspace_id, issue_id, repository, number, state) VALUES ($1, $3, 'acme/checkout', 99, 'open')`},
+		"project_access":    {"workspace_id", `created_at = created_at`, `INSERT INTO project_access (workspace_id, member_id, project_id) VALUES ($1, $5, $2)`},
+		"member_events":     {"workspace_id", `kind = kind`, `INSERT INTO member_events (workspace_id, member_id, actor_id, kind) VALUES ($1, $5, $6, 'added')`},
 		"github_deliveries": {"workspace_id", `received_at = received_at`, `INSERT INTO github_deliveries (workspace_id, delivery_id) VALUES ($1, 'planted-delivery')`},
 	}
 	args := []any{theirs.ws, theirs.project, theirs.issue, theirs.other, theirs.agent, theirs.person}
@@ -319,9 +326,9 @@ func TestTheServersRoleIsNotPrivileged(t *testing.T) {
 	}
 	tn := fill(t, s)
 	// Nothing the product does deletes these, so the role cannot.
-	for _, table := range []string{"issues", "comments", "events", "projects", "members", "workspaces", "pull_requests", "github_deliveries"} {
+	for _, table := range []string{"issues", "comments", "events", "projects", "members", "workspaces", "pull_requests", "github_deliveries", "member_events"} {
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
+			if err := s.scope(ctx, tx, tn.ws, tn.owner); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, `DELETE FROM `+table)
@@ -339,9 +346,9 @@ func TestEventsCanBeAddedNeverEdited(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	tn := fill(t, s)
-	for _, sql := range []string{`UPDATE events SET kind = 'changed'`, `DELETE FROM events`, `TRUNCATE events`} {
+	for _, sql := range []string{`UPDATE events SET kind = 'changed'`, `DELETE FROM events`, `TRUNCATE events`, `UPDATE member_events SET kind = 'changed'`, `DELETE FROM member_events`, `TRUNCATE member_events`} {
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
+			if err := s.scope(ctx, tx, tn.ws, tn.owner); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, sql)
@@ -386,7 +393,11 @@ func TestTheDatabaseEnforcesItsRules(t *testing.T) {
 		{"no issue blocks itself", `INSERT INTO blockers (workspace_id, issue_id, blocked_by_id) VALUES ($1, $2, $2)`, []any{tn.ws, tn.issue}, checkViolation},
 		{"one claim per issue", `INSERT INTO claims (workspace_id, issue_id, agent_id, expires_at) VALUES ($1, $2, $3, now())`, []any{tn.ws, tn.issue, tn.spare}, uniqueViolation},
 		{"only an agent holds a claim", `INSERT INTO claims (workspace_id, issue_id, agent_id, expires_at) VALUES ($1, $2, $3, now())`, []any{tn.ws, tn.other, tn.person}, checkViolation},
-		{"only a person approves", `UPDATE members SET approver = true WHERE id = $1`, []any{tn.agent}, checkViolation},
+		{"only a person approves", `UPDATE members SET role = 'approver' WHERE id = $1`, []any{tn.agent}, checkViolation},
+		{"a person has a role", `INSERT INTO members (workspace_id, kind, name) VALUES ($1, 'person', 'No role')`, []any{tn.ws}, checkViolation},
+		{"a role is one of the four", `UPDATE members SET role = 'admin' WHERE id = $1`, []any{tn.plain}, checkViolation},
+		{"an owner opens every project", `INSERT INTO members (workspace_id, kind, name, subject, role) VALUES ($1::uuid, 'person', 'Half owner', 'rls-half:' || $1::text, 'owner')`, []any{tn.ws}, checkViolation},
+		{"an owner can sign in", `INSERT INTO members (workspace_id, kind, name, role, all_projects) VALUES ($1, 'person', 'Ghost owner', 'owner', true)`, []any{tn.ws}, checkViolation},
 		{"an agent's sign-in is in one workspace", `INSERT INTO members (workspace_id, kind, name, subject) VALUES ($1, 'agent', 'twin', $2)`, []any{tn.ws, tn.agentSubject}, uniqueViolation},
 		{"one event per proposal", `WITH e AS (INSERT INTO events (workspace_id, issue_id, actor_id, kind, approver_id, proposal_id) VALUES ($1, $2, $3, 'changed', $3, 'chg_twice') RETURNING 1)
 			INSERT INTO events (workspace_id, issue_id, actor_id, kind, approver_id, proposal_id) VALUES ($1, $2, $3, 'changed', $3, 'chg_twice')`, []any{tn.ws, tn.issue, tn.person}, uniqueViolation},
@@ -398,7 +409,7 @@ func TestTheDatabaseEnforcesItsRules(t *testing.T) {
 	}
 	for _, c := range cases {
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
+			if err := s.scope(ctx, tx, tn.ws, tn.owner); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, c.sql, c.args...)
@@ -444,7 +455,7 @@ func TestTheWorkspaceDoesNotOutliveItsTransaction(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.scope(ctx, tx, tn.ws, "someone"); err != nil {
+		if err := s.scope(ctx, tx, tn.ws, tn.owner); err != nil {
 			t.Fatal(err)
 		}
 		var other int
@@ -490,7 +501,7 @@ func TestTheWorkspaceDoesNotOutliveItsTransaction(t *testing.T) {
 				t.Error(err)
 			}
 			err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-				if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
+				if err := s.scope(ctx, tx, tn.ws, tn.owner); err != nil {
 					return err
 				}
 				var other int
@@ -541,12 +552,23 @@ func TestNothingRunsAroundTheServersRole(t *testing.T) {
 		SELECT p.proname FROM pg_proc p JOIN pg_roles r ON r.oid = p.proowner WHERE r.rolname = '`+AppRole+`'`)
 	list("a role the server's role can become", `
 		SELECT g.rolname FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid JOIN pg_roles r ON r.oid = m.member WHERE r.rolname = '`+AppRole+`'`)
-	list("a policy that does not name the workspace or the subject", `
+	// A restrictive policy only narrows what a permissive one lets through,
+	// so the permissive ones have to name the workspace or the subject.
+	list("a permissive policy that does not name the workspace or the subject", `
 		SELECT p.polname || ' on ' || p.polrelid::regclass FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = 'public' AND coalesce(pg_get_expr(p.polqual, p.polrelid), '') !~ 'app_workspace_id\(\)|app_subject\(\)'`)
-	list("a policy that is not permissive for every role", `
+		WHERE n.nspname = 'public' AND p.polpermissive AND coalesce(pg_get_expr(p.polqual, p.polrelid), '') !~ 'app_workspace_id\(\)|app_subject\(\)'`)
+	list("a policy that is not for every role", `
 		SELECT p.polname FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = 'public' AND (NOT p.polpermissive OR p.polroles <> '{0}')`)
+		WHERE n.nspname = 'public' AND p.polroles <> '{0}'`)
+	list("a table with more than its tenant policy that is permissive", `
+		SELECT p.polname || ' on ' || p.polrelid::regclass FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public' AND p.polpermissive AND p.polname NOT IN ('tenant', 'own_memberships', 'own_workspaces')`)
+	// A function that sets app.via sees past the limits on projects while it
+	// runs. There are three, and each gives back a number, a yes, or the
+	// asker's own list.
+	list("a function, not one of the three, that sets something while it runs", `
+		SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+		WHERE n.nspname = 'public' AND p.proconfig IS NOT NULL AND p.proname NOT IN ('listed_projects', 'open_blockers', 'issue_waits_on')`)
 
 	var login, createRole, createDB, replication, makesTables bool
 	err := s.pool.QueryRow(ctx, `SELECT rolcanlogin, rolcreaterole, rolcreatedb, rolreplication, has_schema_privilege(rolname, 'public', 'CREATE') FROM pg_roles WHERE rolname = $1`, AppRole).
@@ -749,7 +771,7 @@ func TestTheDatabaseRefusesAnAgentsUnapprovedChange(t *testing.T) {
 	var priority *string
 	var blockers, events int
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
+		if err := s.scope(ctx, tx, tn.ws, tn.owner); err != nil {
 			return err
 		}
 		return tx.QueryRow(ctx, `SELECT title, status, priority, (SELECT count(*) FROM blockers), (SELECT count(*) FROM events) FROM issues WHERE id = $1`, tn.other).
@@ -844,8 +866,10 @@ func TestTheDatabaseLimitsWhatADeliveryFromGitHubWrites(t *testing.T) {
 		"add a comment":                        {`INSERT INTO comments (workspace_id, issue_id, author_id, body) VALUES ($1, $2, $3, 'From GitHub')`, []any{tn.ws, tn.other, tn.person}},
 		"add a blocker":                        {`INSERT INTO blockers (workspace_id, issue_id, blocked_by_id) VALUES ($1, $3, $2)`, []any{tn.ws, tn.issue, tn.other}},
 		"remove a blocker":                     {`DELETE FROM blockers WHERE workspace_id = $1`, []any{tn.ws}},
-		"add a member":                         {`INSERT INTO members (workspace_id, kind, name, subject, approver) VALUES ($1::uuid, 'person', 'From GitHub', 'github:' || $1::text, true)`, []any{tn.ws}},
-		"make a member an approver":            {`UPDATE members SET approver = true WHERE id = $1`, []any{tn.plain}},
+		"add a member":                         {`INSERT INTO members (workspace_id, kind, name, subject, role, all_projects) VALUES ($1::uuid, 'person', 'From GitHub', 'github:' || $1::text, 'approver', true)`, []any{tn.ws}},
+		"make a member an approver":            {`UPDATE members SET role = 'approver' WHERE id = $1`, []any{tn.plain}},
+		"open a project to a member":           {`INSERT INTO project_access (workspace_id, member_id, project_id) VALUES ($1, $2, $3)`, []any{tn.ws, tn.spare, tn.project}},
+		"write to the history of access":       {`INSERT INTO member_events (workspace_id, member_id, actor_id, kind) VALUES ($1, $2, $3, 'changed')`, []any{tn.ws, tn.plain, tn.person}},
 		"add a project":                        {`INSERT INTO projects (workspace_id, key, name) VALUES ($1, 'GH', 'From GitHub')`, []any{tn.ws}},
 		"link another repository":              {`UPDATE projects SET repository = 'stranger/checkout' WHERE id = $1`, []any{tn.project}},
 		"rename the workspace":                 {`UPDATE workspaces SET name = 'From GitHub' WHERE id = $1`, []any{tn.ws}},
@@ -916,7 +940,7 @@ func TestTheDatabaseLimitsWhatADeliveryFromGitHubWrites(t *testing.T) {
 	held := func() string {
 		t.Helper()
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
+			if err := s.scope(ctx, tx, tn.ws, tn.owner); err != nil {
 				return err
 			}
 			return tx.QueryRow(ctx, `SELECT string_agg(issue_id::text || ' ' || agent_id::text || ' ' || (NOT paused)::text || ' ' || (expires_at < now() + interval '31 minutes')::text, ',') FROM claims`).Scan(&holder)
@@ -932,7 +956,7 @@ func TestTheDatabaseLimitsWhatADeliveryFromGitHubWrites(t *testing.T) {
 	read := func() {
 		t.Helper()
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
+			if err := s.scope(ctx, tx, tn.ws, tn.owner); err != nil {
 				return err
 			}
 			return tx.QueryRow(ctx, `SELECT title, status, (SELECT count(*) FROM events), (SELECT count(*) FROM comments), (SELECT count(*) FROM members), (SELECT count(*) FROM projects) FROM issues WHERE id = $1`, tn.other).

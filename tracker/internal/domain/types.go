@@ -3,6 +3,7 @@ package domain
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -94,10 +95,125 @@ type Member struct {
 	Kind        MemberKind
 	Name        string
 	Subject     string
-	// Approver says this person may decide on an agent's proposal. Always
-	// false for an agent.
-	Approver bool
+	// Role is what a person may do. It is empty for an agent, whose rules
+	// are apart: it works on the issue it holds and proposes the rest.
+	Role Role
+	// AllProjects says this member opens every project, those made later
+	// among them. When it is false, Projects lists the keys they open.
+	AllProjects bool
+	Projects    []string
+	// EndedAt is set once this member's access has ended. History still
+	// names them.
+	EndedAt *time.Time
+	AddedAt time.Time
+	// Version counts the changes to this member's access.
+	Version int
 }
+
+// Opens reports whether this member's access stands and reaches a project.
+func (m Member) Opens(projectKey string) bool {
+	return m.EndedAt == nil && (m.AllProjects || slices.Contains(m.Projects, projectKey))
+}
+
+// MayHold reports whether an issue of this project can be handed to them:
+// a person who can open the project and move the issue on.
+func (m Member) MayHold(projectKey string) bool {
+	return m.Kind == Person && m.Role.Edits() && m.Opens(projectKey)
+}
+
+func (m Member) opensWhat() string {
+	if m.AllProjects {
+		return EveryProject
+	}
+	return strings.Join(m.Projects, ", ")
+}
+
+// AccessGiven is a member's access as history records it when it is given.
+func (m Member) AccessGiven() []Change { return m.AccessSince(Member{}) }
+
+// AccessSince is what differs between this member's access and an earlier
+// one, old value beside new.
+func (m Member) AccessSince(was Member) []Change {
+	out := []Change{}
+	add := func(field, before, after string) {
+		if before == after {
+			return
+		}
+		c := Change{Field: field, New: after}
+		if before != "" {
+			c.Old = before
+		}
+		out = append(out, c)
+	}
+	add("role", string(was.Role), string(m.Role))
+	add("projects", was.opensWhat(), m.opensWhat())
+	return out
+}
+
+// Role is what a person may do in a workspace. Each can do all the one
+// before it can.
+type Role string
+
+const (
+	RoleViewer   Role = "viewer"   // sees
+	RoleMember   Role = "member"   // comments and edits
+	RoleApprover Role = "approver" // decides what agents proposed
+	RoleOwner    Role = "owner"    // manages people, projects and GitHub
+)
+
+func ParseRole(s string) (Role, bool) {
+	switch r := Role(s); r {
+	case RoleViewer, RoleMember, RoleApprover, RoleOwner:
+		return r, true
+	}
+	return "", false
+}
+
+func (r Role) Edits() bool    { return r == RoleMember || r.Approves() }
+func (r Role) Approves() bool { return r == RoleApprover || r == RoleOwner }
+
+// CleanSubject checks the identifier the sign-in provider has for someone.
+// It is compared exactly, so one that carries a space or a character nobody
+// can see would never match and is refused.
+func CleanSubject(field, s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if len(s) > MaxSubject {
+		return "", Invalidf(field, "Shorten the sign-in identifier to %d characters or fewer.", MaxSubject)
+	}
+	for _, r := range s {
+		if r == utf8.RuneError || !unicode.IsGraphic(r) || unicode.IsSpace(r) {
+			return "", Invalidf(field, "Copy the identifier exactly as the sign-in provider shows it. It has no spaces.")
+		}
+	}
+	return s, nil
+}
+
+// MaxSubject is the longest sign-in identifier taken: what OpenID Connect
+// allows a provider to use.
+const MaxSubject = 255
+
+// AccessEvent is one change to who may do what: added to, never edited.
+type AccessEvent struct {
+	MemberID string
+	ActorID  string
+	Kind     string
+	Changes  []Change
+	At       time.Time
+}
+
+const (
+	AccessAdded    = "added"
+	AccessChanged  = "changed"
+	AccessEnded    = "ended"
+	AccessRestored = "restored"
+)
+
+// EveryProject is how an access event writes "opens every project".
+const EveryProject = "every project"
+
+// HiddenIssue stands in history where the key of an issue would be, when
+// whoever reads cannot open that issue's project.
+const HiddenIssue = "an issue you cannot open"
 
 type Project struct {
 	ID          string

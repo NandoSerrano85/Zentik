@@ -73,6 +73,9 @@ type PullLink struct {
 type IssueRow struct {
 	Issue     domain.Issue // Description and Criteria are left empty
 	BlockedBy []string     // keys of blockers that are not Done
+	// HiddenBlockers counts the blockers that are not Done and are in a
+	// project the one asking cannot open. Nothing else is said of them.
+	HiddenBlockers int
 	// ClaimedBy is the agent holding the issue, or "". Waiting is set while
 	// that agent waits for a person to answer its question.
 	ClaimedBy string
@@ -106,8 +109,21 @@ type ListFilter struct {
 }
 
 type Tx interface {
+	// Members lists everybody, those whose access ended among them, because
+	// history names them. The projects on each are those the one asking can
+	// open too.
 	Members() ([]domain.Member, error)
+	// LockAccess makes this transaction the only one changing who may do
+	// what in the workspace until it ends. Call it before anything is read.
+	LockAccess() error
+	// InsertMember stores a member and the projects they open.
 	InsertMember(m domain.Member) (domain.Member, error)
+	// UpdateAccess stores a member's role, projects and whether their
+	// access has ended.
+	UpdateAccess(m domain.Member) error
+	InsertAccessEvent(e domain.AccessEvent) error
+	// AccessEvents lists every change to anybody's access, oldest first.
+	AccessEvents() ([]domain.AccessEvent, error)
 
 	Projects() ([]domain.Project, error)
 	ProjectByKey(key string) (domain.Project, error)
@@ -119,12 +135,16 @@ type Tx interface {
 	// IssueByKey loads one issue. With lock set, the row is held until the
 	// transaction ends, so a check and the write after it cannot be split.
 	IssueByKey(projectKey string, number int, lock bool) (domain.Issue, error)
+	// IssueByID is IssueByKey for a caller that has the id, with the lock.
+	IssueByID(id string) (domain.Issue, error)
 	UpdateIssue(i domain.Issue) error
 	ListIssues(projectID string, f ListFilter) ([]IssueRow, error)
 	CountIssues(projectID, query string) (map[domain.Status]int, error)
 	ImportedIssues(projectID string) (map[string]int, error)
 
-	Blockers(issueID string) ([]BlockerRef, error)
+	// Blockers lists the blockers the one asking can open, and counts the
+	// others that are not Done.
+	Blockers(issueID string) (seen []BlockerRef, hidden int, err error)
 	AddBlocker(issueID, blockedByID string) (added bool, err error)
 	RemoveBlocker(issueID, blockedByID string) (removed bool, err error)
 	// LockBlockers holds the workspace's blocker links until the transaction
@@ -157,7 +177,13 @@ type Tx interface {
 	// out is not undone by coming back.
 	RenewClaim(agentID string, now, until time.Time) error
 	// RunOutClaims lists the claims whose time has passed, in a fixed order.
+	// Only issues the one asking can open are among them.
 	RunOutClaims(now time.Time) ([]RunOut, error)
+	// EndingClaims runs fn as the end of claims that ran out, and as nobody's
+	// doing: the one whose request noticed may be somebody who only reads.
+	// The database lets fn end a claim, return its issue to Ready and say so
+	// in history, and refuses anything else it tries to write.
+	EndingClaims(fn func() error) error
 	// EndClaimIfRunOut removes the claim on an issue if its time has still
 	// passed, and reports whether it did. Call it with the issue locked.
 	EndClaimIfRunOut(issueID string, now time.Time) (bool, error)

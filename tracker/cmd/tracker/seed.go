@@ -33,8 +33,11 @@ func seedSample(ctx context.Context) error {
 	}
 	a := app.Actor{Subject: ana.Subject, Workspace: m.Workspace, Member: m.Member}
 	people := map[string]string{"Ana R.": m.Member.ID}
-	for _, p := range []struct{ name, subject string }{{"Marcus T.", "dev:marcus"}, {"Priya N.", "dev:priya"}} {
-		pm, err := svc.AddMember(ctx, a, domain.Person, p.name, p.subject, false)
+	for _, p := range []struct {
+		name, subject string
+		role          domain.Role
+	}{{"Marcus T.", "dev:marcus", domain.RoleApprover}, {"Priya N.", "dev:priya", domain.RoleMember}} {
+		pm, err := svc.AddMember(ctx, a, app.NewMember{Kind: domain.Person, Name: p.name, Subject: p.subject, Role: p.role, AllProjects: true})
 		if err != nil {
 			return err
 		}
@@ -43,7 +46,7 @@ func seedSample(ctx context.Context) error {
 	// Two invented agents. They do nothing until an MCP server is run for
 	// them; see the README's "Run it with an agent".
 	for _, g := range []struct{ name, subject string }{{"builder-1", "dev:builder-1"}, {"planner", "dev:planner"}} {
-		if _, err := svc.AddMember(ctx, a, domain.Agent, g.name, g.subject, false); err != nil {
+		if _, err := svc.AddMember(ctx, a, app.NewMember{Kind: domain.Agent, Name: g.name, Subject: g.subject, AllProjects: true}); err != nil {
 			return err
 		}
 	}

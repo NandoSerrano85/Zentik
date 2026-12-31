@@ -40,6 +40,8 @@ type harness struct {
 	// ahead is how far this tracker's clock runs ahead of the real one, in
 	// nanoseconds. A test moves it to let a claim run out.
 	ahead *atomic.Int64
+	// colleague is a member populate added to a workspace, by its address.
+	colleague map[string]string
 }
 
 // later moves the tracker's clock on.
@@ -75,7 +77,7 @@ func harnessFor(t *testing.T, withMCP bool) *harness {
 		srv.MCPTokenHash = httpapi.HashMCPSecret(mcpSecret)
 		srv.GitHubSecret = githubSecret
 	}
-	return &harness{t: t, handler: srv.Handler(), svc: svc, store: store, mcpSecret: mcpSecret, githubSecret: githubSecret, ahead: ahead}
+	return &harness{t: t, handler: srv.Handler(), svc: svc, store: store, mcpSecret: mcpSecret, githubSecret: githubSecret, ahead: ahead, colleague: map[string]string{}}
 }
 
 func unique(prefix string) string {
@@ -232,27 +234,40 @@ func (c *client) approvedBy(person *client) *client {
 // person adds a person to the team and signs them in.
 func (tm *team) person(name string, approver bool) *client {
 	tm.h.t.Helper()
+	role := domain.RoleMember
+	if approver {
+		role = domain.RoleApprover
+	}
+	return tm.with(name, role)
+}
+
+// with adds a person with a role, who opens the projects named or, when
+// none is, every project, and signs them in.
+func (tm *team) with(name string, role domain.Role, projects ...string) *client {
+	tm.h.t.Helper()
 	c := tm.h.as(unique("sub"))
-	ctx := context.Background()
-	actor, err := tm.h.svc.ActorIn(ctx, domain.Identity{Subject: tm.subject}, tm.slug)
-	if err != nil {
-		tm.h.t.Fatal(err)
-	}
-	if _, err := tm.h.svc.AddMember(ctx, actor, domain.Person, name, c.subject, approver); err != nil {
-		tm.h.t.Fatal(err)
-	}
+	tm.add(app.NewMember{Kind: domain.Person, Name: name, Subject: c.subject, Role: role, AllProjects: len(projects) == 0, Projects: projects})
 	return c
 }
 
 // addMember adds someone through the service, as the command line does.
 func (tm *team) addMember(kind domain.MemberKind, name, subject string) domain.Member {
 	tm.h.t.Helper()
+	in := app.NewMember{Kind: kind, Name: name, Subject: subject, AllProjects: true}
+	if kind == domain.Person {
+		in.Role = domain.RoleMember
+	}
+	return tm.add(in)
+}
+
+func (tm *team) add(in app.NewMember) domain.Member {
+	tm.h.t.Helper()
 	ctx := context.Background()
 	actor, err := tm.h.svc.ActorIn(ctx, domain.Identity{Subject: tm.subject}, tm.slug)
 	if err != nil {
 		tm.h.t.Fatal(err)
 	}
-	m, err := tm.h.svc.AddMember(ctx, actor, kind, name, subject, false)
+	m, err := tm.h.svc.AddMember(ctx, actor, in)
 	if err != nil {
 		tm.h.t.Fatal(err)
 	}

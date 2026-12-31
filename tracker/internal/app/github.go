@@ -18,7 +18,7 @@ func (s *Service) LinkRepository(ctx context.Context, a Actor, projectKey, repos
 		}
 	}
 	var p domain.Project
-	err := s.in(ctx, a, func(tx ports.Tx) (err error) {
+	err := s.own(ctx, a, func(tx ports.Tx) (err error) {
 		if p, err = tx.ProjectByKey(projectKey); err != nil {
 			return err
 		}
@@ -245,7 +245,7 @@ func issueNamed(tx ports.Tx, texts []string, counts map[string]bool) (domain.Iss
 // agent that needed an approver lacks one.
 func (s *Service) GateReport(ctx context.Context, a Actor) (ports.GateReport, error) {
 	var r ports.GateReport
-	err := s.in(ctx, a, func(tx ports.Tx) (err error) {
+	err := s.own(ctx, a, func(tx ports.Tx) (err error) {
 		r, err = tx.GateReport()
 		return err
 	})

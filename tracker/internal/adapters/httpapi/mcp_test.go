@@ -746,3 +746,52 @@ func TestThroughTheMCPServerAStoppedAgentLosesItsClaimAndAnotherFinishesTheIssue
 		}
 	}
 }
+
+// The approvals server keeps proposals, with titles and text of the issues they are about,
+// outside the tracker's database. Somebody who cannot open a project is told of none in it.
+func TestThroughTheMCPServerAnApproverSeesOnlyProposalsInTheirProjects(t *testing.T) {
+	r := newMCPRig(t, "planner")
+	r.tm.must(http.StatusCreated, "POST", r.tm.base+"/projects", map[string]any{"key": "PAY", "name": "Payroll"})
+	r.tm.must(http.StatusCreated, "POST", r.tm.base+"/projects/PAY/issues", map[string]any{"title": "Salary review", "status": "ready"})
+	open := str(r.tm.newIssue("Fix the totals", map[string]any{"status": "ready"})["key"])
+	limited := r.tm.with("Limited approver", domain.RoleApprover, "CHK")
+	planner := r.start("planner")
+	propose := func(arguments map[string]any) string {
+		arguments["reason"] = "Because of the salary review."
+		return str(planner.ok("propose_change", arguments)["change_id"])
+	}
+	hidden := []string{
+		propose(map[string]any{"kind": "close", "issue": "PAY-1"}),
+		propose(map[string]any{"kind": "create", "project": "PAY", "title": "Salary freeze"}),
+		propose(map[string]any{"kind": "add_blocker", "issue": open, "blocker": "PAY-1"}),
+	}
+	seen := propose(map[string]any{"kind": "close", "issue": open})
+
+	if got := r.waiting(r.tm.token); len(got) != 4 {
+		t.Fatalf("the owner is shown %d proposals, want 4", len(got))
+	}
+	if got := r.waiting(limited.token); len(got) != 1 || got[0] != seen {
+		t.Errorf("somebody who opens CHK alone is shown %v", got)
+	}
+	_, ghost := r.decide(limited.token, "POST", "/chg_AAAAAAAAAAAA/approve", nil)
+	for _, id := range hidden {
+		for verb, body := range map[string]any{"approve": nil, "reject": map[string]any{"note": "No."}} {
+			status, got := r.decide(limited.token, "POST", "/"+id+"/"+verb, body)
+			if status != http.StatusNotFound || fmt.Sprint(got) != fmt.Sprint(ghost) {
+				t.Errorf("%s a proposal in PAY: %d %v, want the answer for one that is not there", verb, status, got)
+			}
+		}
+	}
+	if status, got := r.decide(limited.token, "POST", "/"+seen+"/approve", nil); status != http.StatusOK || got["status"] != "applied" {
+		t.Errorf("approving in CHK: %d %v", status, got)
+	}
+	if got := r.tm.issue("PAY-1"); got["status"] != "ready" {
+		t.Errorf("PAY-1 is %v", got["status"])
+	}
+	// With PAY opened to them, the rest is theirs from the next look.
+	who := people(r.tm, r.tm.client)["Limited approver"]
+	r.tm.must(http.StatusOK, "PATCH", r.tm.base+"/people/"+str(who["id"]), map[string]any{"version": who["version"], "all_projects": true})
+	if got := r.waiting(limited.token); len(got) != 3 {
+		t.Errorf("with every project they are shown %d, want 3", len(got))
+	}
+}
