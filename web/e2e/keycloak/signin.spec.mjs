@@ -158,17 +158,34 @@ test("a wrong password at the provider signs nobody in", async () => {
 const placed = (page, selector) =>
   page.locator(selector).first().evaluate((el) => {
     const [r, c] = [el.getBoundingClientRect(), getComputedStyle(el)];
-    return { x: Math.round(r.left), y: Math.round(r.top), color: c.color, font: `${c.fontSize} ${c.fontWeight} ${c.fontFamily}` };
+    return { x: Math.round(r.left), y: Math.round(r.top), color: c.color, font: `${c.fontSize} ${c.fontWeight} ${c.fontFamily}`, spacing: `${c.lineHeight} ${c.letterSpacing}` };
   });
 // How a control is drawn: everything that says what it is and how large.
 const DRAWN = ["height", "color", "backgroundColor", "borderTopWidth", "borderTopStyle", "borderTopColor", "borderBottomColor", "borderTopLeftRadius", "fontSize", "fontWeight", "fontFamily", "lineHeight"];
 const drawn = (page, selector, properties = DRAWN) =>
   page.locator(selector).first().evaluate((el, names) => Object.fromEntries(names.map((name) => [name, getComputedStyle(el)[name]])), properties);
-// Words have no edge and no size of their own, a control's do not matter here.
+// Words have no edge and no size of their own.
 const WORDS = ["color", "fontSize", "fontWeight", "fontFamily", "lineHeight"];
+// The button as it stands and under a mouse, and the ring the keyboard sees
+// on it and on a field. Focus that comes from a field shows, as a key's does.
+async function handled(page, button, field) {
+  const RING = ["outlineWidth", "outlineStyle", "outlineColor"];
+  await page.locator(field).first().focus();
+  const got = { fieldRing: await drawn(page, field, RING) };
+  await page.locator(button).first().focus();
+  got.buttonRing = await drawn(page, button, [...RING, "outlineOffset"]);
+  await page.locator(button).first().hover();
+  got.buttonUnderMouse = await drawn(page, button, ["backgroundColor", "color"]);
+  await page.mouse.move(0, 0);
+  got.button = await drawn(page, button, [...DRAWN, "paddingLeft", "paddingRight"]);
+  return got;
+}
 // Zentik's sign-in has a button and no field, so one of each kind is put on
 // that page as its own forms write them, in its own stylesheet.
 async function zentiksControls(page) {
+  // React takes the page over after it has loaded, and draws it again if it
+  // then finds something it did not write.
+  await page.waitForFunction(() => Object.keys(document.querySelector(".go") ?? {}).some((k) => k.startsWith("__reactFiber")));
   await page.evaluate(() => {
     const field = (invalid) => `<div class="field"><label>Name</label><input class="input"${invalid ? ' aria-invalid="true"' : ""}></div>`;
     document.querySelector(".go").closest("main").insertAdjacentHTML("beforeend", `<div id="sample">${field(false)}${field(true)}<p class="err">Wrong</p></div>`);
@@ -178,7 +195,7 @@ async function zentiksControls(page) {
     return { labelToField: Math.round(input.getBoundingClientRect().top - label.getBoundingClientRect().bottom), fieldToError: parseFloat(getComputedStyle(wrong).marginTop) };
   });
   const got = {
-    button: await drawn(page, ".go"),
+    ...(await handled(page, ".go", "#sample .input")),
     label: await drawn(page, "#sample label", WORDS),
     field: await drawn(page, "#sample .input"),
     padding: await drawn(page, "#sample .input", ["paddingLeft"]),
@@ -192,7 +209,7 @@ async function zentiksControls(page) {
 // Keycloak draws a field as a box around an input. `at` is the input.
 async function keycloaksControls(page, at, { button = ".pf-m-primary", wrong } = {}) {
   const box = `.pf-v5-c-form-control:has(> ${at})`;
-  const got = { button: await drawn(page, button), field: await drawn(page, box), padding: await drawn(page, at, ["paddingLeft"]) };
+  const got = { ...(await handled(page, button, at)), field: await drawn(page, box), padding: await drawn(page, at, ["paddingLeft"]) };
   assert.deepEqual(await drawn(page, at, ["borderTopWidth"]), { borderTopWidth: "0px" }, `${at} has one edge`);
   const label = `.pf-v5-c-form__group:has(${at}) .pf-v5-c-form__label-text`;
   got.label = await drawn(page, label, WORDS);
@@ -257,7 +274,6 @@ test("Keycloak's pages look as Zentik's sign-in does, at a desk and on a phone",
       if (part === "link" || (viewport.width <= 760 && (part === "beside" || part === "more"))) delete there.y, delete here[part].y;
       assert.deepEqual(there, here[part], `${at}: the ${part}`);
     }
-    sameAs(await keycloaksControls(page, "#username"), controls, `${at}: the button and a field`);
     // The keyboard starts in the first field and meets things in order.
     const stops = [];
     for (let i = 0; i < 6; i++) {
@@ -266,6 +282,7 @@ test("Keycloak's pages look as Zentik's sign-in does, at a desk and on a phone",
     }
     assert.deepEqual(stops, ["username", "password", "password-show-password", "kc-login", "Get an account", "What Zentik is"], at);
     assert.deepEqual(await page.locator(".zk-more a").evaluateAll((as) => as.map((a) => a.href)), [`${BASE}/register`, `${BASE}/`]);
+    sameAs(await keycloaksControls(page, "#username"), controls, `${at}: the button and a field`);
 
     // A wrong password: said with the field, in the title, and not which half
     // was wrong.
@@ -290,6 +307,8 @@ test("Keycloak's pages look as Zentik's sign-in does, at a desk and on a phone",
   }
 });
 
+// One word with no place to break it, wider than a phone.
+const TABLET = "TabletOfSomebodyWithAVeryLongNameWrittenAsOneWordAndNoPlaceToBreakIt";
 const SHORT = "A password needs 12 characters or more.";
 
 // The six figures an authenticator app shows for this secret now.
@@ -391,7 +410,7 @@ test("somebody just added chooses a password and sets up a second factor, on pag
   assert.ok(stop.x - (go.x + go.width) >= 8 || stop.y - (go.y + go.height) >= 8, "the two buttons do not touch");
   const other = await page.locator("#totpSecret").inputValue();
   await page.getByLabel("One-time code").fill(codeFor(other));
-  await page.getByLabel("Device name").fill("tablet");
+  await page.getByLabel("Device name").fill(TABLET);
   await page.getByRole("button", { name: "Continue" }).click();
   await page.waitForURL((url) => url.href.startsWith(BASE));
 
@@ -407,7 +426,10 @@ test("somebody just added chooses a password and sets up a second factor, on pag
   assert.equal(await page.title(), "Enter your code \u00b7 Zentik");
   // Which device is chosen can be seen, and changed without a mouse.
   const phone = page.getByRole("radio", { name: "phone" });
-  const tablet = page.getByRole("radio", { name: "tablet" });
+  const tablet = page.getByRole("radio", { name: TABLET });
+  const phoneId = (await phone.getAttribute("onclick")).match(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/)[0];
+  const tabletId = (await tablet.getAttribute("onclick")).match(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/)[0];
+  assert.notEqual(phoneId, tabletId);
   await page.getByRole("radiogroup", { name: "Which device" }).waitFor();
   assert.deepEqual([await phone.isChecked(), await tablet.isChecked()], [true, false]);
   await page.keyboard.press("Shift+Tab");
@@ -424,6 +446,26 @@ test("somebody just added chooses a password and sets up a second factor, on pag
   await page.keyboard.press("Enter");
   await page.waitForURL(`${BASE}/start`);
   assert.ok((await cookiesOf(context))[SESSION], "the second device's code is taken");
+
+  // Pages that nothing in Zentik leads to, and Keycloak's own account page does.
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(signInRequest({ kc_action: `delete_credential:${tabletId}` }).url);
+    await page.locator("#kc-delete-text").getByText(TABLET).waitFor();
+    await likeZentik(page, `taking a device away, ${width} wide`);
+    // Somebody who is signed in is led to their work, not to the sign-in.
+    assert.equal(await page.getByRole("link", { name: "Back to Zentik" }).getAttribute("href"), `${BASE}/`);
+    await page.goto(signInRequest({ kc_action: "webauthn-register" }).url);
+    await page.locator("#registerWebAuthn").waitFor();
+    await likeZentik(page, `a passkey, ${width} wide`);
+    const [register, cancel] = await Promise.all(["#registerWebAuthn", "#cancelWebAuthnAIA"].map((at) => page.locator(at).boundingBox()));
+    assert.ok(cancel.width < register.width && cancel.y === register.y, `Cancel is ${cancel.width} wide and Register ${register.width}`);
+    await page.goto(`${ISSUER}/protocol/openid-connect/logout`);
+    await page.locator("#kc-logout").waitFor();
+    await likeZentik(page, `signing out at Keycloak, ${width} wide`);
+    const [asked, out] = await Promise.all(["#kc-logout-confirm .instruction", "#kc-logout"].map((at) => page.locator(at).boundingBox()));
+    assert.ok(out.y - (asked.y + asked.height) >= 18, "the button is clear of the question");
+  }
   assert.deepEqual(errors, []);
   await context.close();
 });
@@ -451,7 +493,12 @@ test("somebody added with only a username is asked for the rest, and told of no 
   assert.deepEqual(await Promise.all(["#email", "#firstName", "#lastName"].map((at) => described(page, at))), Array(3).fill("Fill this in."));
   sameAs(await keycloaksControls(page, "#email", { wrong: "#input-error-email .pf-v5-c-helper-text__item-text" }), controls, "the rest of an account");
   await page.getByLabel("Email").fill("cal");
-  await page.getByLabel("First name").fill("Cal");
+  // A name with letters that are in the typeface's second file.
+  const second = () => page.evaluate(() => [...document.fonts].some((f) => f.status === "loaded" && f.unicodeRange.includes("U+100-")));
+  assert.equal(await second(), false, "it is not fetched for nothing");
+  await page.getByLabel("First name").fill("Łukasz");
+  await page.evaluate(() => document.fonts.ready);
+  assert.equal(await second(), true);
   await page.getByLabel("Last name").fill("Osei");
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByText("That is not an email address.").waitFor();
@@ -460,8 +507,21 @@ test("somebody added with only a username is asked for the rest, and told of no 
   await page.getByLabel("Email").fill("cal@example.com");
   await page.getByRole("button", { name: "Continue" }).click();
   await page.waitForURL(`${BASE}/start`);
-  assert.equal(claimsOf((await cookiesOf(context))[SESSION].value).name, "Cal Osei");
+  assert.equal(claimsOf((await cookiesOf(context))[SESSION].value).name, "Łukasz Osei");
   assert.deepEqual(errors, []);
+
+  // Asked for the password again until the account is locked, which two wrong
+  // ones in quick succession do, and thirty at any pace. Keycloak then shows a
+  // second field for the username; each still has a name of its own.
+  await page.goto(signInRequest({ prompt: "login" }).url);
+  for (let i = 0; i < 31 && !(await page.locator("#username").count()); i++) {
+    await page.locator("#password").fill("not a password");
+    await Promise.all([page.waitForEvent("load"), page.locator("#kc-login").click()]);
+  }
+  await page.locator("#username").waitFor();
+  assert.equal(await described(page, "#username"), WRONG);
+  await likeZentik(page, "asked again, with the account locked");
+  assert.deepEqual(await page.locator("#kc-attempted-username, #username").evaluateAll((els) => els.map((el) => el.labels.length)), [1, 1]);
   await context.close();
 });
 

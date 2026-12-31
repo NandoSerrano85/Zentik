@@ -301,16 +301,21 @@ sign-in was not: nobody is in the realm yet.
 - **The realm file is read once.** Keycloak imports it when the realm does
   not exist and never again. A later change to the file, or to the client
   secret, is made in the admin console.
-- **What a refused sign-in says.** An unknown name, a wrong password and a
-  locked account read the same, and the check compares every message
-  Keycloak keeps the same. An account that is turned off says so, but only to
+- **What a refused sign-in says.** On the pages that ask for a password and
+  for a code, an unknown name, a wrong password or code and a locked account
+  read the same, and the check compares every message Keycloak keeps the
+  same. There is one place where a lock shows: when Keycloak asks somebody
+  who is signed in for the password again, a locked account gets a second,
+  empty field for the username. Zentik never asks for that page, and seeing
+  it takes a browser that is already signed in. An account that is turned off says so, but only to
   somebody who gives its right password. That is Keycloak's own behaviour,
   left as it is so that the person knows whom to ask.
 - **The look of Keycloak's pages.** `deploy/keycloak/theme` holds a
   stylesheet, Zentik's fonts, the wording, a short script and a footer. The
   pages are Keycloak's own, so a new version of it brings its own fixes to
   them. A page this theme does not name keeps Keycloak's words, in Zentik's
-  look. The admin console with its sign-in, and the account console that any
+  look. The fonts hold the letters of western and central European names;
+  others are drawn in the device's own font. The admin console with its sign-in, and the account console that any
   person in the realm can open (`/realms/zentik/account`), keep Keycloak's
   look. An image from before the theme, under a realm that names it, still
   signs people in, in Keycloak's own look, and its log says `Failed to find

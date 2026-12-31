@@ -45,16 +45,27 @@ test("Keycloak's pages use the values this app's stylesheet does", () => {
 
 test("Keycloak's pages use this app's typeface, from the same files", () => {
   const files = readdirSync(`${theme}resources/fonts`).filter((f) => f.endsWith(".woff2"));
-  assert.deepEqual(files.sort(), [400, 500, 600].map((w) => `fira-sans-latin-${w}-normal.woff2`));
+  const wanted = [400, 500, 600].flatMap((w) => ["latin", "latin-ext"].map((letters) => [w, letters, `fira-sans-${letters}-${w}-normal.woff2`] as const));
+  assert.deepEqual(files.sort(), wanted.map(([, , f]) => f).sort());
   const pack = new URL("../node_modules/@fontsource/fira-sans/", import.meta.url);
   for (const f of files) {
     assert.ok(readFileSync(`${theme}resources/fonts/${f}`).equals(readFileSync(new URL(`files/${f}`, pack))), f);
   }
   // These are all the stylesheet loads, each at an address that changes with
   // the file: browsers keep them for 30 days too.
-  const marked = files.map((f) => `url("../fonts/${f}?v=${createHash("sha256").update(readFileSync(`${theme}resources/fonts/${f}`)).digest("hex").slice(0, 12)}")`);
+  const marked = wanted.map(([, , f]) => `url("../fonts/${f}?v=${createHash("sha256").update(readFileSync(`${theme}resources/fonts/${f}`)).digest("hex").slice(0, 12)}")`);
   assert.deepEqual(css.match(/url\([^)]*\)/gi), marked, "zentik.css: if the typeface was updated on purpose, write each file's new ?v= there");
   assert.doesNotMatch(css, /@import|image-set|src\(/i);
+  // And which letters each file is for, as the package says.
+  const range = (text: string) => text.match(/unicode-range:\s*([^;]+);/)?.[1]!.replace(/\s/g, "");
+  const faces = css.match(/@font-face \{[^}]*\}/g)!;
+  assert.equal(faces.length, wanted.length);
+  for (const [at, [w, letters]] of wanted.entries()) {
+    const theirs = readFileSync(new URL(`${w}.css`, pack), "utf8");
+    assert.ok(range(faces[at]!));
+    assert.equal(range(faces[at]!), range(theirs.slice(theirs.indexOf(`/* fira-sans-${letters}-${w}-normal */`))), `${letters} ${w}`);
+    assert.match(faces[at]!, new RegExp(`font-weight: ${w};`));
+  }
   assert.equal(read("resources/fonts/LICENSE"), readFileSync(new URL("LICENSE", pack), "utf8"));
 });
 
@@ -70,7 +81,7 @@ test("the words beside Keycloak's pages are those beside this app's sign-in", ()
   const page = readFileSync(new URL("../app/sign-in/page.tsx", import.meta.url), "utf8");
   const here = links(page.slice(page.indexOf('<nav className="more"')), "");
   assert.equal(here.length, 2);
-  assert.deepEqual(links(footer.slice(footer.indexOf('== "login"'), footer.indexOf("<#else>")), "${properties.zentikUrl}"), here);
+  assert.deepEqual(links(footer.slice(footer.indexOf('== "login"'), footer.indexOf("<#elseif")), "${properties.zentikUrl}"), here);
 });
 
 // Keycloak's templates carry its form fields, its tokens and its fixes. A
@@ -91,9 +102,9 @@ test("the theme holds no copy of a page of Keycloak's, and loads nothing from el
   );
   // The footer is words and links, and runs nothing.
   assert.doesNotMatch(read("footer.ftl"), /<script|<iframe|<img|<style|\son[a-z]+\s*=|javascript:|\?no_esc|\?eval|\?interpret|\?new/i);
-  assert.deepEqual([...read("footer.ftl").matchAll(/\$\{([^}]*)\}/g)].map((m) => m[1]), Array(3).fill("properties.zentikUrl"));
+  assert.deepEqual([...read("footer.ftl").matchAll(/\$\{([^}]*)\}/g)].map((m) => m[1]), Array(4).fill("properties.zentikUrl"));
   // Every link is to Zentik's own address, and to a page it has.
-  assert.deepEqual([...read("footer.ftl").matchAll(/href="([^"]*)"/g)].map((m) => m[1]).sort(), ["", "register", "sign-in"].map((p) => `\${properties.zentikUrl}/${p}`));
+  assert.deepEqual([...read("footer.ftl").matchAll(/href="([^"]*)"/g)].map((m) => m[1]).sort(), ["", "", "register", "sign-in"].map((p) => `\${properties.zentikUrl}/${p}`));
   // This finds an honest mistake. It cannot prove that a script sends
   // nothing; that takes somebody reading the script, which its ?v= asks for.
   assert.doesNotMatch(read("resources/js/zentik.js"), /\.value\b|fetch|XMLHttp|sendBeacon|submit|cookie|Storage|innerHTML|import|\.src\b|\.href\b|location|window\.open|\.style\b/, "the script has no use for these");

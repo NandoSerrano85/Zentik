@@ -22,6 +22,7 @@ cd "$(dirname "$0")/.."
 : "${KEYCLOAK_HOME:?set KEYCLOAK_HOME to an unpacked Keycloak (keycloak.org/downloads)}"
 [ -x "$KEYCLOAK_HOME/bin/kc.sh" ] || { echo "KEYCLOAK_HOME has no bin/kc.sh" >&2; exit 1; }
 command -v psql >/dev/null || { echo "psql is needed to make the tracker's database login" >&2; exit 1; }
+command -v unzip >/dev/null || { echo "unzip is needed to read Keycloak's own messages" >&2; exit 1; }
 command -v java >/dev/null || { echo "Keycloak needs Java" >&2; exit 1; }
 API_PORT="${ZENTIK_E2E_KC_API_PORT:-18380}"
 WEB_PORT="${ZENTIK_E2E_KC_WEB_PORT:-13300}"

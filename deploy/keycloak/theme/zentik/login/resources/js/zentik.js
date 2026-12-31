@@ -4,6 +4,11 @@
 document.addEventListener("DOMContentLoaded", () => {
   const byId = (id) => document.getElementById(id);
 
+  // Somebody asked for their password again, whose account has been locked
+  // since, is shown a second field for the username, and both labels name it.
+  const whose = byId("kc-attempted-username");
+  const its = whose?.closest(".pf-v5-c-form__group")?.querySelector("label");
+  if (its) its.htmlFor = whose.id;
   // On the page that sets up a second factor, the labels name a field that
   // is not there.
   for (const label of document.querySelectorAll("label[for]")) {

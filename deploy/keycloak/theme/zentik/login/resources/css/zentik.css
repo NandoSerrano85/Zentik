@@ -3,23 +3,49 @@
    DESIGN.md is the authority and web/app/globals.css its other half;
    web/test/keycloak-theme.test.ts holds the two to the same values. */
 
+/* Letters are fetched as they are needed: the second file of each weight has
+   those of Łukasz and Dvořák. Other scripts are drawn in the device's font. */
 @font-face {
   font-family: "Fira Sans";
   font-weight: 400;
   font-display: swap;
   src: url("../fonts/fira-sans-latin-400-normal.woff2?v=3e38d8c01fe9") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Fira Sans";
+  font-weight: 400;
+  font-display: swap;
+  src: url("../fonts/fira-sans-latin-ext-400-normal.woff2?v=ed4d0b738d93") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 @font-face {
   font-family: "Fira Sans";
   font-weight: 500;
   font-display: swap;
   src: url("../fonts/fira-sans-latin-500-normal.woff2?v=88d3e420adee") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Fira Sans";
+  font-weight: 500;
+  font-display: swap;
+  src: url("../fonts/fira-sans-latin-ext-500-normal.woff2?v=630d057d7260") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 @font-face {
   font-family: "Fira Sans";
   font-weight: 600;
   font-display: swap;
   src: url("../fonts/fira-sans-latin-600-normal.woff2?v=55e09735e30d") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Fira Sans";
+  font-weight: 600;
+  font-display: swap;
+  src: url("../fonts/fira-sans-latin-ext-600-normal.woff2?v=8d1b17f77319") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 
 :root {
@@ -143,6 +169,8 @@
 }
 .pf-v5-c-login__main-body {
   padding-block: 0;
+  /* A device can be named with one very long word. */
+  overflow-wrap: anywhere;
 }
 .pf-v5-c-login__main-body > * {
   max-width: 400px;
@@ -582,6 +610,12 @@ div:has(> #kcRecoveryCodesConfirmationCheck) {
 }
 #reset-login .kc-tooltip-text::after {
   display: none;
+}
+#kc-logout-confirm form {
+  margin-top: 18px;
+}
+#kc-webauthn-settings-form {
+  display: block;
 }
 #kc-totp-settings {
   margin-top: 12px;

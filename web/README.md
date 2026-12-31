@@ -207,7 +207,7 @@ from that file, in a browser, from the first press of "Sign in" to being
 asked for a password again.
 
 1. A deployment builds `deploy/keycloak/Dockerfile`, which does steps 2
-   and 3 itself and refuses to start where the check refuses; see
+   to 4 itself and refuses to start where the check refuses; see
    [deploy/README.md](../deploy/README.md). By hand: give Keycloak these
    four in its environment, with the same values this
    app has: `ZENTIK_PUBLIC_URL`, `ZENTIK_OIDC_CLIENT_ID`,
@@ -218,14 +218,19 @@ asked for a password again.
    secret set it imports the realm with the text
    `${ZENTIK_OIDC_CLIENT_SECRET}` as the secret, which anyone can read in
    the file, and starts without a word.
-3. Start Keycloak with `--import-realm` and the file in its `data/import`
+3. Copy `deploy/keycloak/theme/zentik` into Keycloak's `themes` folder: the
+   realm file names it. Without it people still sign in, on pages in
+   Keycloak's own look, and Keycloak's log says that the theme is missing.
+4. Start Keycloak with `--import-realm` and the file in its `data/import`
    folder. It imports the realm once. A realm that already exists is left
    as it is, so one imported wrongly has to be deleted in the admin
    console, not restarted, and a later change to the secret is made there.
-4. `ZENTIK_OIDC_ISSUER` is Keycloak's address, then `/realms/zentik`, with
+5. `ZENTIK_OIDC_ISSUER` is Keycloak's address, then `/realms/zentik`, with
    no slash after it.
-5. Add people in Keycloak's admin console, under the realm `zentik`. Nobody
-   can make their own account: the file turns sign-ups off.
+6. Add people in Keycloak's admin console, under the realm `zentik`, each
+   with an email, a first name and a last name; whoever is added without them
+   is asked for them. Nobody can make their own account: the file turns
+   sign-ups off.
 
 What the file sets, why, and what holds each. "Checked" means it was
 broken once in the file and `scripts/e2e-keycloak.sh` failed.
@@ -240,6 +245,7 @@ broken once in the file and `scripts/e2e-keycloak.sh` failed.
 | Only the name is in the token: no email, no roles | The token is in a cookie, and nothing reads more | Checked |
 | Sign-ups and password reset by email off; passwords of 12 characters or more | Who has an account is decided in the admin console | Checked, each |
 | https required for every request, unless `ZENTIK_KEYCLOAK_SSL=external` is given with an address on this machine | Keycloak's default lets plain http through from private addresses, which behind a proxy can be every request | The settings check is tested. That Keycloak then refuses plain http was tried on the deployment's image and is not so: told that its public address is https, it takes every request as https. Plain http is kept out by the proxy in front; see [deploy/README.md](../deploy/README.md) |
+| The login theme `zentik` | Keycloak's pages look and read as Zentik's do. It changes nothing about how anybody signs in | Checked: `test/keycloak-theme.test.ts` fails without the line, and the browser compares the pages with Zentik's |
 | Lockout after repeated wrong passwords: Keycloak's defaults, 30 wrong in a row, then up to 15 minutes | Slows guessing | Not checked |
 
 Two lines in the file say what is meant and change nothing if taken out,
