@@ -69,6 +69,13 @@ test("a void proposal and an approval service that is down are said plainly, and
     assert.equal(await heading(page), "Could not check what needs you");
     assert.match(await text(page, ".list p.err[role=alert], main p.err[role=alert]"), /approval service is not answering/);
     assert.equal(await page.getByText("Nothing needs you").count(), 0);
+    // With a question waiting, the open pane counts it, and says that the
+    // number is not the whole.
+    await planner.ok("claim_issue", { issue: second });
+    await planner.ok("ask_person", { issue: second, question: "Should this wait?" });
+    await page.reload();
+    assert.equal(await text(page, "#pane-head"), "1 item needs you");
+    assert.match(await text(page, ".detail .sub"), /^Changes that agents proposed could not be checked, so more may be waiting\./);
     assert.deepEqual(await violations(page), [], "the list without the approval service has accessibility violations");
 
     // Back again: the proposal is still there, and is decided once.

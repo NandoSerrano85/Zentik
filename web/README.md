@@ -7,9 +7,11 @@ Built so far: the list with find, the issue page, the approval inbox, write
 an issue, import from Jira, first run and sign in.
 
 The top of the list is what waits on a person: changes agents proposed and
-questions they asked. It is the only place amber appears, apart from the front page's labelled example. When nothing
-waits it says "Nothing needs you"; when the approval service cannot be
-reached it says so, and never "nothing".
+questions they asked. Someone who is not an approver finds the changes apart,
+under "Waiting for an approver", and only the questions under "Needs you".
+What waits is the only place amber appears, apart from the front page's
+labelled example. When nothing waits on them it says "Nothing needs you";
+when the approval service cannot be reached it says so, and never "nothing".
 
 ## Layout
 
@@ -54,7 +56,8 @@ This app does not decide who may approve. It passes the signed-in person's
 own token to the MCP server's approval service, which asks the tracker who
 that is; the tracker checks the same token again before it writes. Someone
 who is not an approver sees the change and no buttons, and is refused if
-they call the route anyway.
+they call the route anyway. Which heading a change is listed under is only a
+matter of what the screen says; it decides nothing.
 
 If the tracker cannot be reached while an approved change is being written,
 the change stays in the list. The screen says the approval did not finish and
@@ -353,7 +356,8 @@ accounts are opened by hand for now.
   runs Zentik; [deploy/README.md](../deploy/README.md) says how.
 - The example on the front page is invented, drawn with the same change
   block the inbox uses, and labelled as an example.
-- CI runs the checks of these pages in Firefox and WebKit too:
+- CI runs the checks of these pages, and of the pane that leads to what
+  waits (`e2e/open-pane.spec.mjs`), in Firefox and WebKit too:
   `ZENTIK_E2E_BROWSER=firefox` or `webkit`. WebKit is Safari's engine, not
   Safari, and has no forced colours, so that one check is not run there. No check here has been made on a real phone or with a screen
   reader.

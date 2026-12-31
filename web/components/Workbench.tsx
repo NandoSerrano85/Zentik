@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { signOut } from "@/app/actions";
 import { ApiError, api, call, messageOf } from "@/lib/client";
 import { placeRow, rowOf } from "@/lib/list";
-import { type Waiting, inboxFault, nextLabel, waitingItems } from "@/lib/proposals";
+import { type Waiting, inboxFault, nextLabel, splitWaiting, waitingItems, waitingPrompt } from "@/lib/proposals";
 import type { Boot, Inbox, Issue, IssueRow, Project, Proposal, Section, Status, Verdict } from "@/lib/types";
 
 import { BackIcon, useNow } from "./bits";
@@ -15,6 +15,7 @@ import { ImportPane } from "./ImportPane";
 import { IssueList } from "./IssueList";
 import { IssuePane, type Patch } from "./IssuePane";
 import { NewIssuePane } from "./NewIssuePane";
+import { WaitingPane } from "./WaitingPane";
 
 type Pane = { kind: "none" } | { kind: "issue"; key: string } | { kind: "change"; id: string } | { kind: "new" } | { kind: "import" };
 
@@ -351,7 +352,10 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
   };
 
   const tellers = useMemo(() => ({ me: boot.me.id, members }), [boot.me.id, members]);
-  const waitingNow: Waiting[] = useMemo(() => waitingItems(inbox.proposals, sections.flatMap((s) => s.issues), asked), [inbox.proposals, sections, asked]);
+  const { mine: waitingNow, approvers: forApprover } = useMemo(
+    () => splitWaiting(waitingItems(inbox.proposals, sections.flatMap((s) => s.issues), asked), inbox.may_decide),
+    [inbox.proposals, inbox.may_decide, sections, asked],
+  );
   const pending = useMemo(() => {
     const by = new Map<string, Proposal[]>();
     for (const x of inbox.proposals) if (x.issue) by.set(x.issue, [...(by.get(x.issue) ?? []), x]);
@@ -359,11 +363,14 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
   }, [inbox.proposals]);
   // After a decision, the next waiting item is offered; on a narrow screen
   // with nothing left, the way back to the list is.
+  const agentName = (id: string) => members.get(id)?.name ?? "an agent";
+  const openWaiting = (w: Waiting) => (w.kind === "change" ? openChange(w.id) : openIssue(w.id));
   const nextAfter = (id: string) => {
     const nx = waitingNow.find((w) => w.id !== id);
-    if (nx) return { label: nextLabel(nx, (agent) => members.get(agent)?.name ?? "an agent"), go: () => (nx.kind === "change" ? openChange(nx.id) : openIssue(nx.id)) };
+    if (nx) return { label: nextLabel(nx, agentName), go: () => openWaiting(nx) };
     return { label: "Back to the list", go: backToList };
   };
+  const prompt = waitingPrompt(waitingNow, agentName, { project: project.key, unread: inboxFault(inbox, hasAgents) !== "" });
 
   const more = (status: Status) => {
     extra.current[status] = (extra.current[status] ?? 0) + 100;
@@ -418,6 +425,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
           hasAgents={hasAgents}
           now={now}
           waiting={waitingNow}
+          forApprover={forApprover}
           inboxFault={inboxFault(inbox, hasAgents)}
           pending={pending}
           tellers={tellers}
@@ -513,7 +521,9 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
             <ImportPane apiPath={`${apiWs}/projects/${project.key}/imports/jira-csv`} projectName={project.name} onImported={() => void loadList(queryRef.current)} onOpen={openIssue} onBack={backToList} />
           )}
           {pane.kind === "none" &&
-            (total === 0 && !query.trim() ? (
+            (prompt ? (
+              <WaitingPane prompt={prompt} hasIssues={total > 0} onOpen={() => openWaiting(waitingNow[0]!)} />
+            ) : total === 0 && !query.trim() ? (
               <>
                 <h2 id="pane-head" className="head" tabIndex={-1}>
                   No issues yet
