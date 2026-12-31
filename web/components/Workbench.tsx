@@ -7,7 +7,7 @@ import { signOut } from "@/app/actions";
 import { ApiError, api, call, messageOf } from "@/lib/client";
 import { placeRow, rowOf } from "@/lib/list";
 import { type Waiting, inboxFault, nextLabel, splitWaiting, waitingItems, waitingPrompt } from "@/lib/proposals";
-import type { Boot, Inbox, Issue, IssueRow, Project, Proposal, Section, Status, Verdict } from "@/lib/types";
+import type { Boot, Inbox, Issue, IssueRow, Member, Project, Proposal, Section, Status, Verdict } from "@/lib/types";
 
 import { BackIcon, useNow } from "./bits";
 import { ChangePane } from "./ChangePane";
@@ -15,14 +15,16 @@ import { ImportPane } from "./ImportPane";
 import { IssueList } from "./IssueList";
 import { IssuePane, type Patch } from "./IssuePane";
 import { NewIssuePane } from "./NewIssuePane";
+import { SettingsPane } from "./SettingsPane";
 import { WaitingPane } from "./WaitingPane";
 
-type Pane = { kind: "none" } | { kind: "issue"; key: string } | { kind: "change"; id: string } | { kind: "new" } | { kind: "import" };
+type Pane = { kind: "none" } | { kind: "issue"; key: string } | { kind: "change"; id: string } | { kind: "new" } | { kind: "import" } | { kind: "settings" };
 
 function paneOf(pathname: string, base: string): Pane {
   const rest = pathname.toLowerCase().startsWith(base.toLowerCase()) ? pathname.slice(base.length).replace(/^\/+|\/+$/g, "") : "";
   if (rest === "new") return { kind: "new" };
   if (rest === "import") return { kind: "import" };
+  if (rest === "settings") return { kind: "settings" };
   if (/^change\/chg_[A-Za-z0-9_-]{8,40}$/.test(rest)) return { kind: "change", id: rest.slice(7) };
   if (/^[A-Za-z][A-Za-z0-9]{1,9}-[1-9][0-9]{0,8}$/.test(rest)) return { kind: "issue", key: rest.toUpperCase() };
   return { kind: "none" };
@@ -36,11 +38,12 @@ interface Props {
   issue: Issue | null;
   missing: string | null; // an issue key in the address that does not exist
   inbox: Inbox; // what agents proposed and nobody has decided
+  trackerAt: string; // where GitHub reaches the tracker, for an approver only
 }
 
 // The whole working surface: a list of work and the open item beside it.
 // Under 760px wide there is one pane at a time.
-export function Workbench({ boot, project, sections: firstSections, asked: firstAsked, issue: firstIssue, missing, inbox: firstInbox }: Props) {
+export function Workbench({ boot, project, sections: firstSections, asked: firstAsked, issue: firstIssue, missing, inbox: firstInbox, trackerAt }: Props) {
   const slug = boot.workspace.slug;
   const base = `/w/${slug}/${project.key}`;
   const apiWs = `/workspaces/${encodeURIComponent(slug)}`;
@@ -65,8 +68,11 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
   // Changes decided on this screen stay readable after they leave the inbox.
   const [decided, setDecided] = useState<Record<string, { proposal: Proposal; verdict: Verdict }>>({});
 
-  const members = useMemo(() => new Map(boot.members.map((m) => [m.id, m])), [boot.members]);
-  const hasAgents = boot.members.some((m) => m.kind === "agent");
+  const [people, setPeople] = useState(boot.members);
+  const members = useMemo(() => new Map(people.map((m) => [m.id, m])), [people]);
+  const hasAgents = people.some((m) => m.kind === "agent");
+  // People first, then agents, each by name: the order the tracker lists them in.
+  const addMember = (m: Member) => setPeople((was) => [...was, m].sort((a, b) => b.kind.localeCompare(a.kind) || a.name.localeCompare(b.name)));
 
   // What the server last told us about each issue, apart from anything the
   // screen is showing ahead of it.
@@ -226,7 +232,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
 
   const open = pane.kind === "issue" ? issues[pane.key] : undefined;
   useEffect(() => {
-    const what = pane.kind === "issue" ? `${pane.key}${open ? ` ${open.title}` : ""} · ` : pane.kind === "change" ? "A change to decide · " : pane.kind === "new" ? "Write an issue · " : pane.kind === "import" ? "Import from Jira · " : "";
+    const what = pane.kind === "issue" ? `${pane.key}${open ? ` ${open.title}` : ""} · ` : pane.kind === "change" ? "A change to decide · " : pane.kind === "new" ? "Write an issue · " : pane.kind === "import" ? "Import from Jira · " : pane.kind === "settings" ? "Members and GitHub · " : "";
     document.title = `${what}${project.name} · Zentik`;
   }, [pane.kind, paneId, open?.title, project.name]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -449,6 +455,17 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
               >
                 Import from Jira
               </a>
+              <a
+                className="lnk"
+                href={`${base}/settings`}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                  e.preventDefault();
+                  go(`${base}/settings`, "#pane-head");
+                }}
+              >
+                Members and GitHub
+              </a>
               <span>Signed in as {boot.me.name.replace(/\.$/, "")}.</span>
               <form action={signOut}>
                 <button type="submit" className="lnk">
@@ -519,6 +536,9 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
           )}
           {pane.kind === "import" && (
             <ImportPane apiPath={`${apiWs}/projects/${project.key}/imports/jira-csv`} projectName={project.name} onImported={() => void loadList(queryRef.current)} onOpen={openIssue} onBack={backToList} />
+          )}
+          {pane.kind === "settings" && (
+            <SettingsPane apiWs={apiWs} address={base} workspaceName={boot.workspace.name} project={project} me={boot.me} people={people} trackerAt={trackerAt} onAdded={addMember} onSaid={setSaid} />
           )}
           {pane.kind === "none" &&
             (prompt ? (

@@ -168,6 +168,12 @@ for an approver. Someone who is not an approver finds the changes under "Waiting
 approver", with a plain count; an approver never sees that section. A proposed value and
 a row's chip stay amber there, because the change does wait on a person.
 
+Members and GitHub opens in the same pane, from the foot of the list. It lists who is
+here, each with their mark, name and role in one word, under a rule. Below, for an
+approver only, are two forms, each its own decision with its own primary button: add a
+person, and link the repository. What has to be copied to GitHub is a plain table, and
+the webhook's secret is shown only when asked for. Nothing in the pane is amber.
+
 ### Pages before sign-in
 
 Every page outside a project sits under the same one-line header, which holds the name as

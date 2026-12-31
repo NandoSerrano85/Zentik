@@ -196,9 +196,10 @@ func (s *Service) Workspace(ctx context.Context, a Actor) (WorkspaceView, error)
 	return v, err
 }
 
-// AddMember adds a person or an agent to the actor's workspace. There is no
-// screen for this yet; the command line calls it. approver names a person
-// who may decide on agents' proposals.
+// AddMember adds a person or an agent to the actor's workspace. It is for
+// the command line, whose caller runs the server, and it does not ask what
+// the actor may do. People reach AddPerson. approver names a person who may
+// decide on agents' proposals.
 func (s *Service) AddMember(ctx context.Context, a Actor, kind domain.MemberKind, name, subject string, approver bool) (domain.Member, error) {
 	if kind != domain.Person && kind != domain.Agent {
 		return domain.Member{}, domain.Invalidf("kind", "Choose person or agent.")

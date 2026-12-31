@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { claimLeft, dayPhrase, initials, parseCriteria, priorityAction, pullRequestPhrase, rowState, statusAction, suggestKey, whenPhrase } from "../lib/format.ts";
+import { claimLeft, dayPhrase, initials, parseCriteria, priorityAction, pullRequestPhrase, rowState, statusAction, suggestKey, whenPhrase, roleOf } from "../lib/format.ts";
 
 test("marks: two letters for a person, letter and number for an agent", () => {
   assert.equal(initials("Ana R.", "person"), "AR");
@@ -86,4 +86,11 @@ test("a pull request says where it is and how it stands", () => {
   assert.equal(pullRequestPhrase({ repository: "acme/checkout", number: 12, state: "merged" }), "acme/checkout#12, merged");
   assert.equal(pullRequestPhrase({ repository: "acme/checkout", number: 12, state: "closed" }), "acme/checkout#12, closed without merging");
   assert.equal(pullRequestPhrase({ repository: "acme/checkout", number: 12 }), "acme/checkout#12");
+});
+
+test("a member's role is said in one word", () => {
+  assert.equal(roleOf({ kind: "person", approver: true }), "Approver");
+  assert.equal(roleOf({ kind: "person", approver: false }), "Member");
+  assert.equal(roleOf({ kind: "person" }), "Member");
+  assert.equal(roleOf({ kind: "agent", approver: false }), "Agent");
 });

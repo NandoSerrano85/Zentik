@@ -58,6 +58,10 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 		"POST /v1/workspaces/{workspace}/issues/{issue}/comments",
 		"DELETE /v1/workspaces/{workspace}/issues/{issue}/claim",
 		"POST /v1/workspaces/{workspace}/issues/{issue}/answer",
+		"GET /v1/workspaces/{workspace}/settings",
+		"POST /v1/workspaces/{workspace}/members",
+		"PUT /v1/workspaces/{workspace}/projects/{project}/repository",
+		"GET /v1/workspaces/{workspace}/webhook-secret",
 	}
 	if got, want := strings.Join(routes, "\n"), strings.Join(wantRoutes, "\n"); got != want {
 		t.Errorf("the routes changed.\ngot:\n%s\nwant:\n%s", got, want)
@@ -128,6 +132,10 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 	list := tm.must(http.StatusOK, "GET", tm.issues+"?status=ready", nil)
 	workspace := tm.must(http.StatusOK, "GET", tm.base, nil)
 	me := tm.must(http.StatusOK, "GET", "/v1/me", nil)
+	settings := tm.must(http.StatusOK, "GET", tm.base+"/settings", nil)
+	added := tm.must(http.StatusCreated, "POST", tm.base+"/members", map[string]any{"name": "Added", "subject": unique("sub"), "approver": false})
+	linked := tm.must(http.StatusOK, "PUT", tm.base+"/projects/CHK/repository", map[string]any{"repository": repo})
+	webhookSecret := tm.must(http.StatusOK, "GET", tm.base+"/webhook-secret", nil)
 	imported := tm.send("POST", tm.base+"/projects/CHK/imports/jira-csv", "text/csv", strings.NewReader("Summary,Issue key,Status\nOne,OLD-1,Done\n,OLD-2,Done\n")).json(t)
 	refused := tm.patch("CHK-2", map[string]any{"version": 1, "status": "done"}).json(t)
 	invalid := tm.patch("CHK-2", map[string]any{"version": issue["version"], "status": "blocked"}).json(t)
@@ -161,6 +169,12 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 		"a member":                {first(workspace["members"]), "approver id kind name"},
 		"a project":               {first(workspace["projects"]), "key name"},
 		"who I am":                {me, "name workspaces"},
+		"the settings":            {settings, "projects sign_in_issuer webhook"},
+		"the webhook":             {settings["webhook"], "on path"},
+		"a project's link":        {first(settings["projects"]), "key name repository"},
+		"a person just added":     {added, "approver id kind name"},
+		"a project just linked":   {linked, "key name repository"},
+		"the webhook's secret":    {webhookSecret, "secret"},
 		"one of my workspaces":    {first(me["workspaces"]), "member workspace"},
 		"an import's summary":     {imported, "first_key imported last_key skipped total_rows warnings"},
 		"a skipped row":           {first(imported["skipped"]), "message row source_key"},

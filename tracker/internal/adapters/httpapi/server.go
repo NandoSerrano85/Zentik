@@ -74,6 +74,10 @@ func Routes() []Route {
 		{Method: "POST", Pattern: ws + "/issues/{issue}/comments", Scoped: true, scoped: (*Server).addComment},
 		{Method: "DELETE", Pattern: ws + "/issues/{issue}/claim", Scoped: true, scoped: (*Server).takeBack},
 		{Method: "POST", Pattern: ws + "/issues/{issue}/answer", Scoped: true, scoped: (*Server).answer},
+		{Method: "GET", Pattern: ws + "/settings", Scoped: true, scoped: (*Server).settings},
+		{Method: "POST", Pattern: ws + "/members", Scoped: true, scoped: (*Server).addPerson},
+		{Method: "PUT", Pattern: ws + "/projects/{project}/repository", Scoped: true, scoped: (*Server).setRepository},
+		{Method: "GET", Pattern: ws + "/webhook-secret", Scoped: true, scoped: (*Server).webhookSecret},
 	}
 }
 

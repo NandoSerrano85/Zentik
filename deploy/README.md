@@ -268,6 +268,9 @@ sign-in was not: nobody is in the realm yet.
    password reset by email.
 4. Follow "The first sign-in on a new deployment" in
    [web/README.md](../web/README.md).
+5. For each further person: make their account as in step 3, copy the ID
+   Keycloak shows for them, and give it in Zentik under "Members and GitHub",
+   with their role. Until somebody does, they sign in to no workspace.
 
 ## Not proved, and known limits
 

@@ -12,6 +12,13 @@ import (
 // IdentityVerifier turns a bearer token into who is calling, or refuses it.
 type IdentityVerifier interface {
 	Verify(ctx context.Context, token string) (domain.Identity, error)
+	// SubjectFor turns what someone types to name another person's sign-in
+	// into the subject Verify will give for that person, or says what is
+	// wrong with it.
+	SubjectFor(typed string) (string, error)
+	// Issuer is the provider people sign in at, or "" for development
+	// sign-in.
+	Issuer() string
 }
 
 // Membership is one workspace a subject belongs to.

@@ -37,6 +37,10 @@ var calls = map[string]request{
 	"POST /v1/workspaces/{workspace}/issues/{issue}/comments":             {path: "{ws}/issues/CHK-1/comments", body: map[string]any{"text": "Planted"}},
 	"DELETE /v1/workspaces/{workspace}/issues/{issue}/claim":              {path: "{ws}/issues/CHK-4/claim"},
 	"POST /v1/workspaces/{workspace}/issues/{issue}/answer":               {path: "{ws}/issues/CHK-4/answer", body: map[string]any{"text": "Planted"}},
+	"GET /v1/workspaces/{workspace}/settings":                             {path: "{ws}/settings"},
+	"POST /v1/workspaces/{workspace}/members":                             {path: "{ws}/members", body: map[string]any{"name": "Planted", "subject": "planted", "approver": true}},
+	"PUT /v1/workspaces/{workspace}/projects/{project}/repository":        {path: "{ws}/projects/CHK/repository", body: map[string]any{"repository": "planted/planted"}},
+	"GET /v1/workspaces/{workspace}/webhook-secret":                       {path: "{ws}/webhook-secret"},
 }
 
 func (c *client) call(method string, rq request, slug string) reply {
@@ -65,7 +69,7 @@ func populate(tm *team) {
 // snapshot reads everything a workspace's own member can see.
 func snapshot(tm *team) string {
 	var b strings.Builder
-	for _, path := range []string{tm.base, tm.issues, tm.base + "/issues/CHK-1", tm.base + "/issues/CHK-2", tm.base + "/issues/CHK-3", tm.base + "/issues/CHK-4", tm.base + "/issues/CHK-5", tm.base + "/issues/CHK-6"} {
+	for _, path := range []string{tm.base, tm.base + "/settings", tm.issues, tm.base + "/issues/CHK-1", tm.base + "/issues/CHK-2", tm.base + "/issues/CHK-3", tm.base + "/issues/CHK-4", tm.base + "/issues/CHK-5", tm.base + "/issues/CHK-6"} {
 		r := tm.do("GET", path, nil)
 		b.WriteString(path + " " + str(r.status) + " " + string(r.body) + "\n")
 	}

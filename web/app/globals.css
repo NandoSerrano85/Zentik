@@ -938,6 +938,42 @@ p {
   gap: 0 16px;
 }
 
+/* Who is in the workspace. */
+.people {
+  margin: 0;
+  padding: 0;
+  max-width: 640px;
+  list-style: none;
+}
+.people li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  border-bottom: 1px solid var(--rule);
+}
+.people .name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.plain-set {
+  border: 0;
+  padding: 0;
+  margin-inline: 0;
+}
+.plain-set .legend {
+  padding: 0;
+}
+/* Text to copy somewhere else: one press selects all of it. */
+.whole {
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+td .whole {
+  display: block;
+}
+
 /* History: the same notation, after the fact. */
 .entry {
   margin-top: 12px;

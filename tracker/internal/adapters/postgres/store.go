@@ -258,6 +258,10 @@ func (t *txStore) InsertMember(m domain.Member) (domain.Member, error) {
 	}
 	err := t.tx.QueryRow(t.ctx, `INSERT INTO members (workspace_id, kind, name, subject, approver) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
 		t.ws, m.Kind, m.Name, subject, m.Approver).Scan(&m.ID)
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == "members_workspace_id_subject_key" {
+		return m, domain.Conflictf("subject", "Someone in this workspace already has that sign-in.")
+	}
 	if isUnique(err) {
 		return m, domain.Conflictf("name", "Someone in this workspace already has that name or sign-in. Choose another.")
 	}

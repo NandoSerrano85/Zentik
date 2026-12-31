@@ -3,13 +3,14 @@ import { notFound, redirect } from "next/navigation";
 
 import { Front } from "@/components/Front";
 import { Workbench } from "@/components/Workbench";
-import { loadInbox, tracker } from "@/lib/server";
+import { loadInbox, tracker, trackerURL } from "@/lib/server";
 import type { Boot, Issue, IssueRow, Section } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
 type Params = Promise<{ workspace: string; project: string; rest?: string[] }>;
 
+const FORMS = ["new", "import", "settings"];
 const ISSUE_KEY = /^[A-Za-z][A-Za-z0-9]{1,9}-[1-9][0-9]{0,8}$/;
 
 async function load(params: Params) {
@@ -27,7 +28,7 @@ async function load(params: Params) {
   // One address for each thing: the project key and issue key in capitals.
   const tail = isChange ? "" : rest[0] ?? "";
   const isIssue = ISSUE_KEY.test(tail);
-  if (tail && !isIssue && tail !== "new" && tail !== "import") notFound();
+  if (tail && !isIssue && !FORMS.includes(tail)) notFound();
   const canonical = `/w/${workspace}/${found.key}${isChange ? `/change/${rest[1]}` : tail ? `/${isIssue ? tail.toUpperCase() : tail}` : ""}`;
   if (project !== found.key || (isIssue && tail !== tail.toUpperCase())) redirect(canonical);
 
@@ -60,5 +61,5 @@ export default async function ProjectPage({ params }: { params: Params }) {
       </Front>
     );
   }
-  return <Workbench boot={data.boot} project={data.project} sections={data.sections} asked={data.asked} issue={data.issue} missing={data.missing} inbox={data.inbox} />;
+  return <Workbench boot={data.boot} project={data.project} sections={data.sections} asked={data.asked} issue={data.issue} missing={data.missing} inbox={data.inbox} trackerAt={data.boot.me.approver ? trackerURL() : ""} />;
 }

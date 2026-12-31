@@ -241,8 +241,11 @@ in [the design doc](docs/design-doc.md#data-the-tracker-stores).
   reads signed deliveries and never calls GitHub
 - [ ] A pull request's checks. The state is read; whether its checks pass is
   not ([why](tracker/README.md#github))
-- [ ] A screen for linking a project to its repository. It is a command
-  today (`tracker link-repository`)
+- [x] Members and GitHub: an approver adds people, chooses whether each is a
+  member or an approver, links the project to its repository and reads what
+  to give GitHub for the webhook. Adding an agent is still a command
+  (`tracker add-member --kind agent`)
+- [ ] Changing a member's role, and removing a member
 
 What people can do today: write an issue, move it between the five statuses,
 set its priority and who holds it, mark it blocked by another issue, tick its
@@ -329,8 +332,9 @@ runs the swarm, not something a test does.
    server that runs for it. One agent holds one issue; a swarm of five needs
    five members.
 3. Link the project to its repository and add the webhook
-   ([tracker/README.md](tracker/README.md#github)): `tracker link-repository`,
-   then `tracker webhook-secret`.
+   ([tracker/README.md](tracker/README.md#github)), under Members and GitHub
+   in the web app, or with `tracker link-repository` and then
+   `tracker webhook-secret`.
 4. **Check the first real deliveries before trusting the rest.** No test
    here has received one from GitHub; the payloads in the tests follow its
    documentation. Open a pull request that names a test issue and have a
@@ -595,7 +599,11 @@ check tests text only.
   see nothing of any other workspace. Who may have an account is the
   provider's setting, not Zentik's.
 - **Adding a person to a workspace needs their identifier from the
-  provider**, typed into `tracker add-member`. There is no screen for it.
+  provider**, typed into Members and GitHub by an approver, or into
+  `tracker add-member`. Their account at the provider is made first, by hand.
+- **A member cannot be changed or removed**, so a wrong role or a wrong
+  identifier stays. What adding people from the web opens, and what holds it,
+  is in [the design doc](docs/design-doc.md#setting-up-a-workspace-from-the-web).
 - **Nothing checks this repository against the MCP server's.** The tracker's
   routes and field names are pinned by a test here
   (`tracker/internal/adapters/httpapi/contract_test.go`), so a change is
@@ -614,7 +622,7 @@ Node 18 or newer, no install step. See [prototype/README.md](prototype/README.md
 
 | Decision | Recommendation | Why it matters |
 | --- | --- | --- |
-| Can anyone on the team approve, or only named people? | Named people; everyone else sees the item without the buttons. **Built this way.** Whoever makes a workspace is an approver; others are named with `tracker add-member --approver` | It changes the approval screen and the permission model |
+| Can anyone on the team approve, or only named people? | Named people; everyone else sees the item without the buttons. **Built this way.** Whoever makes a workspace is an approver; others are named by an approver under Members and GitHub, or with `tracker add-member --approver` | It changes the approval screen and the permission model |
 | How does the MCP server prove itself to the tracker? | **Built, not settled:** one long secret the MCP server holds; the tracker stores only its hash. Replace it with the MCP server's own login once a sign-in provider is chosen | Whoever holds it can act as any agent in any workspace, though still cannot write a risky change without an approver's own token |
 | Where does the Go MCP server's code live? | **Built this way:** in its own repository; this one pins a commit and builds it for tests | The server also fronts ServiceNow, Jira and Zendesk, and has its own releases and threat model |
 | Can agents merge their own pull requests? | No, until phase 3 passes | Merging moves an issue to Done, so an agent that can merge can finish work nobody reviewed |

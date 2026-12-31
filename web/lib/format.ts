@@ -180,3 +180,9 @@ export function pullRequestPhrase(pr: { repository: string; number: number; stat
   const state = pr.state === "merged" ? ", merged" : pr.state === "closed" ? ", closed without merging" : pr.state === "open" ? ", open" : "";
   return `${pr.repository}#${pr.number}${state}`;
 }
+
+// What a member may do here, in one word.
+export function roleOf(m: Pick<Member, "kind" | "approver">): string {
+  if (m.kind === "agent") return "Agent";
+  return m.approver ? "Approver" : "Member";
+}

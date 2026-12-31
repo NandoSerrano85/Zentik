@@ -115,7 +115,8 @@ export async function freshTeamAs(page, name, project = "Checkout") {
   return { base, slug: base.split("/")[2], subject: `dev:${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")}` };
 }
 
-// Adds a member the way an operator does until there is a screen for it.
+// Adds a member the way an operator does. Agents are added no other way; for
+// people there is a screen too (settings.spec.mjs).
 export function addMember(team, kind, name, subject) {
   execFileSync(need("ZENTIK_E2E_TRACKER_BIN"), ["add-member", "--workspace", team.slug, "--as", team.subject, "--kind", kind, "--name", name, "--subject", subject], { stdio: "pipe" });
 }
