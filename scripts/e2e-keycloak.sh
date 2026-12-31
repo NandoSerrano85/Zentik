@@ -104,6 +104,22 @@ mkdir -p "$kc/data/import"
 for part in bin lib conf providers themes; do cp -R "$KEYCLOAK_HOME/$part" "$kc/$part"; done
 cp deploy/keycloak/zentik-realm.json "$kc/data/import/"
 cp -R deploy/keycloak/theme/zentik "$kc/themes/zentik"
+# Keycloak gives some reasons for a refusal the same words as a wrong password
+# or a wrong code, so that nobody learns which accounts exist or are locked.
+# Zentik's wording must keep every one of those the same, one that a later
+# Keycloak adds included, and must not reword a message that is not there.
+unzip -p "$kc"/lib/lib/main/org.keycloak.keycloak-themes-[0-9]*.jar theme/base/login/messages/messages_en.properties >"$work/keycloak-words"
+node - "$work/keycloak-words" deploy/keycloak/theme/zentik/login/messages/messages_en.properties <<'JS'
+const { readFileSync } = require("node:fs");
+const [theirs, ours] = process.argv.slice(2).map((path) => new Map(readFileSync(path, "utf8").split("\n").filter((l) => /^[^#\s][^=]*=/.test(l)).map((l) => [l.slice(0, l.indexOf("=")).trim(), l.slice(l.indexOf("=") + 1).trim()])));
+const wrong = [...ours.keys()].filter((key) => !theirs.has(key)).map((key) => `${key} is not one of Keycloak's messages`);
+for (const refusal of ["invalidUserMessage", "invalidTotpMessage"]) {
+  const same = [...theirs.keys()].filter((key) => theirs.get(key) === theirs.get(refusal));
+  if (same.length < 3) wrong.push(`only ${same.length} messages were found that read as ${refusal}`);
+  for (const key of same) if (ours.get(key) !== ours.get(refusal)) wrong.push(`${key} no longer reads as ${refusal}`);
+}
+if (wrong.length) { console.error(wrong.join("\n")); process.exit(1); }
+JS
 admin_password="$(random 16)"
 # Keycloak is given what it needs and not the test database's address.
 env -u ZENTIK_TEST_DATABASE_URL KC_BOOTSTRAP_ADMIN_USERNAME=admin KC_BOOTSTRAP_ADMIN_PASSWORD="$admin_password" \

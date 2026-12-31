@@ -167,8 +167,8 @@ async function likeZentik(page, what) {
   assert.deepEqual(await violations(page), [], what);
   const seen = await page.evaluate(() => {
     const small = [];
-    for (const el of document.querySelectorAll("a, button, input:not([type=hidden])")) {
-      const target = el.type === "checkbox" ? el.closest("label") : (el.closest(".pf-v5-c-form-control") ?? el);
+    for (const el of document.querySelectorAll("a, button, input:not([type=hidden]), [role=radio]")) {
+      const target = el.type === "checkbox" ? el.labels[0] : (el.closest(".pf-v5-c-form-control") ?? el);
       const r = target.getBoundingClientRect();
       if (r.height && (r.height < 44 || r.width < 44)) small.push(`${el.id || el.textContent.trim()}: ${r.width} by ${r.height}`);
     }
@@ -220,14 +220,14 @@ test("Keycloak's pages look as Zentik's sign-in does, at a desk and on a phone",
     await likeZentik(page, `${at}, a wrong password`);
     assert.equal(await page.title(), "Not signed in \u00b7 Zentik");
     const said = await page.locator("#username").evaluate((el) => document.getElementById(el.getAttribute("aria-describedby"))?.textContent.trim());
-    assert.equal(said, "That username and password do not match an account. Check both and try again.");
+    assert.equal(said, "What you entered does not match an account. Check both fields and try again.");
     assert.deepEqual(elsewhere, [], "everything on both pages comes from the two of them");
     assert.deepEqual(errors, []);
 
     // An error of Keycloak's own leads back.
     await page.goto(signInRequest({ redirect_uri: "https://elsewhere.example.com/" }).url);
     await likeZentik(page, `${at}, an error`);
-    assert.equal(await page.title(), "Not signed in \u00b7 Zentik");
+    assert.equal(await page.title(), "That did not work \u00b7 Zentik");
     await page.getByRole("link", { name: "Back to Zentik" }).click();
     await page.waitForURL(`${BASE}/sign-in`);
     await context.close();
@@ -264,6 +264,7 @@ test("somebody just added chooses a password and sets up a second factor, on pag
       await page.getByRole("button", { name: "Continue" }).click();
       await page.locator("#totp[aria-invalid=true]").waitFor();
       await likeZentik(page, "the second factor, a wrong code");
+      assert.equal(await page.title(), "Not accepted: Set up your second factor \u00b7 Zentik");
       secret = await page.locator("#totpSecret").inputValue();
       await page.getByLabel("One-time code").fill(codeFor(secret));
       await page.getByLabel("Device name").fill("phone");
@@ -286,6 +287,39 @@ test("somebody just added chooses a password and sets up a second factor, on pag
   await page.waitForURL(`${BASE}/start`);
   assert.ok((await cookiesOf(context))[SESSION], "signed in");
 
+  // Recovery codes, which are shown once. The warning reads as one, and the
+  // button that is not ready looks it.
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(signInRequest({ kc_action: "CONFIGURE_RECOVERY_AUTHN_CODES" }).url);
+    await page.locator("#kc-recovery-codes-list").waitFor();
+    await likeZentik(page, `recovery codes, ${width} wide`);
+    const laid = await page.evaluate(() => {
+      const [title, why] = ["title", "description"].map((part) => document.querySelector(`.pf-v5-c-alert__${part}`));
+      const list = document.getElementById("kc-recovery-codes-list");
+      return { under: why.getBoundingClientRect().top >= title.getBoundingClientRect().bottom, strong: Number(getComputedStyle(title).fontWeight) > Number(getComputedStyle(why).fontWeight), fits: list.scrollWidth <= list.clientWidth };
+    });
+    assert.deepEqual(laid, { under: true, strong: true, fits: true }, `${width} wide`);
+    const look = () => page.locator("#saveRecoveryAuthnCodesBtn").evaluate((el) => [getComputedStyle(el).backgroundColor, getComputedStyle(el).borderStyle]);
+    const before = await look();
+    await page.getByLabel("I have saved these codes somewhere safe").check();
+    const ready = await look();
+    assert.ok(before[0] !== ready[0] && before[1] !== ready[1], `not ready ${before}, ready ${ready}`);
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+
+  // A second device.
+  await page.goto(signInRequest({ kc_action: "CONFIGURE_TOTP" }).url);
+  await page.locator("#totpSecret").waitFor({ state: "attached" });
+  await likeZentik(page, "a second device");
+  const [go, stop] = await Promise.all(["Continue", "Cancel"].map((name) => page.getByRole("button", { name }).boundingBox()));
+  assert.ok(stop.x - (go.x + go.width) >= 8 || stop.y - (go.y + go.height) >= 8, "the two buttons do not touch");
+  const other = await page.locator("#totpSecret").inputValue();
+  await page.getByLabel("One-time code").fill(codeFor(other));
+  await page.getByLabel("Device name").fill("tablet");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.waitForURL((url) => url.href.startsWith(BASE));
+
   // From a browser that is not signed in, the second factor is asked for.
   await context.clearCookies();
   await page.goto(`${BASE}/sign-in`);
@@ -295,8 +329,44 @@ test("somebody just added chooses a password and sets up a second factor, on pag
   await page.locator("#kc-login").click();
   await page.locator("#otp").waitFor();
   await likeZentik(page, "asked for the code");
+  assert.equal(await page.title(), "Enter your code \u00b7 Zentik");
+  // Which device is chosen can be seen, and changed without a mouse.
+  const phone = page.getByRole("radio", { name: "phone" });
+  const tablet = page.getByRole("radio", { name: "tablet" });
+  await page.getByRole("radiogroup", { name: "Which device" }).waitFor();
+  assert.deepEqual([await phone.isChecked(), await tablet.isChecked()], [true, false]);
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("ArrowDown");
+  assert.deepEqual([await phone.isChecked(), await tablet.isChecked()], [false, true]);
+  assert.equal(await tablet.evaluate((el) => el === document.activeElement), true, "the keyboard goes with the choice");
+  assert.equal(await tablet.evaluate((el) => getComputedStyle(el).outlineColor), "rgb(11, 87, 208)", "and its edge shows at once");
+  await likeZentik(page, "the other device");
   assert.equal((await cookiesOf(context))[SESSION], undefined, "a password alone is not enough for somebody with a second factor");
+  await page.keyboard.press("Tab");
+  // Keycloak takes a code once, and this device's was used to set it up; the
+  // next one is already good.
+  await page.keyboard.type(codeFor(other, Date.now() + 30_000));
+  await page.keyboard.press("Enter");
+  await page.waitForURL(`${BASE}/start`);
+  assert.ok((await cookiesOf(context))[SESSION], "the second device's code is taken");
   assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a page of Keycloak's that has run out says so, and its two links say where each leads", async () => {
+  const { page, context } = await open();
+  await page.goto(`${BASE}/sign-in`);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.locator("#username").waitFor();
+  const old = new URL(await page.locator("#kc-form-login").getAttribute("action"));
+  old.searchParams.set("execution", "00000000-0000-0000-0000-000000000000");
+  await page.goto(old.href);
+  await page.locator("#loginRestartLink").waitFor();
+  await likeZentik(page, "a page that has run out");
+  assert.equal(await page.title(), "This page has run out \u00b7 Zentik");
+  assert.equal((await page.locator("#instruction1").innerText()).replace(/\s+/g, " ").trim(), "To sign in from the beginning, start again. To go on from where you were, continue.");
+  await page.getByRole("link", { name: "start again" }).click();
+  await page.locator("#username").waitFor();
   await context.close();
 });
 

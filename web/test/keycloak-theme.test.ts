@@ -3,6 +3,7 @@
 // the theme to being only a look.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -54,6 +55,12 @@ test("the words beside Keycloak's pages are those beside this app's sign-in", ()
   const footer = read("footer.ftl");
   assert.ok(about.length > 100);
   assert.equal(plain(footer.slice(footer.indexOf('<div class="zk-side">'), footer.indexOf("</div>"))), about);
+  // And the links under the form, with where they lead.
+  const links = (text: string, base: string) => [...text.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m) => [m[1]!.replace(base, ""), plain(m[2]!)]);
+  const page = readFileSync(new URL("../app/sign-in/page.tsx", import.meta.url), "utf8");
+  const here = links(page.slice(page.indexOf('<nav className="more"')), "");
+  assert.equal(here.length, 2);
+  assert.deepEqual(links(footer.slice(footer.indexOf('== "login"'), footer.indexOf("<#else>")), "${properties.zentikUrl}"), here);
 });
 
 // Keycloak's templates carry its form fields, its tokens and its fixes. A
@@ -62,17 +69,35 @@ test("the theme holds no copy of a page of Keycloak's, and loads nothing from el
   const files = readdirSync(theme, { recursive: true, encoding: "utf8" }).map((f) => f.replaceAll("\\", "/")).filter((f) => /\.[a-z0-9]+$/.test(f) && !f.endsWith(".woff2"));
   assert.deepEqual(files.sort(), ["footer.ftl", "messages/messages_en.properties", "resources/css/zentik.css", "resources/js/zentik.js", "theme.properties"]);
   for (const f of files) assert.doesNotMatch(read(f), /(https?:)?\/\/[a-z0-9-]+\.[a-z]/i, f);
-  assert.match(read("theme.properties"), /^parent=keycloak\.v2$/m);
+  // Every setting, whole: another script, a stylesheet from somewhere else or
+  // another address to link to is a change to this list. Browsers keep these
+  // files for 30 days, so a new one needs a new address; and the script runs
+  // where a password is typed, so no change to it goes unnoticed.
+  const mark = (path: string) => `${path}?v=${createHash("sha256").update(readFileSync(`${theme}resources/${path}`)).digest("hex").slice(0, 12)}`;
+  assert.deepEqual(
+    read("theme.properties").split("\n").filter((l) => l && !l.startsWith("#")),
+    ["parent=keycloak.v2", "import=common/keycloak", `styles=css/styles.css ${mark("css/zentik.css")}`, `scripts=${mark("js/zentik.js")}`, "darkMode=false", "zentikUrl=${env.ZENTIK_PUBLIC_URL}"],
+    "theme.properties: if you changed the stylesheet or the script on purpose, write its new ?v= there",
+  );
+  // The footer is words and links, and runs nothing.
+  assert.doesNotMatch(read("footer.ftl"), /<script|<iframe|<img|<style|\son[a-z]+\s*=|javascript:|\?no_esc|\?eval|\?interpret|\?new/i);
+  assert.deepEqual([...read("footer.ftl").matchAll(/\$\{([^}]*)\}/g)].map((m) => m[1]), Array(3).fill("properties.zentikUrl"));
   // Every link is to Zentik's own address, and to a page it has.
   assert.deepEqual([...read("footer.ftl").matchAll(/href="([^"]*)"/g)].map((m) => m[1]).sort(), ["", "register", "sign-in"].map((p) => `\${properties.zentikUrl}/${p}`));
-  assert.doesNotMatch(read("resources/js/zentik.js"), /\.value\b|fetch|XMLHttp|sendBeacon|submit|cookie|localStorage|innerHTML|import/, "the script reads no field and sends nothing");
+  // This finds an honest mistake. It cannot prove that a script sends
+  // nothing; that takes somebody reading the script, which its ?v= asks for.
+  assert.doesNotMatch(read("resources/js/zentik.js"), /\.value\b|fetch|XMLHttp|sendBeacon|submit|cookie|Storage|innerHTML|import|\.src\b|\.href\b|location|window\.open/, "the script has no use for these");
 });
 
-test("an account locked for a while looks the same as a wrong password", () => {
+// scripts/e2e-keycloak.sh asks the same of Keycloak's own file, so that one
+// it adds later is not missed.
+test("an account that is locked, for a while or for good, looks the same as a wrong password", () => {
   assert.ok(messages.invalidUserMessage);
-  assert.equal(messages.accountTemporarilyDisabledMessage, messages.invalidUserMessage);
   assert.ok(messages.invalidTotpMessage);
-  assert.equal(messages.accountTemporarilyDisabledMessageTotp, messages.invalidTotpMessage);
+  for (const how of ["Temporarily", "Permanently"]) {
+    assert.equal(messages[`account${how}DisabledMessage`], messages.invalidUserMessage);
+    assert.equal(messages[`account${how}DisabledMessageTotp`], messages.invalidTotpMessage);
+  }
 });
 
 test("a new realm is given the theme", () => {

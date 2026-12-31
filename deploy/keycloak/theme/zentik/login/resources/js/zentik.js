@@ -1,10 +1,13 @@
-// Three things Keycloak's pages leave out for somebody who does not see
-// them. Without this script every page still works.
+// What Keycloak's pages (26.8.4) leave out for somebody who does not see them
+// or does not use a mouse. Without this script every page still works as
+// Keycloak made it.
 document.addEventListener("DOMContentLoaded", () => {
-  // On the page that sets up a second factor (26.8.4), the labels name a
-  // field that is not there.
+  const byId = (id) => document.getElementById(id);
+
+  // On the page that sets up a second factor, the labels name a field that
+  // is not there.
   for (const label of document.querySelectorAll("label[for]")) {
-    if (document.getElementById(label.htmlFor)) continue;
+    if (byId(label.htmlFor)) continue;
     const field = label.closest(".pf-v5-c-form__group")?.querySelector("input:not([type=hidden])");
     if (field?.id) label.htmlFor = field.id;
   }
@@ -13,9 +16,50 @@ document.addEventListener("DOMContentLoaded", () => {
     const why = field.closest(".pf-v5-c-form__group")?.querySelector('[id^="input-error-"]:not([id^="input-error-container"])');
     if (why) field.setAttribute("aria-describedby", why.id);
   }
+
+  // Somebody with two authenticator apps chooses one by its tile, which
+  // answers only a mouse and does not show which is chosen. These are radio
+  // buttons in all but name, so they are made to act as such. The choice
+  // itself stays Keycloak's own click.
+  const tiles = [...document.querySelectorAll('#kc-otp-login-form [id^="kc-otp-credential-"]')];
+  if (tiles.length > 0) {
+    const show = (chosen) => {
+      for (const tile of tiles) {
+        tile.setAttribute("aria-checked", String(tile === chosen));
+        tile.tabIndex = tile === chosen ? 0 : -1;
+      }
+    };
+    tiles[0].parentElement.setAttribute("role", "radiogroup");
+    tiles[0].parentElement.setAttribute("aria-label", "Which device");
+    const first = byId("selectedCredentialId")?.getAttribute("value");
+    for (const [at, tile] of tiles.entries()) {
+      tile.setAttribute("role", "radio");
+      tile.addEventListener("click", () => show(tile));
+      tile.addEventListener("keydown", (e) => {
+        const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1, " ": 0, Enter: 0 }[e.key];
+        if (step === undefined) return;
+        e.preventDefault();
+        const to = tiles[(at + step + tiles.length) % tiles.length];
+        to.click();
+        to.focus();
+      });
+    }
+    show(tiles.find((tile) => first && tile.getAttribute("onclick")?.includes(first)) ?? tiles[0]);
+  }
+
+  // The page that has run out calls both its links the same.
+  for (const [id, name] of [["loginRestartLink", "start again"], ["loginContinueLink", "continue"]]) {
+    const link = byId(id);
+    if (!link) continue;
+    link.textContent = name;
+    if (link.nextSibling?.nodeType === Node.TEXT_NODE) link.nextSibling.data = link.nextSibling.data.replace(/^\s+\./, ".");
+  }
+
   // Text that is on a page when it loads is not always announced, and the
-  // title is; Keycloak gives all its pages the same one.
-  const head = document.getElementById("kc-page-title")?.textContent.trim();
-  const wrong = document.querySelector('input[aria-invalid="true"], .pf-v5-c-alert.pf-m-danger, #kc-error-message');
-  if (head) document.title = `${wrong ? "Not signed in" : head} \u00b7 Zentik`;
+  // title is; Keycloak gives all its pages the same one, and heads the page
+  // for a code as it does the one for a password.
+  const head = byId("kc-otp-login-form") ? "Enter your code" : byId("kc-page-title")?.textContent.trim();
+  const wrong = document.querySelector('input[aria-invalid="true"], .pf-v5-c-alert.pf-m-danger');
+  const signingIn = byId("kc-form-login") || byId("kc-otp-login-form");
+  if (head) document.title = `${wrong ? (signingIn ? "Not signed in" : `Not accepted: ${head}`) : head} \u00b7 Zentik`;
 });

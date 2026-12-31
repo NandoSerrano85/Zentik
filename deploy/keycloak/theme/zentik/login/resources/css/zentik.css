@@ -214,6 +214,12 @@
   margin: 6px 0 0;
   max-width: 64ch;
 }
+#loginRestartLink,
+#loginContinueLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
 
 /* Fields: a label above, paper fill, a rule that can be seen, 44px. */
 .pf-v5-c-form {
@@ -315,6 +321,9 @@ label.pf-v5-c-check {
 
 /* The one filled action, and the outlined one beside it. */
 .pf-v5-c-form__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
   margin: 0;
   padding: 0 !important;
 }
@@ -357,6 +366,32 @@ label.pf-v5-c-check {
 .pf-v5-c-button.pf-m-secondary::after {
   border: 0;
 }
+/* Not to be pressed yet: no fill, and an edge that says so without colour. */
+.pf-v5-c-button.pf-m-primary:disabled,
+.pf-v5-c-button.pf-m-secondary:disabled {
+  border: 1px dashed var(--rule-control);
+  background: transparent;
+  color: var(--ink-2);
+  cursor: not-allowed;
+}
+.pf-v5-c-button.pf-m-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 11px;
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (forced-colors: active) {
+  .pf-v5-c-button.pf-m-primary:disabled,
+  .pf-v5-c-button.pf-m-secondary:disabled {
+    border-color: GrayText;
+    color: GrayText;
+  }
+}
 
 /* What happened, as a line of text and not a coloured box. */
 .pf-v5-c-alert.pf-m-inline {
@@ -389,6 +424,114 @@ label.pf-v5-c-check {
 .pf-v5-c-alert:not(.pf-m-danger) .pf-v5-c-alert__title {
   color: var(--ink-2);
   font-weight: 400;
+}
+
+/* A warning with something to explain: the title, then why, under it. */
+.pf-v5-c-alert.pf-m-inline:has(.pf-v5-c-alert__description) {
+  display: block;
+}
+.pf-v5-c-alert.pf-m-inline:has(.pf-v5-c-alert__description) .pf-v5-c-alert__title {
+  color: var(--ink);
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+.pf-v5-c-alert__description {
+  padding: 4px 0 0;
+  color: var(--ink);
+  font-size: var(--fs);
+}
+
+/* Keycloak means this for a screen reader alone, and names a class that its
+   stylesheet does not have. */
+.pf-screen-reader {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Recovery codes: shown once, to be kept. */
+.pf-v5-c-panel {
+  margin-top: 18px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 3px;
+  background: var(--paper);
+  box-shadow: none;
+}
+.pf-v5-c-panel::before {
+  border: 0;
+}
+div:has(> #kcRecoveryCodesConfirmationCheck) {
+  display: flex;
+  align-items: center;
+}
+#kcRecoveryCodesConfirmationCheck {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--ink);
+}
+#kcRecoveryCodesConfirmationCheck + label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-height: 44px;
+  padding-inline-start: 8px;
+}
+
+/* Which authenticator app: one under the other, the chosen one marked by
+   its edge and a dot, not by colour. */
+.pf-v5-c-tile {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  margin: 0 0 8px;
+  padding: 8px 11px;
+  border: 1px solid var(--rule-control);
+  border-radius: 3px;
+  background: var(--paper);
+  /* Keycloak's moves as it is chosen, and its focus edge fades in. */
+  transform: none;
+  transition: none;
+}
+.pf-v5-c-tile::before,
+.pf-v5-c-tile::after {
+  position: static;
+  border: 0;
+}
+.pf-v5-c-tile[role="radio"]::before {
+  content: "";
+  flex: none;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--ink);
+  border-radius: 50%;
+}
+.pf-v5-c-tile[aria-checked="true"] {
+  border-color: var(--ink);
+  background: var(--band);
+}
+.pf-v5-c-tile[aria-checked="true"]::before {
+  border-width: 5px;
+}
+.pf-v5-c-tile__header.pf-m-stacked {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.pf-v5-c-tile .pf-v5-c-tile__title,
+.pf-v5-c-tile .pf-v5-c-tile__icon {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--fs);
+  overflow-wrap: anywhere;
 }
 
 .kc-login-tooltip .kc-tooltip-text {
@@ -433,6 +576,9 @@ label.pf-v5-c-check {
     flex: 1 0 auto;
     padding: 20px var(--front-x) 32px;
     box-shadow: inset 0 1px var(--rule-strong);
+  }
+  #kc-recovery-codes-list {
+    columns: 1;
   }
   .pf-v5-c-button.pf-m-primary,
   .pf-v5-c-button.pf-m-secondary {
