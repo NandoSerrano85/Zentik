@@ -4,7 +4,7 @@ What people use: the list of work beside the open issue. Next.js, in the
 Review design from [DESIGN.md](../DESIGN.md).
 
 Built so far: the list with find, the issue page, the approval inbox, write
-an issue, import from Jira, first run and sign in.
+an issue, import from Jira, members and GitHub, first run and sign in.
 
 The top of the list is what waits on a person: changes agents proposed and
 questions they asked. Someone who is not an approver finds the changes apart,
@@ -21,7 +21,7 @@ app/api/t/            the proxy to the tracker API. It adds the session's token 
 app/api/a/            the same for the approval inbox: list, approve one, reject one with a note
 app/register/         the page about accounts: nobody can register, and it takes nothing in
 app/healthz/          says the app is up, for the hosting platform
-components/           Workbench (both panes and all state), IssueList, IssuePane, ChangePane, NewIssuePane, ImportPane
+components/           Workbench (both panes and all state), IssueList, IssuePane, ChangePane, NewIssuePane, ImportPane, SettingsPane
 components/Front.tsx  the shell of every page outside a project; Landing.tsx is the front page
 lib/format.ts         wording: statuses, button names, times
 lib/history.ts        turns a stored change into the sentence and lines shown
@@ -80,6 +80,19 @@ called done ("Answered.", "Taken back.") only when the tracker has recorded
 them; an answer that was not recorded comes back in its field. Where a team
 has agents and this site has no approval service configured, the list says
 that proposed changes cannot be shown here, not "Nothing needs you".
+
+### Members and GitHub
+
+At `/w/<workspace>/<project>/settings`, from the foot of the list. Everyone
+sees who is in the workspace. An approver also adds people, links this
+project to its repository and reads what to give GitHub for the webhook. The
+tracker decides who may; this app shows the forms to approvers only because
+nobody else could use them.
+
+The address for GitHub is made from `ZENTIK_TRACKER_URL`, so that must be the
+address the internet reaches the tracker at. It is sent to an approver's
+browser and to nobody else's. `e2e/settings.spec.mjs` signs in as the people
+it added and sends a delivery made from the values on the screen.
 
 ### Claims and GitHub
 

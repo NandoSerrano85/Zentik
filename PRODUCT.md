@@ -43,6 +43,10 @@ nothing to configure.
 - Nobody can register. People are added by hand by whoever runs Zentik. The
   page about accounts says so and takes nothing in. Sign-up will open later
   through a paid subscription; neither sign-up nor billing is built or sketched.
+- One pane for setting up, added by the owner on 31 December 2026: Members and
+  GitHub. Everyone reads who is in the workspace. An approver adds people who
+  already have an account, chooses whether each is a member or an approver,
+  and links the project to its repository. Agents are not added there.
 - Statuses are fixed: Backlog, Ready, In progress, In review, Done.
 - An agent holds one issue at a time on a 30-minute claim that renews as it works.
 - A proposal that nobody answers expires after 72 hours.

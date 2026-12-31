@@ -212,6 +212,10 @@ and the message is written to be shown to a person.
 | `POST /v1/workspaces/{workspace}/issues/{issue}/comments` | Adds a comment |
 | `DELETE /v1/workspaces/{workspace}/issues/{issue}/claim` | Takes an issue back from the agent holding it, at once |
 | `POST /v1/workspaces/{workspace}/issues/{issue}/answer` | Answers the question an agent is waiting on; its claim runs again |
+| `GET /v1/workspaces/{workspace}/settings` | Each project's repository, where GitHub delivers to, and the sign-in provider. Approvers only |
+| `POST /v1/workspaces/{workspace}/members` | Adds a person, as a member or an approver. `subject` is the provider's ID for them, or the whole subject. It never adds an agent. Approvers only |
+| `PUT /v1/workspaces/{workspace}/projects/{project}/repository` | Links the project to a GitHub repository, or unlinks it when `repository` is empty. Approvers only |
+| `GET /v1/workspaces/{workspace}/webhook-secret` | The secret to give GitHub for this workspace. Approvers only |
 | `POST /v1/github/{workspace id}` | Takes one delivery from GitHub. See "GitHub" below |
 
 There is no route that deletes an issue.
@@ -288,7 +292,8 @@ The secret is compared in constant time, as its SHA-256.
 
 The same subject and secret go in the MCP server's settings; its README
 says how, under "In front of the Zentik tracker". Approvers are named with
-`add-member --approver`; whoever makes a workspace is one.
+`add-member --approver`, or by an approver in the web app; whoever makes a
+workspace is one.
 
 The list of a project's issues (`GET .../projects/{project}/issues`) returns
 `waiting` beside its sections: every issue whose agent waits on a person's
@@ -358,7 +363,8 @@ ZENTIK_GITHUB_WEBHOOK_SECRET_FILE=github-secret tracker webhook-secret --workspa
 workspace's id. `webhook-secret` prints the secret to give GitHub for that
 workspace. In the repository's settings add a webhook with that address,
 content type `application/json`, that secret, and the events "Pull requests"
-and "Pull request reviews". `link-repository` with an empty `--repository`
+and "Pull request reviews". An approver can do the last two steps in the web
+app instead, under Members and GitHub. `link-repository` with an empty `--repository`
 unlinks the project.
 
 Who is believed:

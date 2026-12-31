@@ -105,6 +105,25 @@ Deleting, changing permissions and reading other workspaces are not tools at all
 
 Issue text is treated as untrusted. An instruction hidden in a description can, at worst, make an agent propose something a person then sees.
 
+## Setting up a workspace from the web
+
+Added on 31 December 2026, by the owner's decision. Before it, people were added and repositories linked only with a command on the server, by whoever runs it. A route for either lets more people do it, so what that opens is written down here, with the test that holds each rule. The tests are in `tracker/internal/adapters/httpapi/settings_test.go` unless another file is named.
+
+| What could go wrong | What stops it | Held by |
+| --- | --- | --- |
+| A member names themselves, or a friend, an approver, and so gets a say over what agents change | Only an approver may add people, link a repository, or read the settings or the webhook's secret. The tracker checks; the screen only says so | `TestOnlyAnApproverSetsUpTheWorkspace` |
+| Someone names another person's sign-in as an agent of their own workspace. A sign-in that is an agent's anywhere is refused everywhere, so that person is shut out | No route adds an agent, and a request that says `kind` is refused. Adding agents stays with whoever runs the server | `TestNobodyAddsAnAgentFromTheWeb` |
+| Someone names an agent's sign-in as a person of their own workspace, and the MCP server no longer finds that agent | A sign-in added from the web always begins with the sign-in provider's address, which an agent's subject does not unless the operator gave it one | `identity/subject_test.go` |
+| A mistyped ID makes a member who can never sign in | The likely mistakes are refused: an email address, another provider's ID, half of one. What is left cannot be told from a right one, and the screen says to check it | `identity/subject_test.go` |
+| Another workspace's settings or secret are read | The tenancy tests walk every route, these four among them | `tenancy_test.go` |
+| The webhook's secret leaks | It is this workspace's own, never the server's. It is in no other answer, and the page asks for it only when an approver presses the button. Whoever holds it can move the status of issues in this workspace's linked projects, which an approver can do anyway | `TestTheWebhookSecretIsTheWorkspacesOwn` |
+
+What is left:
+
+- **Nobody is asked before they are added.** Someone who knows a person's ID can put them in a workspace, and it is then among the workspaces that person sees. Nothing of theirs is shown to it.
+- **A member's role cannot be changed, and a member cannot be removed,** from the web or by a command. An approver added by mistake stays one.
+- **Who added whom is not recorded.** History is about issues.
+
 ## MCP server: port to Go
 
 [The Python server](https://github.com/NandoSerrano85/permission-aware-MCP-server) is ported to Go first with no change in behavior, then extended for the tracker. Both backend services are then in one language, and the server installs as a single binary.

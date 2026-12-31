@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/golang-jwt/jwt/v5"
@@ -64,6 +66,26 @@ func (d *Dev) Verify(_ context.Context, token string) (domain.Identity, error) {
 	return domain.Identity{Subject: c.Subject, Name: c.Name}, nil
 }
 
+// Issuer is empty: development sign-in has no provider.
+func (d *Dev) Issuer() string { return "" }
+
+// SubjectFor takes a development sign-in as it is written.
+func (d *Dev) SubjectFor(typed string) (string, error) { return cleanSubject(typed) }
+
+// maxSubject is longer than any provider's identifier with its issuer.
+const maxSubject = 300
+
+func cleanSubject(typed string) (string, error) {
+	s := strings.TrimSpace(typed)
+	if s == "" {
+		return "", domain.Invalidf("subject", "Give their sign-in ID. Without it they cannot open this workspace.")
+	}
+	if len(s) > maxSubject || strings.ContainsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || !unicode.IsPrint(r) }) {
+		return "", domain.Invalidf("subject", "That is not a sign-in ID. Copy it again, with nothing before or after it.")
+	}
+	return s, nil
+}
+
 // SignDev makes a dev token. The command line and the tests use it; the web
 // app signs its own the same way.
 func SignDev(secret, subject, name string, ttl time.Duration) (string, error) {
@@ -82,6 +104,7 @@ func SignDev(secret, subject, name string, ttl time.Duration) (string, error) {
 // which application the token was issued to.
 type OIDC struct {
 	verifier *oidc.IDTokenVerifier
+	issuer   string
 	client   string
 	now      func() time.Time
 
@@ -144,7 +167,36 @@ func NewOIDC(ctx context.Context, issuer, audience, client string) (*OIDC, error
 	if err != nil {
 		return nil, fmt.Errorf("read the provider's configuration: %w", err)
 	}
-	return &OIDC{verifier: provider.Verifier(&oidc.Config{ClientID: audience}), client: client, now: time.Now}, nil
+	return &OIDC{verifier: provider.Verifier(&oidc.Config{ClientID: audience}), issuer: issuer, client: client, now: time.Now}, nil
+}
+
+// Issuer is the provider's name for itself.
+func (o *OIDC) Issuer() string { return o.issuer }
+
+// SubjectFor makes the subject Verify gives for a person from the
+// provider's identifier for them. The whole subject, issuer and all, is
+// taken too, but only this provider's.
+//
+// The result always begins with the issuer. So a person named this way can
+// never be given the name an agent goes by, unless that agent was itself
+// named as an account of this provider.
+//
+// A wrong identifier makes a member who can never sign in, and a member
+// cannot be changed or removed. So the likely mistakes are refused here: an
+// email address, another provider's subject, and half of one.
+func (o *OIDC) SubjectFor(typed string) (string, error) {
+	s, err := cleanSubject(typed)
+	if err != nil {
+		return "", err
+	}
+	id, _ := strings.CutPrefix(s, o.issuer+"|")
+	switch {
+	case id == "" || strings.Contains(id, "://"):
+		return "", domain.Invalidf("subject", "That is not an ID from this sign-in provider. Copy the ID shown beside the person in the provider's list of users.")
+	case strings.Contains(id, "@"):
+		return "", domain.Invalidf("subject", "That looks like an email address. Copy the ID shown beside the person in the provider's list of users.")
+	}
+	return o.issuer + "|" + id, nil
 }
 
 // ClockLeeway is how far ahead of this server's clock the provider's may

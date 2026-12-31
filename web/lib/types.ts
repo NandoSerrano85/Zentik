@@ -95,6 +95,17 @@ export interface Project {
   name: string;
 }
 
+export interface LinkedProject extends Project {
+  repository: string | null; // the GitHub repository it takes pull requests from
+}
+
+// What an approver needs to add people and connect GitHub.
+export interface Settings {
+  sign_in_issuer: string; // empty with development sign-in
+  webhook: { on: boolean; path: string };
+  projects: LinkedProject[];
+}
+
 export interface Boot {
   workspace: { slug: string; name: string };
   me: Member;

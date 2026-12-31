@@ -9,7 +9,8 @@ import (
 
 // LinkRepository names the GitHub repository whose pull requests count for
 // a project. An empty repository unlinks it. Until a project is linked,
-// nothing GitHub delivers can touch its issues.
+// nothing GitHub delivers can touch its issues. It is for the command line,
+// whose caller runs the server; people reach SetRepository.
 func (s *Service) LinkRepository(ctx context.Context, a Actor, projectKey, repository string) (domain.Project, error) {
 	if repository != "" {
 		var err error

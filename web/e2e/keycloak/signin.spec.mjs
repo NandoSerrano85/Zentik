@@ -623,6 +623,21 @@ test("a person signs in at Keycloak, makes a workspace under the name it holds, 
   await page.getByText("Signed in as Ana Reyes.").waitFor();
   assert.deepEqual(await violations(page), []);
 
+  // An approver names somebody by the ID Keycloak shows beside them. Typed
+  // as it is there, it means the person who signs in with it: hers is known
+  // to be hers already. Her email address is told apart from it.
+  await page.getByRole("link", { name: "Members and GitHub" }).click();
+  await page.getByText("In Keycloak, open Users, then the person, and copy their ID.").waitFor();
+  await page.getByLabel("Name", { exact: true }).fill("Somebody else");
+  await page.getByLabel("Sign-in ID").fill("ana@example.com");
+  await page.getByRole("button", { name: "Add as a member" }).click();
+  await page.getByText("That looks like an email address.").waitFor();
+  await page.getByLabel("Sign-in ID").fill(claims.sub);
+  await page.getByRole("button", { name: "Add as a member" }).click();
+  await page.getByText("Someone in this workspace already has that sign-in.").waitFor();
+  assert.deepEqual(errors.splice(0).filter((e) => !/409|422/.test(e)), []);
+  await page.goto(home);
+
   // Signing out: the session here ends, and Keycloak's own does too.
   assert.equal((await context.cookies()).some((c) => c.name === "KEYCLOAK_IDENTITY"), true, "Keycloak knows this browser before sign-out");
   await page.getByRole("button", { name: /Sign out/ }).click();
