@@ -1,0 +1,113 @@
+package main
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/postgres"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/app"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/domain"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/testdb"
+)
+
+// The two commands an operator gives people and agents access with: what is
+// not said is refused rather than guessed, and nobody but an owner is obeyed.
+func TestAddMemberAndSetAccess(t *testing.T) {
+	ctx := t.Context()
+	url := testdb.URL(t)
+	if _, err := postgres.Migrate(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZENTIK_DATABASE_URL", url)
+	store, err := postgres.Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	raw := make([]byte, 6)
+	_, _ = rand.Read(raw)
+	run := hex.EncodeToString(raw)
+	svc := app.New(store, nil)
+	owner := domain.Identity{Subject: "dev:owner-" + run}
+	made, err := svc.CreateWorkspace(ctx, owner, app.NewWorkspace{Name: "Commands " + run, MemberName: "Olive Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := made.Workspace
+	actor, err := svc.ActorIn(ctx, owner, ws.Slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, name := range map[string]string{"CHK": "Checkout", "PAY": "Payroll"} {
+		if _, err := svc.CreateProject(ctx, actor, key, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := []string{"--workspace", ws.Slug, "--as", owner.Subject}
+	add := func(args ...string) error { return addMember(ctx, append(slices.Clone(base), args...)) }
+	set := func(args ...string) error { return setAccess(ctx, append(slices.Clone(base), args...)) }
+	refused := func(err error, want string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("got %v, want a refusal that says %q", err, want)
+		}
+	}
+	is := func(name, want string) {
+		t.Helper()
+		people, err := svc.People(ctx, actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range people {
+			if p.Member.Name == name {
+				if got := access(p.Member); got != want {
+					t.Fatalf("%s: got %q, want %q", name, got, want)
+				}
+				return
+			}
+		}
+		t.Fatalf("%s is not there", name)
+	}
+	ok := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cam := []string{"--name", "Cam", "--subject", "dev:cam-" + run}
+	refused(add(append(cam, "--role", "member")...), "--projects")
+	refused(add(append(cam, "--projects", "all")...), "--role")
+	refused(add(append(cam, "--role", "member", "--projects", "NOPE")...), "not in this workspace")
+	ok(add(append(cam, "--role", "member", "--projects", "CHK")...))
+	is("Cam", "member, opens CHK")
+	ok(add("--kind", "agent", "--name", "builder-1", "--subject", "agent:"+run, "--projects", "all"))
+	is("builder-1", "an agent, opens every project")
+
+	refused(set("--name", "Cam"), "--role")
+	refused(set("--name", "Cam", "--end", "--role", "viewer"), "alone")
+	refused(set("--name", "Cam", "--end", "--restore"), "alone")
+	refused(set("--name", "Nobody", "--end"), "nobody in")
+	ok(set("--name", "cam", "--role", "approver"))
+	is("Cam", "approver, opens CHK")
+	ok(set("--name", "Cam", "--projects", "CHK,PAY"))
+	is("Cam", "approver, opens CHK, PAY")
+	ok(set("--name", "Cam", "--end"))
+	is("Cam", "access ended")
+	ok(set("--name", "Cam", "--restore"))
+	is("Cam", "approver, opens CHK, PAY")
+	ok(set("--name", "builder-1", "--projects", "PAY"))
+	is("builder-1", "an agent, opens PAY")
+	refused(set("--name", "Olive Owner", "--end"), "at least one owner")
+
+	// A name is one member's alone, so the command cannot end the wrong one's.
+	refused(add("--name", "CAM", "--subject", "dev:other-"+run, "--role", "viewer", "--projects", "all"), "name")
+
+	// Somebody who is no owner is not obeyed, though they can name one.
+	base = []string{"--workspace", ws.Slug, "--as", "dev:cam-" + run}
+	refused(add("--name", "Friend", "--subject", "dev:friend-"+run, "--role", "owner", "--projects", "all"), "owner")
+	refused(set("--name", "builder-1", "--projects", "all"), "owner")
+}

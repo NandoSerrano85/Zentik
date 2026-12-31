@@ -171,7 +171,7 @@ func TestTheRoutesAndFieldsOtherProgramsReadStayPut(t *testing.T) {
 		"somebody just added":     {added, "all_projects approver ended_at id kind name projects role sign_in version"},
 		"a change to access":      {first(first(people["people"]).(map[string]any)["history"]), "actor_id at changes kind"},
 		"a project":               {first(workspace["projects"]), "key name"},
-		"who I am":                {me, "name workspaces"},
+		"who I am":                {me, "name sign_in workspaces"},
 		"one of my workspaces":    {first(me["workspaces"]), "member workspace"},
 		"an import's summary":     {imported, "first_key imported last_key skipped total_rows warnings"},
 		"a skipped row":           {first(imported["skipped"]), "message row source_key"},

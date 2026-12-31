@@ -423,3 +423,93 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["ph
     }
   });
 }
+
+// Who can do what: the People page in every state it has, the switcher, and
+// what somebody who only reads is shown.
+for (const [size, viewport] of [["desktop", { width: 1440, height: 1000 }], ["tablet", { width: 834, height: 1112 }], ["phone", { width: 390, height: 844 }], ["narrowest", { width: 320, height: 640 }]]) {
+  test(`people and roles, ${size}`, async () => {
+    const { page, context, errors } = await newPage(browser, viewport);
+    // Besides axe: nothing is wider than the screen, and no text runs out of
+    // its row or its box.
+    const good = async (on, what) => {
+      await clean(on, what);
+      const over = await on.evaluate(() => [
+        ...(document.documentElement.scrollWidth > document.documentElement.clientWidth ? ["the page"] : []),
+        ...[...document.querySelectorAll(".pr, .pr *, .block, .choice, .choice span, .switch nav, .list, .detail")].filter((el) => el.checkVisibility() && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== "inline").map((el) => `${el.className}: ${el.textContent.trim().slice(0, 40)}`),
+      ]);
+      assert.deepEqual(over, [], `${what} runs over sideways`);
+    };
+    const subject = (name) => `dev:${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+    const team = await freshTeamAs(page, unique("Olive Owner"));
+    const issue = await writeIssue(page, "Rotate the payment provider keys", { criteria: "The old keys are refused", ready: true });
+    await page.goto(`${BASE}/start?workspace=${team.slug}`);
+    await good(page, "add a project");
+    await page.getByLabel("Project name").fill("Payroll and everything else the finance team asks for");
+    await page.getByLabel("Project key").fill("PAY");
+    await page.getByRole("button", { name: "Create the project" }).click();
+    await page.waitForURL(/\/PAY$/);
+    await writeIssue(page, "Salary review", { ready: true });
+    await page.goto(BASE + team.base);
+    await page.evaluate(async ([slug, key]) => fetch(`/api/t/workspaces/${slug}/issues/${key}/blockers/PAY-1`, { method: "PUT" }), [team.slug, issue]);
+    await page.getByRole("button", { name: /^Checkout/ }).click();
+    await good(page, "the switcher, open");
+    const cut = await page.locator(".switch h1 .nm").evaluate((el) => el.scrollWidth > el.clientWidth);
+    assert.equal(cut, false, "the project's name is cut off with room beside it");
+
+    const vera = unique("Vera Viewer");
+    addMember(team, "person", vera, subject(vera), { role: "viewer", projects: team.base.split("/")[3] });
+    addMember(team, "agent", "builder-1", `agent:${unique("b")}`.replace(/ /g, "-"));
+    await page.goto(`${BASE}/w/${team.slug}/people`);
+    await good(page, "the people");
+    await page.getByRole("link", { name: /^Vera/ }).or(page.locator(".pr").filter({ hasText: vera })).first().click();
+    await page.getByRole("heading", { level: 2, name: vera }).waitFor();
+    await good(page, "one person");
+    await page.getByRole("button", { name: "Change role or projects" }).click();
+    await good(page, "one person, changing their access");
+    await page.getByRole("checkbox", { name: /Checkout/ }).uncheck();
+    await page.getByRole("button", { name: "Change their access" }).click();
+    await page.locator(".err").first().waitFor();
+    await good(page, "one person, with a refused change");
+    await page.getByRole("button", { name: "Go back" }).click();
+    await page.getByRole("button", { name: "End access" }).click();
+    await good(page, "one person, ending their access");
+    await page.getByRole("button", { name: "Go back" }).click();
+    await page.goto(`${BASE}/w/${team.slug}/people/new`);
+    await page.getByRole("radio", { name: /^Member/ }).check();
+    await page.getByRole("radio", { name: "Only the ones chosen here" }).check();
+    await good(page, "add somebody");
+    await page.getByRole("button", { name: "Add them as a member" }).click();
+    await page.locator(".err").first().waitFor();
+    await good(page, "add somebody, with its error");
+
+    // The viewer's own screens.
+    const theirs = await newPage(browser, viewport);
+    await theirs.page.goto(`${BASE}/sign-in`);
+    await theirs.page.getByLabel("Your name").fill(vera);
+    await theirs.page.getByRole("button", { name: "Sign in" }).click();
+    await theirs.page.waitForURL(/\/w\//);
+    await theirs.page.locator(`[data-key="${issue}"]`).waitFor();
+    await good(theirs.page, "a viewer's list");
+    await theirs.page.locator(`[data-key="${issue}"]`).click();
+    await theirs.page.getByText("1 issue in a project you cannot open").waitFor();
+    await theirs.page.getByRole("heading", { level: 3, name: "History" }).waitFor();
+    await good(theirs.page, "a viewer's issue");
+    await theirs.page.goto(`${BASE}${team.base}/new`);
+    await good(theirs.page, "writing an issue, for a viewer");
+    await theirs.page.goto(`${BASE}/w/${team.slug}/people`);
+    await good(theirs.page, "the people, for a viewer");
+
+    await page.locator(".detail").waitFor();
+    await page.goto(`${BASE}/w/${team.slug}/people`);
+    await page.locator(".pr").filter({ hasText: vera }).click();
+    await page.getByRole("button", { name: "End access" }).click();
+    await page.getByRole("button", { name: "End access" }).click();
+    await page.getByRole("button", { name: "Give access back" }).waitFor();
+    await good(page, "one person, whose access ended");
+    if (size === "phone" || size === "narrowest") await page.getByRole("button", { name: "Back to the list" }).click();
+    await good(page, "the people, with somebody whose access ended");
+    assert.deepEqual([...errors, ...theirs.errors], [], "the browser reported errors");
+    await theirs.context.close();
+    await context.close();
+  });
+}

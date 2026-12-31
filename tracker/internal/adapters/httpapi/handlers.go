@@ -220,9 +220,12 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request, id domain.Identity) 
 		Member    memberJSON    `json:"member"`
 	}
 	out := struct {
-		Name       string  `json:"name"`
+		Name string `json:"name"`
+		// SignIn is what their owner needs to add them to a workspace. It is
+		// told to nobody but them, and to owners who already have it.
+		SignIn     string  `json:"sign_in"`
 		Workspaces []entry `json:"workspaces"`
-	}{Name: id.Name, Workspaces: []entry{}}
+	}{Name: id.Name, SignIn: id.Subject, Workspaces: []entry{}}
 	for _, m := range ms {
 		out.Workspaces = append(out.Workspaces, entry{workspaceJSON{m.Workspace.Slug, m.Workspace.Name}, member(m.Member)})
 	}

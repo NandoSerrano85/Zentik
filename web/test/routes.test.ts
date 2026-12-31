@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 const app = fileURLToPath(new URL("../app", import.meta.url));
 
 const WITHOUT_SIGN_IN = ["healthz/route.ts", "page.tsx", "register/page.tsx", "sign-in/callback/route.ts", "sign-in/page.tsx", "sign-in/start/route.ts"];
-const SIGNED_IN = ["api/a/[workspace]/proposals/[[...rest]]/route.ts", "api/t/[...path]/route.ts", "start/page.tsx", "w/[workspace]/[project]/[[...rest]]/page.tsx"];
+const SIGNED_IN = ["api/a/[workspace]/proposals/[[...rest]]/route.ts", "api/t/[...path]/route.ts", "start/page.tsx", "w/[workspace]/[project]/[[...rest]]/page.tsx", "w/[workspace]/people/[[...rest]]/page.tsx"];
 
 test("the app answers these addresses and no others", () => {
   const found = readdirSync(app, { recursive: true, encoding: "utf8" })

@@ -171,6 +171,89 @@ p {
   color: var(--ink-2);
   opacity: 1;
 }
+/* The project's name, and under it the others this person can open. */
+.switch {
+  position: relative;
+  min-width: 0;
+  margin-left: -8px;
+}
+.switch h1 {
+  overflow: visible;
+}
+.switch h1 button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  font-weight: 600;
+}
+.switch h1 button:hover {
+  background: var(--band);
+}
+.switch h1 .nm {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.switch h1 svg {
+  flex: none;
+  transform: rotate(90deg);
+}
+.switch nav {
+  position: absolute;
+  z-index: 2;
+  top: 100%;
+  left: 0;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 220px;
+  max-width: min(360px, calc(100vw - 32px));
+  max-height: 70vh;
+  overflow-y: auto;
+  border: 1px solid var(--rule-strong);
+  border-radius: 3px;
+  background: var(--paper);
+}
+.switch ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.switch li a {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 6px 14px;
+  text-decoration: none;
+}
+.switch li .nm {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.switch li .key {
+  color: var(--ink-2);
+}
+.switch li a:hover {
+  background: var(--band);
+}
+.switch li a[aria-current] {
+  font-weight: 600;
+}
+.switch li a:focus-visible {
+  outline-offset: -3px;
+}
+.switch li.add {
+  border-top: 1px solid var(--rule);
+}
 .back {
   flex: none;
   width: 44px;
@@ -211,8 +294,19 @@ p {
   .hd {
     flex-wrap: wrap;
   }
-  .hd h1 {
+  .hd > h1,
+  .hd .switch {
     flex: 1 1 0;
+  }
+  /* The other projects open under the whole header, not over Find. */
+  .hd {
+    position: relative;
+  }
+  .hd .switch {
+    position: static;
+  }
+  .hd .switch nav {
+    left: 8px;
   }
   .hd .tools {
     display: contents;
@@ -408,6 +502,33 @@ p {
 .ir .s svg {
   vertical-align: -2px;
   margin-right: 5px;
+}
+/* A person's row: mark, name, role, and the projects they open. */
+.pr {
+  grid-template-columns: 22px minmax(0, 1fr) 80px minmax(0, 1fr);
+  column-gap: 12px;
+  align-items: center;
+  min-height: max(var(--row-h), 44px);
+  padding: 6px 16px;
+}
+.pr .t {
+  overflow-wrap: anywhere;
+}
+.pr .r,
+.pr .s {
+  color: var(--ink-2);
+  font-size: var(--fs-label);
+  overflow-wrap: anywhere;
+}
+@container (max-width: 460px) {
+  .pr {
+    grid-template-columns: 22px minmax(0, 1fr) auto;
+    row-gap: 2px;
+    padding: 9px 16px 10px;
+  }
+  .pr .s {
+    grid-column: 2 / 4;
+  }
 }
 /* A container rule: the row stacks wherever the list is narrow, on a phone
    and in a split tablet view alike. */
@@ -903,6 +1024,20 @@ p {
   height: 18px;
   margin: 0;
   accent-color: var(--ink);
+}
+.choice .help {
+  font-weight: 400;
+}
+.field.set {
+  border: 0;
+  padding: 0;
+  margin-inline: 0;
+}
+.field.set > .legend {
+  padding: 0;
+}
+.field .under {
+  padding-left: 28px;
 }
 .crit {
   display: flex;

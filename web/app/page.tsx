@@ -1,8 +1,10 @@
 import { redirect } from "next/navigation";
 import { cache } from "react";
 
+import { signOut } from "@/app/actions";
 import { Front } from "@/components/Front";
 import { Landing } from "@/components/Landing";
+import { anyOf, mayOwn, owners } from "@/lib/access";
 import { sessionToken, tracker } from "@/lib/server";
 import type { Boot } from "@/lib/types";
 
@@ -47,11 +49,38 @@ export default async function Home() {
       </Front>
     );
   }
-  const first = me.data.workspaces[0];
-  if (!first) redirect("/start");
-  const slug = first.workspace.slug;
-  const boot = await tracker<Boot>(`/workspaces/${slug}`);
-  const project = boot.data?.projects[0];
-  if (!project) redirect(`/start?workspace=${encodeURIComponent(slug)}`);
-  redirect(`/w/${slug}/${project.key}`);
+  if (me.data.workspaces.length === 0) redirect("/start");
+  // The first project they can open, in the first workspace that has one.
+  const boots: Boot[] = [];
+  for (const { workspace } of me.data.workspaces) {
+    const boot = await tracker<Boot>(`/workspaces/${workspace.slug}`);
+    if (!boot.data) continue;
+    const project = boot.data.projects[0];
+    if (project) redirect(`/w/${workspace.slug}/${project.key}`);
+    boots.push(boot.data);
+  }
+  // None anywhere. An owner makes one; anybody else has to be given one.
+  const own = boots.find((b) => mayOwn(b.me));
+  if (own) redirect(`/start?workspace=${encodeURIComponent(own.workspace.slug)}`);
+  const team = boots[0];
+  return (
+    <Front>
+      <h1 className="head">No project is open to you yet</h1>
+      <p className="sub">
+        {team
+          ? `You are in ${team.workspace.name}. Ask ${anyOf(owners(team.members)) || "an owner"} to choose which projects you can open.`
+          : "Your workspace could not be read. Try again in a moment."}
+      </p>
+      <div className="actions">
+        <a className="go" href="/">
+          Look again
+        </a>
+        <form action={signOut}>
+          <button type="submit" className="lnk">
+            Sign out
+          </button>
+        </form>
+      </div>
+    </Front>
+  );
 }

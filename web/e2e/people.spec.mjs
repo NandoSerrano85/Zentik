@@ -1,0 +1,249 @@
+// Roles and projects, on the screens: what somebody may not do is not
+// offered, and what they cannot open is not named anywhere on the page.
+// That the tracker refuses the same is proven in its own tests; this is
+// what people see.
+
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+
+import { BASE, addMember, freshTeamAs, launch, newPage as openPage, startAgent, unique, writeIssue } from "./helpers.mjs";
+
+let browser;
+before(async () => (browser = await launch()));
+after(async () => browser?.close());
+
+// Nothing here takes long, so nothing is waited for long.
+const newPage = async (b) => {
+  const got = await openPage(b);
+  got.page.setDefaultTimeout(8000);
+  return got;
+};
+const subjectOf = (name) => `dev:${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+const signIn = async (page, name) => {
+  await page.goto(`${BASE}/sign-in`);
+  await page.getByLabel("Your name").fill(name);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.waitForURL((u) => u.pathname !== "/sign-in");
+};
+// Everything the page holds: its text, its addresses, and the data it was
+// sent. A title that is hidden with a style is not hidden.
+const holds = async (page, words) => {
+  const all = await page.content();
+  return words.filter((w) => all.includes(w));
+};
+
+// A team with two projects. Payroll waits behind the switcher; CHE-2 waits
+// on an issue in it.
+async function twoProjects(page) {
+  const name = unique("Olive Owner");
+  const team = await freshTeamAs(page, name);
+  await page.getByRole("button", { name: /^Checkout/ }).click();
+  await page.getByRole("link", { name: "Add a project" }).click();
+  await page.getByRole("heading", { level: 1, name: "Add a project" }).waitFor();
+  await page.getByLabel("Project name").fill("Payroll");
+  await page.getByLabel("Project key").fill("PAY");
+  await page.getByRole("button", { name: "Create the project" }).click();
+  await page.waitForURL(/\/PAY$/);
+  await writeIssue(page, "Salary review", { ready: true });
+  await page.goto(BASE + team.base);
+  await writeIssue(page, "Fix the totals", { ready: true, criteria: "Totals match" });
+  const blocked = await writeIssue(page, "Rounding in refunds", { ready: true });
+  await page.locator("#chg-blockers").click();
+  await page.getByLabel("This issue waits on").fill("PAY-1");
+  await page.getByRole("button", { name: "Mark it blocked by PAY-1" }).click();
+  await page.locator(".blockers li").filter({ hasText: "Salary review" }).waitFor();
+  return { ...team, name, blocked };
+}
+
+test("an owner adds somebody on the People page, and they open one project of two", async () => {
+  const { page, context, errors } = await newPage(browser);
+  const team = await twoProjects(page);
+
+  // Somebody with a login and no team is told what to send an owner.
+  const cam = unique("Cam Lee");
+  const theirs = await newPage(browser);
+  await signIn(theirs.page, cam);
+  await theirs.page.waitForURL(/\/start/);
+  const identifier = await theirs.page.getByLabel("Your sign-in identifier").inputValue();
+  assert.equal(identifier, subjectOf(cam));
+
+  await page.getByRole("link", { name: "People" }).click();
+  await page.waitForURL(/\/people\?from=/);
+  await page.getByRole("link", { name: "Add somebody" }).click();
+  // Nothing is chosen for the owner: not a role, not the projects.
+  await page.getByRole("button", { name: "Add them" }).click();
+  await page.getByText("Give their name, as the team knows them.").waitFor();
+  await page.getByLabel("Name", { exact: true }).fill(cam);
+  await page.getByLabel("Sign-in identifier").fill(identifier);
+  await page.getByRole("button", { name: "Add them" }).click();
+  await page.getByText("Choose a role.").waitFor();
+  await page.getByRole("radio", { name: /^Member/ }).check();
+  await page.getByRole("button", { name: "Add them as a member" }).click();
+  await page.getByText("Choose every project, or some of them.").waitFor();
+  await page.getByRole("radio", { name: "Only the ones chosen here" }).check();
+  await page.getByRole("checkbox", { name: /Checkout/ }).check();
+  await page.getByRole("button", { name: "Add them as a member" }).click();
+  await page.getByRole("heading", { level: 2, name: cam }).waitFor();
+  await page.getByText(`You added ${cam}`).waitFor();
+
+  // They look again, and are in: one project, no switcher, no People.
+  await theirs.page.goto(BASE);
+  await theirs.page.waitForURL(/\/CHE$/);
+  assert.equal(await theirs.page.getByRole("button", { name: /^Checkout/ }).count(), 0, "a switcher with one project");
+  assert.equal(await theirs.page.getByRole("link", { name: "People" }).count(), 0);
+  await theirs.page.locator(`[data-key="${team.blocked}"] .s`).filter({ hasText: "Blocked by work you cannot open" }).waitFor();
+  assert.deepEqual(await holds(theirs.page, ["Payroll", "PAY-", "Salary"]), [], "the list names the hidden project");
+  await theirs.page.goto(`${BASE}${team.base}/${team.blocked}`);
+  await theirs.page.getByText("1 issue in a project you cannot open").waitFor();
+  await theirs.page.locator(".past .val").filter({ hasText: "an issue you cannot open" }).waitFor();
+  assert.deepEqual(await holds(theirs.page, ["Payroll", "PAY-", "Salary"]), [], "the issue names the hidden project");
+  await theirs.page.getByLabel("Find").fill("salary");
+  await theirs.page.getByText("No issue matches").waitFor();
+  // The hidden issue, asked for by its address, is one that is not there.
+  await theirs.page.goto(`${BASE}${team.base}/PAY-1`);
+  await theirs.page.getByRole("heading", { level: 2, name: "There is no issue PAY-1" }).waitFor();
+  assert.equal((await theirs.page.goto(`${BASE}/w/${team.slug}/PAY`)).status(), 404);
+  assert.equal((await theirs.page.goto(`${BASE}/w/${team.slug}/GONE`)).status(), 404);
+  await theirs.page.goto(`${BASE}/w/${team.slug}/people`);
+  await theirs.page.getByRole("heading", { level: 1, name: "Only an owner manages people" }).waitFor();
+  assert.match(await theirs.page.locator(".sub").first().textContent(), new RegExp(`Ask ${team.name}`));
+
+  // Given the second project, the switcher is there, with both and no more.
+  await page.getByRole("button", { name: "Change role or projects" }).click();
+  await page.getByRole("checkbox", { name: /Payroll/ }).check();
+  await page.getByRole("button", { name: "Change their access" }).click();
+  await page.locator("#result").waitFor();
+  await theirs.page.goto(BASE + team.base);
+  await theirs.page.getByRole("button", { name: /^Checkout/ }).click();
+  const nav = theirs.page.getByRole("navigation", { name: "Projects" });
+  assert.deepEqual(await nav.getByRole("link").allTextContents(), ["CheckoutCHE", "PayrollPAY"]);
+  await nav.getByRole("link", { name: /Payroll/ }).click();
+  await theirs.page.waitForURL(/\/PAY$/);
+  await theirs.page.locator('[data-key="PAY-1"]').waitFor();
+
+  // Ended: nothing opens, and what they wrote keeps their name.
+  await writeIssue(theirs.page, "Written by Cam");
+  await page.getByRole("button", { name: "End access" }).click();
+  await page.getByRole("button", { name: "End access" }).click();
+  await page.getByText("Their access has ended.").waitFor();
+  assert.equal((await theirs.page.goto(BASE + team.base)).status(), 404);
+  await page.goto(`${BASE}/w/${team.slug}/PAY/PAY-2`);
+  await page.getByText(`${cam} wrote this issue`).waitFor();
+  assert.deepEqual(errors, []);
+  await theirs.context.close();
+  await context.close();
+});
+
+test("a viewer reads everything and is offered no change", async () => {
+  const { page, context } = await newPage(browser);
+  const team = await twoProjects(page);
+  const vera = unique("Vera Viewer");
+  addMember(team, "person", vera, subjectOf(vera), { role: "viewer" });
+  const agent = await startAgent(team, "builder-1", "CHE");
+  try {
+    await agent.ok("claim_issue", { issue: "CHE-1" });
+    await agent.ok("ask_person", { issue: "CHE-1", question: "Which totals?" });
+    await agent.ok("propose_change", { kind: "close", issue: team.blocked, reason: "A duplicate." });
+    const theirs = await newPage(browser);
+    await signIn(theirs.page, vera);
+    await theirs.page.waitForURL(/\/CHE$/);
+    const buttons = async () => (await theirs.page.locator("button:visible, a.alt:visible, a.go:visible, a.lnk:visible").allTextContents()).map((t) => t.replace(/\s+/g, " ").trim());
+    // Nothing needs somebody who can do nothing about it.
+    await theirs.page.getByRole("heading", { level: 2, name: "Nothing needs you" }).waitFor();
+    assert.equal(await theirs.page.getByText("Agents are carrying on").count(), 0, "said while an agent waits for an answer");
+    await theirs.page.getByText("You can read this project and not change it.").waitFor();
+    for (const what of ["Write an issue", "Import from Jira", "People"]) assert.ok(!(await buttons()).includes(what), `a viewer is offered “${what}”`);
+
+    await theirs.page.locator('[data-key="CHE-1"]').click();
+    await theirs.page.getByText("Which totals?").first().waitFor();
+    await theirs.page.getByRole("heading", { level: 3, name: "History" }).waitFor();
+    const offered = await theirs.page.locator(".detail button, .detail input:enabled, .detail textarea, .detail select").count();
+    assert.equal(offered, 0, `the issue offers a viewer: ${await theirs.page.locator(".detail button").allTextContents()}`);
+    await theirs.page.locator(".qr").filter({ hasText: team.blocked }).click();
+    await theirs.page.getByText("An approver on this team decides this.").waitFor();
+    assert.ok(!(await buttons()).some((b) => /Reject|Close|Approve/.test(b)), "a viewer is offered a decision");
+    for (const [path, words] of [["new", "Writing an issue takes the Member role."], ["import", "Importing issues takes the Member role."]]) {
+      await theirs.page.goto(`${BASE}${team.base}/${path}`);
+      await theirs.page.getByText(words).waitFor();
+      assert.equal(await theirs.page.locator(".detail input, .detail textarea").count(), 0);
+    }
+    await theirs.context.close();
+  } finally {
+    agent.stop();
+  }
+  await context.close();
+});
+
+test("an issue is offered only to people who can work on it, and an approver decides only in their projects", async () => {
+  const { page, context } = await newPage(browser);
+  const team = await twoProjects(page);
+  const [vera, paul, alan] = [unique("Vera Viewer"), unique("Paul Payroll"), unique("Alan Approver")];
+  addMember(team, "person", vera, subjectOf(vera), { role: "viewer" });
+  addMember(team, "person", paul, subjectOf(paul), { projects: "PAY" });
+  addMember(team, "person", alan, subjectOf(alan), { role: "approver", projects: "CHE" });
+  await page.goto(`${BASE}${team.base}/CHE-1`);
+  await page.locator("#chg-holder").click();
+  const options = await page.getByLabel("Who should hold it").locator("option").allTextContents();
+  assert.deepEqual(options, ["Nobody", alan, `${team.name} (you)`]);
+
+  const agent = await startAgent(team, "planner");
+  try {
+    await agent.ok("propose_change", { kind: "close", issue: "PAY-1", reason: "Salary is settled." });
+    await agent.ok("propose_change", { kind: "close", issue: "CHE-1", reason: "A duplicate." });
+    await page.goto(BASE + team.base);
+    await page.locator(".needs .count").filter({ hasText: "2" }).waitFor();
+    const theirs = await newPage(browser);
+    await signIn(theirs.page, alan);
+    await theirs.page.locator(".needs .count").filter({ hasText: "1" }).waitFor();
+    assert.deepEqual(await holds(theirs.page, ["Payroll", "PAY-", "Salary"]), [], "what waits names the hidden project");
+    await theirs.context.close();
+  } finally {
+    agent.stop();
+  }
+  await context.close();
+});
+
+test("the last owner stays", async () => {
+  const { page, context } = await newPage(browser);
+  const olive = unique("Olive Owner");
+  await signIn(page, olive);
+  await page.waitForURL(/\/start/);
+  await page.getByLabel("Team name").fill(unique("Team"));
+  await page.getByLabel("Project name").fill("Checkout");
+  await page.getByRole("button", { name: "Create the workspace" }).click();
+  await page.waitForURL(/\/w\/[^/]+\/[A-Z]+$/);
+  await page.getByRole("link", { name: "People" }).click();
+  await page.locator(".pr").first().click();
+  await page.getByRole("button", { name: "End access" }).click();
+  await page.getByRole("heading", { name: "End your own access?" }).waitFor();
+  await page.getByRole("button", { name: "End access" }).click();
+  await page.getByText("A workspace keeps at least one owner.").waitFor();
+  assert.equal(await page.locator(".pr").count(), 1);
+  await context.close();
+});
+
+test("in a workspace with no project yet, its owner makes one and anybody else is told whom to ask", async () => {
+  const { page, context } = await newPage(browser);
+  const olive = unique("Olive Owner");
+  await signIn(page, olive);
+  await page.waitForURL(/\/start/);
+  // As the first run leaves it when the workspace was made and the project
+  // was not.
+  const slug = await page.evaluate(async (name) => {
+    const made = await fetch("/api/t/workspaces", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) });
+    return (await made.json()).workspace.slug;
+  }, unique("Team"));
+  const cam = unique("Cam Lee");
+  addMember({ slug, subject: subjectOf(olive) }, "person", cam, subjectOf(cam));
+  const theirs = await newPage(browser);
+  await signIn(theirs.page, cam);
+  await theirs.page.getByRole("heading", { level: 1, name: "No project is open to you yet" }).waitFor();
+  assert.match(await theirs.page.locator(".sub").first().textContent(), new RegExp(`Ask ${olive} to choose`));
+  // The address for adding a project sends them back here.
+  await theirs.page.goto(`${BASE}/start?workspace=${slug}`);
+  await theirs.page.getByRole("heading", { level: 1, name: "No project is open to you yet" }).waitFor();
+  await theirs.context.close();
+  await page.goto(BASE);
+  await page.getByRole("heading", { level: 1, name: "Add your first project" }).waitFor();
+  await context.close();
+});

@@ -622,3 +622,110 @@ test("on a phone: every control of the inbox is 44 px or more", async () => {
   }
   await context.close();
 });
+
+test("change project, add somebody, change their access and end it with the keyboard alone", async () => {
+  const { page, context, errors } = await newPage(browser);
+  const team = await freshTeamAs(page, unique("Olive Owner"));
+  const press = (key) => page.keyboard.press(key);
+
+  // Another project, through the switcher.
+  await page.goto(BASE + team.base);
+  await tabTo(page, /^Checkout, change project/);
+  await press("Enter");
+  await tabTo(page, "Add a project");
+  await press("Escape");
+  assert.match((await focused(page)).name, /^Checkout, change project/, "Escape closes the switcher and stays on it");
+  await press("Tab");
+  assert.notEqual((await focused(page)).name, "CheckoutCHE", "a closed switcher keeps its links from the keyboard");
+  await press("Shift+Tab");
+  await press("Enter");
+  await tabTo(page, "Add a project");
+  await press("Enter");
+  await page.waitForURL(/\/start\?workspace=/);
+  await tabTo(page, "Project name");
+  await page.keyboard.type("Payroll");
+  await tabTo(page, "Create the project");
+  await press("Enter");
+  await page.waitForURL(/\/PAY$/);
+  await tabTo(page, /^Payroll, change project/);
+  await press("Enter");
+  await tabTo(page, "CheckoutCHE");
+  await press("Enter");
+  await page.waitForURL(/\/CHE$/);
+
+  // Add somebody. An error puts the keyboard on what has to be put right.
+  await tabTo(page, "People");
+  await press("Enter");
+  await page.waitForURL(/\/people/);
+  await tabTo(page, "Add somebody");
+  await press("Enter");
+  await waitFor(page, async () => (await focused(page)).name, "Name", "the keyboard is in the first field");
+  const cam = unique("Cam Lee");
+  await page.keyboard.type(cam);
+  await press("Enter");
+  await waitFor(page, async () => (await focused(page)).name, "Sign-in identifier", "the keyboard is on the missing field");
+  await page.keyboard.type(`dev:${cam.toLowerCase().replace(/ /g, "-")}`);
+  await tabTo(page, /^Viewer/);
+  await press("ArrowDown"); // Member
+  await tabTo(page, /^Every project, and/);
+  await press("ArrowDown"); // Only the ones chosen
+  await tabTo(page, /^Checkout CHE/);
+  await press("Space");
+  await tabTo(page, "Add them as a member");
+  await press("Enter");
+  await waitFor(page, async () => (await focused(page)).name, cam, "the keyboard is on the person added");
+  assert.equal(await field(page, "Role"), "Member");
+  assert.equal(await field(page, "Projects"), "Checkout");
+
+  // Change it, and hear the result.
+  await tabTo(page, "Change role or projects");
+  await press("Enter");
+  await tabTo(page, /^Member/);
+  await press("ArrowDown"); // Approver
+  await tabTo(page, "Change their access");
+  await press("Enter");
+  await waitFor(page, async () => (await focused(page)).name, new RegExp(`^${cam}.s access is changed`), "the keyboard is on the result");
+  assert.equal(await field(page, "Role"), "Approver");
+
+  // End it. The first press asks; going back changes nothing.
+  await tabTo(page, "End access");
+  await press("Enter");
+  await tabTo(page, "Go back");
+  await press("Enter");
+  await waitFor(page, async () => (await focused(page)).name, "End access", "the keyboard is back on the button");
+  await press("Enter");
+  await tabTo(page, "End access");
+  await press("Enter");
+  await waitFor(page, async () => (await focused(page)).name, new RegExp(`^${cam}.s access has ended`), "the keyboard is on the result");
+  // Escape goes to the list, on their row; the arrows walk it.
+  await press("Escape");
+  await waitFor(page, async () => (await focused(page)).name, new RegExp(`${cam}Approver$`), "the keyboard is on their row");
+  await press("Home");
+  assert.match((await focused(page)).name, /\(you\)/);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("on a phone: every control of the People page and the switcher is 44 px or more", async () => {
+  const { page, context } = await newPage(browser, { width: 390, height: 844 });
+  const team = await freshTeamAs(page, unique("Olive Owner"));
+  const small = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll(".hd a, .hd button, .row, .choice, .detail button, .detail a, .detail input:not([type=radio], [type=checkbox])")]
+        .filter((el) => el.offsetParent)
+        .map((el) => ({ what: el.textContent.trim().slice(0, 40) || el.id, h: Math.round(el.getBoundingClientRect().height) }))
+        .filter((x) => x.h < 44),
+    );
+  await page.goto(BASE + team.base);
+  await page.getByRole("button", { name: /^Checkout/ }).click();
+  assert.deepEqual(await small(), [], "the switcher has a target under 44 px");
+  await page.goto(`${BASE}/w/${team.slug}/people`);
+  assert.deepEqual(await small(), [], "the people have a target under 44 px");
+  await page.locator(".pr").first().click();
+  await page.getByRole("button", { name: "Change role or projects" }).click();
+  assert.deepEqual(await small(), [], "one person has a target under 44 px");
+  await page.goto(`${BASE}/w/${team.slug}/people/new`);
+  await page.getByRole("radio", { name: "Only the ones chosen here" }).check();
+  assert.deepEqual(await small(), [], "adding somebody has a target under 44 px");
+  await context.close();
+});

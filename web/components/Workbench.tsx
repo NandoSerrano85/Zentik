@@ -4,17 +4,19 @@ import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { signOut } from "@/app/actions";
+import { anyOf, holdersFor, mayEdit, mayOwn, owners, projectOf } from "@/lib/access";
 import { ApiError, api, call, messageOf } from "@/lib/client";
 import { placeRow, rowOf } from "@/lib/list";
 import { type Waiting, inboxFault, nextLabel, splitWaiting, waitingItems, waitingPrompt } from "@/lib/proposals";
 import type { Boot, Inbox, Issue, IssueRow, Project, Proposal, Section, Status, Verdict } from "@/lib/types";
 
-import { BackIcon, useNow } from "./bits";
+import { BackIcon, useGo, useNow } from "./bits";
 import { ChangePane } from "./ChangePane";
 import { ImportPane } from "./ImportPane";
 import { IssueList } from "./IssueList";
 import { IssuePane, type Patch } from "./IssuePane";
 import { NewIssuePane } from "./NewIssuePane";
+import { ProjectSwitcher } from "./ProjectSwitcher";
 import { WaitingPane } from "./WaitingPane";
 
 type Pane = { kind: "none" } | { kind: "issue"; key: string } | { kind: "change"; id: string } | { kind: "new" } | { kind: "import" };
@@ -66,7 +68,10 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
   const [decided, setDecided] = useState<Record<string, { proposal: Proposal; verdict: Verdict }>>({});
 
   const members = useMemo(() => new Map(boot.members.map((m) => [m.id, m])), [boot.members]);
-  const hasAgents = boot.members.some((m) => m.kind === "agent");
+  // Agents that are here and can open this project.
+  const hasAgents = boot.members.some((m) => m.kind === "agent" && !m.ended && (m.projects ?? []).includes(project.key));
+  const edits = mayEdit(boot.me);
+  const askAnOwner = `${anyOf(owners(boot.members)) || "An owner"} can change your role.`;
 
   // What the server last told us about each issue, apart from anything the
   // screen is showing ahead of it.
@@ -201,28 +206,13 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
     };
   }, [base, loadInbox, loadIssue, loadList]);
 
-  // Moving between panes. The address changes at once; nothing is fetched
-  // before the pane shows.
-  const focusAfter = useRef<{ path: string; focus: string } | null>(null);
-  const go = useCallback((path: string, focus: string) => {
-    focusAfter.current = { path, focus };
-    window.history.pushState(null, "", path);
-  }, []);
+  const go = useGo();
   const openIssue = useCallback((key: string) => go(`${base}/${key}`, "#pane-head"), [base, go]);
   const openChange = useCallback((id: string) => go(`${base}/change/${id}`, "#pane-head"), [base, go]);
   const backToList = useCallback(() => {
     const open = paneOf(window.location.pathname, base);
     go(base, open.kind === "issue" ? `[data-key="${open.key}"]` : open.kind === "change" ? `[data-item="${open.id}"]` : ".list .row");
   }, [base, go]);
-
-  // The keyboard follows the pane, once the pane asked for is the one on
-  // screen. Any other change of address leaves the request waiting.
-  useEffect(() => {
-    const want = focusAfter.current;
-    if (!want || want.path !== pathname) return;
-    focusAfter.current = null;
-    (document.querySelector<HTMLElement>(want.focus) ?? document.querySelector<HTMLElement>(".list .row"))?.focus();
-  }, [pathname]);
 
   const open = pane.kind === "issue" ? issues[pane.key] : undefined;
   useEffect(() => {
@@ -298,7 +288,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
         setSaid(method === "PUT" ? `Now blocked by ${other}.` : `No longer waiting on ${other}.`);
         return null;
       } catch (e) {
-        if (e instanceof ApiError && e.status === 404) return `There is no issue ${other} in this workspace. Check the key.`;
+        if (e instanceof ApiError && e.status === 404) return `There is no issue ${other} that you can open. Check the key.`;
         return messageOf(e);
       } finally {
         waiting.current[key] = (waiting.current[key] ?? 1) - 1;
@@ -353,8 +343,8 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
 
   const tellers = useMemo(() => ({ me: boot.me.id, members }), [boot.me.id, members]);
   const { mine: waitingNow, approvers: forApprover } = useMemo(
-    () => splitWaiting(waitingItems(inbox.proposals, sections.flatMap((s) => s.issues), asked), inbox.may_decide),
-    [inbox.proposals, inbox.may_decide, sections, asked],
+    () => splitWaiting(waitingItems(inbox.proposals, sections.flatMap((s) => s.issues), asked), inbox.may_decide, edits),
+    [inbox.proposals, inbox.may_decide, sections, asked, edits],
   );
   const pending = useMemo(() => {
     const by = new Map<string, Proposal[]>();
@@ -395,19 +385,21 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
         <button type="button" className="back" aria-label="Back to the list" onClick={backToList}>
           <BackIcon />
         </button>
-        <h1>{project.name}</h1>
+        <ProjectSwitcher slug={slug} current={project} projects={boot.projects} mayAdd={mayOwn(boot.me)} />
         <div className="tools">
-          <a
-            className="alt small"
-            href={`${base}/new`}
-            onClick={(e) => {
-              if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-              e.preventDefault();
-              go(`${base}/new`, "#n-title");
-            }}
-          >
-            Write an issue
-          </a>
+          {edits && (
+            <a
+              className="alt small"
+              href={`${base}/new`}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                e.preventDefault();
+                go(`${base}/new`, "#n-title");
+              }}
+            >
+              Write an issue
+            </a>
+          )}
           <label className="find">
             Find
             <input type="search" name="find" autoComplete="off" spellCheck={false} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="refund, 146, Ana…" />
@@ -426,6 +418,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
           now={now}
           waiting={waitingNow}
           forApprover={forApprover}
+          someoneAsked={!edits && [...asked, ...sections.flatMap((s) => s.issues)].some((r) => r.waiting)}
           inboxFault={inboxFault(inbox, hasAgents)}
           pending={pending}
           tellers={tellers}
@@ -438,18 +431,27 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
           fault={listFault}
           foot={
             <div className="list-foot">
-              <a
-                className="lnk"
-                href={`${base}/import`}
-                onClick={(e) => {
-                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-                  e.preventDefault();
-                  go(`${base}/import`, "#pane-head");
-                }}
-              >
-                Import from Jira
-              </a>
-              <span>Signed in as {boot.me.name.replace(/\.$/, "")}.</span>
+              {edits && (
+                <a
+                  className="lnk"
+                  href={`${base}/import`}
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                    e.preventDefault();
+                    go(`${base}/import`, "#pane-head");
+                  }}
+                >
+                  Import from Jira
+                </a>
+              )}
+              {mayOwn(boot.me) && (
+                <a className="lnk" href={`/w/${slug}/people?from=${project.key}`}>
+                  People
+                </a>
+              )}
+              <span>
+                Signed in as {boot.me.name.replace(/\.$/, "")}.{!edits && " You can read this project and not change it."}
+              </span>
               <form action={signOut}>
                 <button type="submit" className="lnk">
                   Sign out
@@ -468,6 +470,8 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
               gone={!!gone[pane.key]}
               me={boot.me}
               members={members}
+              edits={edits}
+              people={holdersFor(boot.members, projectOf(pane.key))}
               hasAgents={hasAgents}
               now={now}
               fault={fault?.key === pane.key ? fault.message : ""}
@@ -504,7 +508,20 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
               onBack={backToList}
             />
           )}
-          {pane.kind === "new" && (
+          {(pane.kind === "new" || pane.kind === "import") && !edits && (
+            <>
+              <h2 id="pane-head" className="head" tabIndex={-1}>
+                You can read this project and not change it
+              </h2>
+              <p className="sub">{pane.kind === "new" ? "Writing an issue" : "Importing issues"} takes the Member role. {askAnOwner}</p>
+              <div className="actions">
+                <button type="button" className="alt" onClick={backToList}>
+                  Back to the list
+                </button>
+              </div>
+            </>
+          )}
+          {pane.kind === "new" && edits && (
             <NewIssuePane
               apiPath={apiIssues}
               hasAgents={hasAgents}
@@ -517,7 +534,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
               }}
             />
           )}
-          {pane.kind === "import" && (
+          {pane.kind === "import" && edits && (
             <ImportPane apiPath={`${apiWs}/projects/${project.key}/imports/jira-csv`} projectName={project.name} onImported={() => void loadList(queryRef.current)} onOpen={openIssue} onBack={backToList} />
           )}
           {pane.kind === "none" &&
@@ -528,15 +545,17 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
                 <h2 id="pane-head" className="head" tabIndex={-1}>
                   No issues yet
                 </h2>
-                <p className="sub">Write the first one, or bring your issues over from Jira.</p>
-                <div className="actions">
-                  <button type="button" className="go" onClick={() => go(`${base}/new`, "#n-title")}>
-                    Write an issue
-                  </button>
-                  <button type="button" className="lnk" onClick={() => go(`${base}/import`, "#pane-head")}>
-                    Import from Jira
-                  </button>
-                </div>
+                <p className="sub">{edits ? "Write the first one, or bring your issues over from Jira." : "The ones your team writes will be listed here."}</p>
+                {edits && (
+                  <div className="actions">
+                    <button type="button" className="go" onClick={() => go(`${base}/new`, "#n-title")}>
+                      Write an issue
+                    </button>
+                    <button type="button" className="lnk" onClick={() => go(`${base}/import`, "#pane-head")}>
+                      Import from Jira
+                    </button>
+                  </div>
+                )}
               </>
             ) : (
               <>

@@ -3,11 +3,38 @@
 export type Status = "backlog" | "ready" | "in_progress" | "in_review" | "done";
 export type Priority = "urgent" | "high" | "medium" | "low";
 
+export type Role = "viewer" | "member" | "approver" | "owner";
+
 export interface Member {
   id: string;
   name: string;
   kind: "person" | "agent";
   approver?: boolean; // a person who may approve or reject what agents propose
+  role?: Role | null; // null for an agent
+  ended?: boolean; // their access is over; history still names them
+  projects?: string[]; // keys of the projects both they and the reader open
+}
+
+// A change to what somebody may do and open.
+export interface AccessEvent {
+  actor_id: string;
+  kind: "added" | "changed" | "ended" | "restored";
+  changes: Change[];
+  at: string;
+}
+
+// A member as an owner sees them. The tracker sends this to owners only.
+export interface Person {
+  id: string;
+  name: string;
+  kind: "person" | "agent";
+  role: Role | null;
+  sign_in: string | null; // what the sign-in provider calls them
+  all_projects: boolean;
+  projects: string[]; // the ones they open, when it is not all
+  ended_at: string | null;
+  version: number;
+  history: AccessEvent[];
 }
 
 export interface Criterion {
@@ -23,6 +50,7 @@ export interface IssueRow {
   priority: Priority | null;
   assignee_id: string | null;
   blocked_by: string[];
+  hidden_blockers?: number; // open issues it waits on that the reader cannot open
   claimed_by?: string | null; // the agent holding the issue
   waiting?: boolean; // that agent waits for a person to answer its question
   version: number;

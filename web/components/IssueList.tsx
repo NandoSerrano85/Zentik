@@ -1,13 +1,13 @@
 "use client";
 
-import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 
 import { LIST_ORDER, STATUS_LABEL, plural, priorityLabel, rowState } from "@/lib/format";
 import type { Tellers } from "@/lib/history";
 import { type Waiting, queueHead, quickLine, timeLeft } from "@/lib/proposals";
 import type { IssueRow, Member, Proposal, Section, Status } from "@/lib/types";
 
-import { Chevron, Mark, StopIcon } from "./bits";
+import { Chevron, Mark, StopIcon, walkRows } from "./bits";
 
 // Which sections are open before anyone folds or unfolds one: live work is
 // open, Backlog and Done are folded to a count.
@@ -23,6 +23,7 @@ interface Props {
   now: Date | null;
   waiting: Waiting[]; // what this person can act on: proposals, then questions
   forApprover: Waiting[]; // proposals, for someone who may not decide them
+  someoneAsked: boolean; // an agent waits for an answer this person cannot give
   inboxFault: string; // why proposals could not be read, if they could not
   pending: Map<string, Proposal[]>; // waiting proposals, by the issue they would change
   tellers: Tellers;
@@ -41,18 +42,6 @@ export function IssueList(p: Props) {
   const searching = p.query.trim() !== "";
   const nothing = searching && p.sections.every((s) => s.total === 0);
 
-  // Arrow keys walk the section heads and rows; Home and End jump.
-  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) || e.altKey || e.ctrlKey || e.metaKey) return;
-    const stops = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(".row"));
-    const at = stops.indexOf(document.activeElement as HTMLElement);
-    if (at < 0) return;
-    const to = e.key === "Home" ? 0 : e.key === "End" ? stops.length - 1 : at + (e.key === "ArrowDown" ? 1 : -1);
-    if (to < 0 || to >= stops.length) return;
-    e.preventDefault();
-    stops[to]!.focus();
-  };
-
   const pick = (key: string) => (e: MouseEvent) => {
     // Leave a click meant for a new tab or window to the browser.
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -63,7 +52,7 @@ export function IssueList(p: Props) {
   const queued = (w: Waiting) => (w.kind === "change" ? <ChangeRow key={w.id} proposal={w.proposal} p={p} /> : <QuestionRow key={w.id} row={w.row} p={p} onClick={pick(w.row.key)} />);
 
   return (
-    <nav className="list" aria-label="Issues" onKeyDown={onKeyDown}>
+    <nav className="list" aria-label="Issues" onKeyDown={walkRows}>
       {/* The top of the list is what waits on this person, and it says so
           when nothing does. What only an approver can decide comes after it,
           for someone who is not one. When nothing waits on anybody, nothing
@@ -84,7 +73,7 @@ export function IssueList(p: Props) {
       ) : (
         <>
           <h2 className="needs">Nothing needs you</h2>
-          {p.hasAgents && p.forApprover.length === 0 && <p className="needs-note">Agents are carrying on with their work.</p>}
+          {p.hasAgents && p.forApprover.length === 0 && !p.someoneAsked && <p className="needs-note">Agents are carrying on with their work.</p>}
         </>
       )}
       {p.inboxFault && (
@@ -167,7 +156,7 @@ function ChangeRow({ proposal, p }: { proposal: Proposal; p: Props }) {
         p.onPickChange(proposal.id);
       }}
     >
-      <Mark member={{ id: "", name: proposal.agent, kind: "agent" }} />
+      <Mark member={{ name: proposal.agent, kind: "agent" }} />
       <span className="qh">{queueHead(proposal)}</span>
       <span className="when">{p.now ? timeLeft(proposal.expires_at, p.now) : ""}</span>
       <span className="what">

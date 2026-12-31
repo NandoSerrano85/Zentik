@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
+import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 
 import { initials } from "@/lib/format";
 import type { Line } from "@/lib/history";
@@ -8,7 +9,7 @@ import type { Member } from "@/lib/types";
 
 // People are round outlines, agents are filled squares, and work nobody
 // holds is a dashed empty square. They can be told apart in black and white.
-export function Mark({ member }: { member: Member | undefined }) {
+export function Mark({ member }: { member: Pick<Member, "name" | "kind"> | undefined }) {
   if (!member) return <span className="mk open" aria-hidden="true" />;
   return (
     <span className={`mk ${member.kind}`} aria-hidden="true">
@@ -80,4 +81,34 @@ export function useNow(): Date | null {
     return () => clearInterval(tick);
   }, []);
   return now;
+}
+
+// Moving between panes. The address changes at once, nothing is fetched
+// before the pane shows, and the keyboard follows once the pane asked for is
+// the one on screen. Any other change of address leaves the request waiting.
+export function useGo(): (path: string, focus: string) => void {
+  const pathname = usePathname();
+  const focusAfter = useRef<{ path: string; focus: string } | null>(null);
+  useEffect(() => {
+    const want = focusAfter.current;
+    if (!want || want.path !== pathname) return;
+    focusAfter.current = null;
+    (document.querySelector<HTMLElement>(want.focus) ?? document.querySelector<HTMLElement>(".list .row"))?.focus();
+  }, [pathname]);
+  return useCallback((path: string, focus: string) => {
+    focusAfter.current = { path, focus };
+    window.history.pushState(null, "", path);
+  }, []);
+}
+
+// Arrow keys walk the rows of a list; Home and End jump.
+export function walkRows(e: KeyboardEvent<HTMLElement>) {
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) || e.altKey || e.ctrlKey || e.metaKey) return;
+  const stops = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(".row"));
+  const at = stops.indexOf(document.activeElement as HTMLElement);
+  if (at < 0) return;
+  const to = e.key === "Home" ? 0 : e.key === "End" ? stops.length - 1 : at + (e.key === "ArrowDown" ? 1 : -1);
+  if (to < 0 || to >= stops.length) return;
+  e.preventDefault();
+  stops[to]!.focus();
 }
