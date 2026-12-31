@@ -160,6 +160,58 @@ const placed = (page, selector) =>
     const [r, c] = [el.getBoundingClientRect(), getComputedStyle(el)];
     return { x: Math.round(r.left), y: Math.round(r.top), color: c.color, font: `${c.fontSize} ${c.fontWeight} ${c.fontFamily}` };
   });
+// How a control is drawn: everything that says what it is and how large.
+const DRAWN = ["height", "color", "backgroundColor", "borderTopWidth", "borderTopStyle", "borderTopColor", "borderBottomColor", "borderTopLeftRadius", "fontSize", "fontWeight", "fontFamily", "lineHeight"];
+const drawn = (page, selector, properties = DRAWN) =>
+  page.locator(selector).first().evaluate((el, names) => Object.fromEntries(names.map((name) => [name, getComputedStyle(el)[name]])), properties);
+// Words have no edge and no size of their own, a control's do not matter here.
+const WORDS = ["color", "fontSize", "fontWeight", "fontFamily", "lineHeight"];
+// Zentik's sign-in has a button and no field, so one of each kind is put on
+// that page as its own forms write them, in its own stylesheet.
+async function zentiksControls(page) {
+  await page.evaluate(() => {
+    const field = (invalid) => `<div class="field"><label>Name</label><input class="input"${invalid ? ' aria-invalid="true"' : ""}></div>`;
+    document.querySelector(".go").closest("main").insertAdjacentHTML("beforeend", `<div id="sample">${field(false)}${field(true)}<p class="err">Wrong</p></div>`);
+  });
+  const gaps = await page.evaluate(() => {
+    const [label, input, wrong] = ["#sample label", "#sample .input", "#sample .err"].map((s) => document.querySelector(s));
+    return { labelToField: Math.round(input.getBoundingClientRect().top - label.getBoundingClientRect().bottom), fieldToError: parseFloat(getComputedStyle(wrong).marginTop) };
+  });
+  const got = {
+    button: await drawn(page, ".go"),
+    label: await drawn(page, "#sample label", WORDS),
+    field: await drawn(page, "#sample .input"),
+    padding: await drawn(page, "#sample .input", ["paddingLeft"]),
+    wrongField: await drawn(page, "#sample .input[aria-invalid]", ["borderTopColor"]),
+    error: await drawn(page, "#sample .err", WORDS),
+    ...gaps,
+  };
+  await page.evaluate(() => document.getElementById("sample").remove());
+  return got;
+}
+// Keycloak draws a field as a box around an input. `at` is the input.
+async function keycloaksControls(page, at, { button = ".pf-m-primary", wrong } = {}) {
+  const box = `.pf-v5-c-form-control:has(> ${at})`;
+  const got = { button: await drawn(page, button), field: await drawn(page, box), padding: await drawn(page, at, ["paddingLeft"]) };
+  assert.deepEqual(await drawn(page, at, ["borderTopWidth"]), { borderTopWidth: "0px" }, `${at} has one edge`);
+  const label = `.pf-v5-c-form__group:has(${at}) .pf-v5-c-form__label-text`;
+  got.label = await drawn(page, label, WORDS);
+  got.labelToField = await page.evaluate(([l, b]) => {
+    const text = document.querySelector(l).closest("label").getBoundingClientRect();
+    return Math.round(document.querySelector(b).getBoundingClientRect().top - text.bottom);
+  }, [label, box]);
+  if (wrong) {
+    delete got.field;
+    got.wrongField = await drawn(page, box, ["borderTopColor"]);
+    got.error = await drawn(page, wrong, WORDS);
+    got.fieldToError = await page.evaluate(([w, b]) => Math.round(document.querySelector(w).getBoundingClientRect().top - document.querySelector(b).getBoundingClientRect().bottom), [wrong, box]);
+  }
+  return got;
+}
+const sameAs = (theirs, ours, what) => assert.deepEqual(theirs, Object.fromEntries(Object.keys(theirs).map((k) => [k, ours[k]])), what);
+// What a screen reader is told about a field besides its name.
+const described = (page, at) => page.locator(at).evaluate((el) => (el.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent.trim().replace(/\s+/g, " ")).filter(Boolean).join(" "));
+
 // One of Keycloak's pages, held to what Zentik's own are held to.
 async function likeZentik(page, what) {
   await page.evaluate(() => document.fonts.ready);
@@ -168,7 +220,7 @@ async function likeZentik(page, what) {
   const seen = await page.evaluate(() => {
     const small = [];
     for (const el of document.querySelectorAll("a, button, input:not([type=hidden]), [role=radio]")) {
-      const target = el.type === "checkbox" ? el.labels[0] : (el.closest(".pf-v5-c-form-control") ?? el);
+      const target = el.type === "checkbox" ? el.labels[0] : (el.closest("span.pf-v5-c-form-control, div.pf-v5-c-form-control") ?? el);
       const r = target.getBoundingClientRect();
       if (r.height && (r.height < 44 || r.width < 44)) small.push(`${el.id || el.textContent.trim()}: ${r.width} by ${r.height}`);
     }
@@ -176,6 +228,8 @@ async function likeZentik(page, what) {
   });
   assert.deepEqual(seen, { small: [], sideways: false, font: true }, what);
 }
+
+const WRONG = "What you entered does not match an account. Check it and try again.";
 
 test("Keycloak's pages look as Zentik's sign-in does, at a desk and on a phone", async () => {
   for (const viewport of [{ width: 1440, height: 1000 }, { width: 900, height: 800 }, { width: 390, height: 844 }, { width: 320, height: 640 }]) {
@@ -191,6 +245,7 @@ test("Keycloak's pages look as Zentik's sign-in does, at a desk and on a phone",
     const parts = { name: [".wordmark", "#kc-header-wrapper"], heading: ["h1", "h1"], beside: [".ftitle", ".zk-side-title"], more: [".fsay", ".zk-side-say"], link: [".more a", ".zk-more a"] };
     const here = {};
     for (const [part, [ours]] of Object.entries(parts)) here[part] = await placed(page, ours);
+    const controls = await zentiksControls(page);
     await page.getByRole("button", { name: "Sign in" }).click();
     await page.locator("#username").waitFor();
     await likeZentik(page, at);
@@ -202,6 +257,7 @@ test("Keycloak's pages look as Zentik's sign-in does, at a desk and on a phone",
       if (part === "link" || (viewport.width <= 760 && (part === "beside" || part === "more"))) delete there.y, delete here[part].y;
       assert.deepEqual(there, here[part], `${at}: the ${part}`);
     }
+    sameAs(await keycloaksControls(page, "#username"), controls, `${at}: the button and a field`);
     // The keyboard starts in the first field and meets things in order.
     const stops = [];
     for (let i = 0; i < 6; i++) {
@@ -219,8 +275,8 @@ test("Keycloak's pages look as Zentik's sign-in does, at a desk and on a phone",
     await page.locator("#input-error-username").waitFor();
     await likeZentik(page, `${at}, a wrong password`);
     assert.equal(await page.title(), "Not signed in \u00b7 Zentik");
-    const said = await page.locator("#username").evaluate((el) => document.getElementById(el.getAttribute("aria-describedby"))?.textContent.trim());
-    assert.equal(said, "What you entered does not match an account. Check both fields and try again.");
+    assert.equal(await described(page, "#username"), WRONG);
+    sameAs(await keycloaksControls(page, "#username", { wrong: "#input-error-username .pf-v5-c-helper-text__item-text" }), controls, `${at}: a field that is wrong`);
     assert.deepEqual(elsewhere, [], "everything on both pages comes from the two of them");
     assert.deepEqual(errors, []);
 
@@ -234,6 +290,8 @@ test("Keycloak's pages look as Zentik's sign-in does, at a desk and on a phone",
   }
 });
 
+const SHORT = "A password needs 12 characters or more.";
+
 // The six figures an authenticator app shows for this secret now.
 function codeFor(secret, at = Date.now()) {
   const count = Buffer.alloc(8);
@@ -246,6 +304,7 @@ function codeFor(secret, at = Date.now()) {
 test("somebody just added chooses a password and sets up a second factor, on pages that look the same", async () => {
   const { page, context, errors } = await open();
   await page.goto(`${BASE}/sign-in`);
+  const controls = await zentiksControls(page);
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.locator("#username").fill("ben");
   await page.locator("#password").fill(NEW_PASSWORD);
@@ -265,6 +324,7 @@ test("somebody just added chooses a password and sets up a second factor, on pag
       await page.locator("#totp[aria-invalid=true]").waitFor();
       await likeZentik(page, "the second factor, a wrong code");
       assert.equal(await page.title(), "Not accepted: Set up your second factor \u00b7 Zentik");
+      sameAs(await keycloaksControls(page, "#totp", { wrong: "#input-error-otp-code" }), controls, "the second factor, a wrong code");
       secret = await page.locator("#totpSecret").inputValue();
       await page.getByLabel("One-time code").fill(codeFor(secret));
       await page.getByLabel("Device name").fill("phone");
@@ -273,6 +333,21 @@ test("somebody just added chooses a password and sets up a second factor, on pag
     } else {
       await likeZentik(page, "a new password");
       assert.equal(await page.title(), "Choose a new password \u00b7 Zentik");
+      // Too short: Keycloak says so under the field as it is left, and above
+      // the form once it is sent. Both times it belongs to the field.
+      const invalid = () => page.locator("#password-new").getAttribute("aria-invalid");
+      assert.deepEqual([await described(page, "#password-new"), await invalid()], ["", ""]);
+      await page.locator("#password-new").fill("short");
+      await page.locator("#password-confirm").fill("short");
+      await page.locator("#input-error-container-password-new li").waitFor();
+      assert.deepEqual([await described(page, "#password-new"), await invalid()], [SHORT, "true"]);
+      await likeZentik(page, "a new password, too short");
+      sameAs(await keycloaksControls(page, "#password-new", { wrong: "#input-error-container-password-new li" }), controls, "a new password, too short");
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.locator(".pf-v5-c-alert").waitFor();
+      assert.deepEqual([await described(page, "#password-new"), await invalid()], [SHORT, "true"]);
+      assert.equal(await page.title(), "Not accepted: Choose a new password \u00b7 Zentik");
+      await likeZentik(page, "a new password, refused as too short");
       await page.locator("#password-new").fill(mine);
       await page.locator("#password-confirm").fill("something else");
       await page.getByRole("button", { name: "Continue" }).click();
@@ -350,6 +425,83 @@ test("somebody just added chooses a password and sets up a second factor, on pag
   await page.waitForURL(`${BASE}/start`);
   assert.ok((await cookiesOf(context))[SESSION], "the second device's code is taken");
   assert.deepEqual(errors, []);
+  await context.close();
+});
+
+// The administrator may leave out a name and an email. Keycloak then asks for
+// them, with the empty fields marked as wrong from the start.
+test("somebody added with only a username is asked for the rest, and told of no mistake they did not make", async () => {
+  const { page, context, errors } = await open();
+  await page.goto(`${BASE}/sign-in`);
+  const controls = await zentiksControls(page);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.locator("#username").fill("cal");
+  await page.locator("#password").fill(NEW_PASSWORD);
+  await page.locator("#kc-login").click();
+  for (const field of ["#password-new", "#password-confirm"]) await page.locator(field).fill(`${NEW_PASSWORD}-cal`);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.locator("#kc-update-profile-form").waitFor();
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await likeZentik(page, `the rest of an account, ${width} wide`);
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  assert.equal(await page.title(), "Not finished: Your name and email \u00b7 Zentik");
+  assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Your name and email");
+  assert.deepEqual(await Promise.all(["#email", "#firstName", "#lastName"].map((at) => described(page, at))), Array(3).fill("Fill this in."));
+  sameAs(await keycloaksControls(page, "#email", { wrong: "#input-error-email .pf-v5-c-helper-text__item-text" }), controls, "the rest of an account");
+  await page.getByLabel("Email").fill("cal");
+  await page.getByLabel("First name").fill("Cal");
+  await page.getByLabel("Last name").fill("Osei");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByText("That is not an email address.").waitFor();
+  assert.equal(await described(page, "#email"), "That is not an email address.");
+  assert.equal(await page.title(), "Not finished: Your name and email \u00b7 Zentik");
+  await page.getByLabel("Email").fill("cal@example.com");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.waitForURL(`${BASE}/start`);
+  assert.equal(claimsOf((await cookiesOf(context))[SESSION].value).name, "Cal Osei");
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("somebody asked for their password again sees whose it is, and in words how to be someone else", async () => {
+  const { page, context } = await open();
+  await page.goto(`${BASE}/sign-in`);
+  await signInAtKeycloak(page);
+  await page.waitForURL(`${BASE}/start`);
+  await page.goto(signInRequest({ prompt: "login" }).url);
+  await page.locator("#kc-attempted-username").waitFor();
+  assert.equal(await page.locator("#kc-attempted-username").inputValue(), "ana");
+  assert.equal(await page.locator("#username:visible").count(), 0, "the password is the only field");
+  await page.getByText("Enter your password again before you go on.").waitFor();
+  // Once: two in a row would have Keycloak hold ana's sign-ins for a minute.
+  await page.locator("#password").fill("not a password");
+  await page.locator("#kc-login").click();
+  await page.getByText(WRONG).waitFor();
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await likeZentik(page, `asked again, ${width} wide`);
+    // The words are on the page, whole, and inside the button.
+    const seen = await page.locator("#reset-login").evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el.querySelector(".kc-tooltip-text"));
+      const [words, button] = [range.getBoundingClientRect(), el.getBoundingClientRect()];
+      const look = getComputedStyle(el.querySelector(".kc-tooltip-text"));
+      return { text: el.innerText.trim(), shown: look.visibility === "visible" && look.opacity === "1" && words.width > 100, inside: words.left >= button.left && words.right <= button.right && words.top >= button.top && words.bottom <= button.bottom };
+    });
+    assert.deepEqual(seen, { text: "Sign in as someone else", shown: true, inside: true }, `${width} wide`);
+    const [whose, way] = [await placed(page, ".pf-v5-c-form-control:has(> #kc-attempted-username)"), await placed(page, "#reset-login")];
+    assert.ok(way.x === whose.x || way.y === whose.y, "the way out lines up with the name");
+  }
+  await page.getByRole("button", { name: "Sign in as someone else" }).click();
+  await page.locator("#username").waitFor();
+  assert.equal(await page.locator("#kc-attempted-username").count(), 0);
+  // Signing in, which also clears the count of wrong passwords.
+  await page.locator("#username").fill("ana");
+  await page.locator("#password").fill(PASSWORD);
+  await page.locator("#kc-login").click();
+  await page.waitForURL((url) => url.href.startsWith(BASE));
   await context.close();
 });
 

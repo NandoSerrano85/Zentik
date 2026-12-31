@@ -7,19 +7,19 @@
   font-family: "Fira Sans";
   font-weight: 400;
   font-display: swap;
-  src: url("../fonts/fira-sans-latin-400-normal.woff2") format("woff2");
+  src: url("../fonts/fira-sans-latin-400-normal.woff2?v=3e38d8c01fe9") format("woff2");
 }
 @font-face {
   font-family: "Fira Sans";
   font-weight: 500;
   font-display: swap;
-  src: url("../fonts/fira-sans-latin-500-normal.woff2") format("woff2");
+  src: url("../fonts/fira-sans-latin-500-normal.woff2?v=88d3e420adee") format("woff2");
 }
 @font-face {
   font-family: "Fira Sans";
   font-weight: 600;
   font-display: swap;
-  src: url("../fonts/fira-sans-latin-600-normal.woff2") format("woff2");
+  src: url("../fonts/fira-sans-latin-600-normal.woff2?v=55e09735e30d") format("woff2");
 }
 
 :root {
@@ -69,6 +69,7 @@
   color: var(--ink);
   font-family: var(--sans);
   font-size: var(--fs);
+  font-variant-numeric: tabular-nums lining-nums;
   line-height: 1.45;
 }
 :focus-visible {
@@ -210,7 +211,8 @@
 .login-pf a:not(.pf-v5-c-button):hover {
   text-decoration-thickness: 2px;
 }
-.instruction {
+.instruction,
+.pf-v5-c-login__main-body .subtitle {
   margin: 6px 0 0;
   max-width: 64ch;
 }
@@ -229,6 +231,18 @@
 .pf-v5-c-form__group-label {
   padding: 0 0 6px !important;
 }
+/* The page that sets up a second factor has no such box around its labels, nor
+   one around what is wrong with a field. */
+.pf-v5-c-form__group > .pf-v5-c-form__label {
+  padding-bottom: 6px;
+}
+.pf-v5-c-form__group > .pf-v5-c-helper-text__item-text {
+  display: block;
+  margin-top: 6px;
+}
+.pf-v5-c-form__label {
+  display: block;
+}
 .pf-v5-c-form__label,
 .pf-v5-c-form__label-text {
   color: var(--ink);
@@ -246,12 +260,14 @@
   background: var(--paper);
   color: var(--ink);
   font-size: var(--fs);
+  line-height: 1.45;
 }
 .pf-v5-c-form-control::before,
 .pf-v5-c-form-control::after {
   border: 0 !important;
 }
-.pf-v5-c-form-control.pf-m-error {
+.pf-v5-c-form-control.pf-m-error,
+.pf-v5-c-form-control:has(> input[aria-invalid="true"]) {
   border-color: var(--blocked);
 }
 .pf-v5-c-form-control.pf-m-readonly {
@@ -272,6 +288,9 @@
 .pf-v5-c-input-group {
   gap: 8px;
 }
+.pf-v5-c-input-group > * {
+  margin: 0;
+}
 .pf-v5-c-input-group .pf-v5-c-button.pf-m-control {
   min-width: 44px;
   min-height: 44px;
@@ -286,10 +305,18 @@
 .pf-v5-c-button.pf-m-control::after {
   border: 0 !important;
 }
-.pf-v5-c-helper-text__item-text,
-.pf-v5-c-helper-text__item.pf-m-error .pf-v5-c-helper-text__item-text {
-  font-size: var(--fs);
+/* Under a password there is always an empty one of these. */
+.pf-v5-c-form__helper-text {
+  margin: 0;
 }
+[id^="input-error-container-"] > .pf-v5-c-form__helper-text {
+  margin-top: 6px;
+}
+.pf-v5-c-helper-text__item-text {
+  font-size: var(--fs);
+  line-height: 1.45;
+}
+.pf-v5-c-helper-text__item-text.pf-m-error,
 .pf-v5-c-helper-text__item.pf-m-error .pf-v5-c-helper-text__item-text {
   color: var(--blocked);
   font-weight: 500;
@@ -333,6 +360,7 @@ label.pf-v5-c-check {
 .pf-v5-c-button {
   font-family: var(--sans);
   font-size: var(--fs);
+  line-height: 1.45;
 }
 .pf-v5-c-button.pf-m-primary,
 .pf-v5-c-button.pf-m-secondary {
@@ -365,6 +393,10 @@ label.pf-v5-c-check {
 .pf-v5-c-button.pf-m-primary::after,
 .pf-v5-c-button.pf-m-secondary::after {
   border: 0;
+}
+.pf-v5-c-button.pf-m-primary:active,
+.pf-v5-c-button.pf-m-secondary:active {
+  transform: translateY(1px);
 }
 /* Not to be pressed yet: no fill, and an edge that says so without colour. */
 .pf-v5-c-button.pf-m-primary:disabled,
@@ -534,7 +566,21 @@ div:has(> #kcRecoveryCodesConfirmationCheck) {
   overflow-wrap: anywhere;
 }
 
-.kc-login-tooltip .kc-tooltip-text {
+/* The way out beside a username that is already chosen. Keycloak draws two
+   turning arrows and explains them only to a mouse; here it is its words. */
+.pf-v5-c-input-group:has(> * > #reset-login) {
+  flex-wrap: wrap;
+}
+.pf-v5-c-input-group:has(> * > #reset-login) > .pf-m-fill {
+  flex: 1 1 180px;
+}
+#reset-login > i {
+  display: none;
+}
+#reset-login .kc-tooltip-text {
+  all: unset;
+}
+#reset-login .kc-tooltip-text::after {
   display: none;
 }
 #kc-totp-settings {

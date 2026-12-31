@@ -16,6 +16,20 @@ document.addEventListener("DOMContentLoaded", () => {
     const why = field.closest(".pf-v5-c-form__group")?.querySelector('[id^="input-error-"]:not([id^="input-error-container"])');
     if (why) field.setAttribute("aria-describedby", why.id);
   }
+  // Except for a new password: what Keycloak refuses it for is said above the
+  // form, and what its own check finds as somebody leaves the field appears
+  // under it later.
+  const fresh = byId("kc-passwd-update-form") && byId("password-new");
+  const under = byId("input-error-container-password-new");
+  if (fresh && under) {
+    const above = document.querySelector(".pf-v5-c-alert.pf-m-danger .pf-v5-c-alert__title");
+    if (above) {
+      above.id ||= "zk-refused";
+      fresh.setAttribute("aria-invalid", "true");
+    }
+    fresh.setAttribute("aria-describedby", above ? `${under.id} ${above.id}` : under.id);
+    new MutationObserver(() => fresh.setAttribute("aria-invalid", String(under.textContent.trim() !== ""))).observe(under, { childList: true });
+  }
 
   // Somebody with two authenticator apps chooses one by its tile, which
   // answers only a mouse and does not show which is chosen. These are radio
@@ -61,5 +75,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const head = byId("kc-otp-login-form") ? "Enter your code" : byId("kc-page-title")?.textContent.trim();
   const wrong = document.querySelector('input[aria-invalid="true"], .pf-v5-c-alert.pf-m-danger');
   const signingIn = byId("kc-form-login") || byId("kc-otp-login-form");
-  if (head) document.title = `${wrong ? (signingIn ? "Not signed in" : `Not accepted: ${head}`) : head} \u00b7 Zentik`;
+  // Somebody added without a name or an email is shown those fields marked as
+  // wrong before they have entered anything, so nothing was refused yet.
+  const refused = byId("kc-update-profile-form") ? "Not finished" : "Not accepted";
+  if (head) document.title = `${wrong ? (signingIn ? "Not signed in" : `${refused}: ${head}`) : head} \u00b7 Zentik`;
 });

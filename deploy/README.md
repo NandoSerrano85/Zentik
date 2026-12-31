@@ -261,9 +261,11 @@ sign-in was not: nobody is in the realm yet.
    Login theme to `zentik`, and save. The next page Keycloak shows has it. A
    realm made since has it from its file. To go back, set Login theme to
    `keycloak.v2`.
-3. Add people under the realm `zentik`: Users, then Add user, then set a
-   password under Credentials. There is no self sign-up and no password
-   reset by email.
+3. Add people under the realm `zentik`: Users, then Add user, with an email,
+   a first name and a last name, then set a password under Credentials.
+   Zentik shows the person by that name. Whoever is added without them is
+   asked for them at their first sign-in. There is no self sign-up and no
+   password reset by email.
 4. Follow "The first sign-in on a new deployment" in
    [web/README.md](../web/README.md).
 
@@ -312,9 +314,9 @@ sign-in was not: nobody is in the realm yet.
   person in the realm can open (`/realms/zentik/account`), keep Keycloak's
   look. An image from before the theme, under a realm that names it, still
   signs people in, in Keycloak's own look, and its log says `Failed to find
-  LOGIN theme zentik, using built-in themes`. Browsers keep the stylesheet
-  and the script for 30 days, so each is asked for by an address that changes
-  with it (`theme.properties`). The address
+  LOGIN theme zentik, using built-in themes`. Browsers keep the stylesheet,
+  the script and the fonts for 30 days, so each is asked for by an address
+  that changes with it. The address
   bar still changes to Keycloak's address: one name for both, such as
   `app.` and `id.` in front of it, needs a domain.
 - **Order.** On a first deployment the tracker fails to start until prepare

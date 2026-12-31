@@ -31,9 +31,15 @@ test("Keycloak's pages use the values this app's stylesheet does", () => {
     assert.ok(here.length > 0, `--${name} is not one of this app's`);
     assert.deepEqual(there, here.slice(0, there.length), `--${name}`);
   }
-  // A colour is a token or it is not there.
-  const body = css.slice(css.indexOf("}", css.indexOf(":root")));
-  assert.deepEqual(body.match(/#[0-9a-f]{3,8}\b(?=[;\s,)])|\brgba?\(|\bhsla?\(/gi) ?? [], []);
+  // A colour is one of those tokens or it is not there, in whatever way it is
+  // written: what can hold one holds a token, a size or one of these words.
+  const plain = new Set(["none", "transparent", "solid", "dashed", "inset", "no-repeat", "linear-gradient", "min", "underline", "unset", "graytext", "!important", "light"]);
+  const rules = css.replace(/\/\*[^]*?\*\//g, "").replace(/^\s*--(?!pf-)[a-z0-9-]+:[^;]+;/gm, "");
+  const odd = [...rules.matchAll(/(?<=[{;]\s*)([a-z-][a-z0-9-]*)\s*:\s*([^;{}]+)(?=[;}])/gi)]
+    .filter(([, name]) => /^--|color|background|border|outline|shadow|fill|stroke|filter|blend|decoration|emphasis|image|mask|^content$|^all$/i.test(name!))
+    .filter(([, , value]) => value!.replace(/var\(--[a-z0-9-]+\)/g, " ").replace(/"[^"]*"/g, (text) => (text === '""' ? " " : text)).split(/[\s,()/]+/).some((word) => word && !/^-?[\d.]+(px|%|em)?$/.test(word) && !plain.has(word.toLowerCase())))
+    .map(([, name, value]) => `${name}: ${value}`);
+  assert.deepEqual(odd, []);
   assert.doesNotMatch(css, /amber/, "amber means a person is needed, and nothing here is that");
 });
 
@@ -43,8 +49,12 @@ test("Keycloak's pages use this app's typeface, from the same files", () => {
   const pack = new URL("../node_modules/@fontsource/fira-sans/", import.meta.url);
   for (const f of files) {
     assert.ok(readFileSync(`${theme}resources/fonts/${f}`).equals(readFileSync(new URL(`files/${f}`, pack))), f);
-    assert.ok(css.includes(`url("../fonts/${f}")`), `${f} is not used`);
   }
+  // These are all the stylesheet loads, each at an address that changes with
+  // the file: browsers keep them for 30 days too.
+  const marked = files.map((f) => `url("../fonts/${f}?v=${createHash("sha256").update(readFileSync(`${theme}resources/fonts/${f}`)).digest("hex").slice(0, 12)}")`);
+  assert.deepEqual(css.match(/url\([^)]*\)/gi), marked, "zentik.css: if the typeface was updated on purpose, write each file's new ?v= there");
+  assert.doesNotMatch(css, /@import|image-set|src\(/i);
   assert.equal(read("resources/fonts/LICENSE"), readFileSync(new URL("LICENSE", pack), "utf8"));
 });
 
@@ -68,7 +78,7 @@ test("the words beside Keycloak's pages are those beside this app's sign-in", ()
 test("the theme holds no copy of a page of Keycloak's, and loads nothing from elsewhere", () => {
   const files = readdirSync(theme, { recursive: true, encoding: "utf8" }).map((f) => f.replaceAll("\\", "/")).filter((f) => /\.[a-z0-9]+$/.test(f) && !f.endsWith(".woff2"));
   assert.deepEqual(files.sort(), ["footer.ftl", "messages/messages_en.properties", "resources/css/zentik.css", "resources/js/zentik.js", "theme.properties"]);
-  for (const f of files) assert.doesNotMatch(read(f), /(https?:)?\/\/[a-z0-9-]+\.[a-z]/i, f);
+  for (const f of files) assert.doesNotMatch(read(f), /\/\/\S|https?:/i, f);
   // Every setting, whole: another script, a stylesheet from somewhere else or
   // another address to link to is a change to this list. Browsers keep these
   // files for 30 days, so a new one needs a new address; and the script runs
@@ -86,7 +96,7 @@ test("the theme holds no copy of a page of Keycloak's, and loads nothing from el
   assert.deepEqual([...read("footer.ftl").matchAll(/href="([^"]*)"/g)].map((m) => m[1]).sort(), ["", "register", "sign-in"].map((p) => `\${properties.zentikUrl}/${p}`));
   // This finds an honest mistake. It cannot prove that a script sends
   // nothing; that takes somebody reading the script, which its ?v= asks for.
-  assert.doesNotMatch(read("resources/js/zentik.js"), /\.value\b|fetch|XMLHttp|sendBeacon|submit|cookie|Storage|innerHTML|import|\.src\b|\.href\b|location|window\.open/, "the script has no use for these");
+  assert.doesNotMatch(read("resources/js/zentik.js"), /\.value\b|fetch|XMLHttp|sendBeacon|submit|cookie|Storage|innerHTML|import|\.src\b|\.href\b|location|window\.open|\.style\b/, "the script has no use for these");
 });
 
 // scripts/e2e-keycloak.sh asks the same of Keycloak's own file, so that one
@@ -98,6 +108,13 @@ test("an account that is locked, for a while or for good, looks the same as a wr
     assert.equal(messages[`account${how}DisabledMessage`], messages.invalidUserMessage);
     assert.equal(messages[`account${how}DisabledMessageTotp`], messages.invalidTotpMessage);
   }
+});
+
+// Keycloak reads a lone ' as the start of a quotation and drops it, so that
+// "didn't" is shown as "didnt".
+test("no message holds an apostrophe that would vanish", () => {
+  assert.ok(Object.keys(messages).length > 40);
+  for (const [key, text] of Object.entries(messages)) assert.doesNotMatch(text.replaceAll("''", ""), /'/, `${key}: write '' for '`);
 });
 
 test("a new realm is given the theme", () => {

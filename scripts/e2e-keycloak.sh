@@ -171,6 +171,10 @@ admin create users -r zentik -s username=ben -s enabled=true -s firstName=Ben -s
 ben="$(kcadm get users -r zentik -q exact=true -q username=ben --fields id --format csv --noquotes 2>>"$work/kcadm.log")"
 printf '{"type":"password","temporary":true,"value":"%s"}' "$ZENTIK_E2E_KC_NEW_PASSWORD" >"$work/new.json"
 admin update "users/$ben/reset-password" -r zentik -n -f "$work/new.json"
+# And one of whom only a username was given.
+admin create users -r zentik -s username=cal -s enabled=true
+cal="$(kcadm get users -r zentik -q exact=true -q username=cal --fields id --format csv --noquotes 2>>"$work/kcadm.log")"
+admin update "users/$cal/reset-password" -r zentik -n -f "$work/new.json"
 export ZENTIK_E2E_KC_OTHER_ID="another-application"
 ZENTIK_E2E_KC_OTHER_SECRET="$(random 32)"
 export ZENTIK_E2E_KC_OTHER_SECRET

@@ -244,6 +244,9 @@ SHORT="$(random 5)a" kc -e SHORT -e ZENTIK_E2E_KC_PASSWORD -e ZENTIK_E2E_KC_NEW_
   ben="$(kcadm get users -r zentik -q exact=true -q username=ben --fields id --format csv --noquotes)"
   printf "{\"type\":\"password\",\"temporary\":true,\"value\":\"%s\"}" "$ZENTIK_E2E_KC_NEW_PASSWORD" >/tmp/new.json
   kcadm update "users/$ben/reset-password" -r zentik -n -f /tmp/new.json
+  kcadm create users -r zentik -s username=cal -s enabled=true
+  cal="$(kcadm get users -r zentik -q exact=true -q username=cal --fields id --format csv --noquotes)"
+  kcadm update "users/$cal/reset-password" -r zentik -n -f /tmp/new.json
   printf "{\"clientId\":\"%s\",\"protocol\":\"openid-connect\",\"enabled\":true,\"publicClient\":false,\"secret\":\"%s\",\"standardFlowEnabled\":false,\"serviceAccountsEnabled\":true,\"protocolMappers\":[{\"name\":\"api\",\"protocol\":\"openid-connect\",\"protocolMapper\":\"oidc-audience-mapper\",\"config\":{\"included.custom.audience\":\"%s\",\"access.token.claim\":\"true\"}}]}" \
     "$ZENTIK_E2E_KC_OTHER_ID" "$ZENTIK_E2E_KC_OTHER_SECRET" "$ZENTIK_OIDC_AUDIENCE" >/tmp/other.json
   kcadm create clients -r zentik -f /tmp/other.json

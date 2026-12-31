@@ -183,8 +183,9 @@ a project, so a person meets the product's shape before they are in it.
   Tab key is the way in.
 - **Keycloak's pages** (password, new password, second factor, errors) are the same two
   sheets, words and controls, from the theme in `deploy/keycloak/theme`. The password is
-  typed there and never in Zentik. A change to a colour, a size or the words here is made
-  there too; a test fails until it is.
+  typed there and never in Zentik. The colours, the type sizes, the words beside the
+  form, and how the heading, the main button, a label, a field and an error are drawn are
+  the same in both; a test fails until a change to one is made to the other.
 - **Front page:** the first screen is the two sheets again. What Zentik is, in a display
   line and one sentence, is on the ground with the one primary button. One example of a
   proposed change is on paper beside it, drawn with the real change block and labelled
