@@ -47,8 +47,19 @@ nothing to configure.
 - An agent holds one issue at a time on a 30-minute claim that renews as it works.
 - A proposal that nobody answers expires after 72 hours.
 - "Needs you" counts only what the person looking can act on, by the owner's
-  decision of 30 December 2026. Anyone answers a question; only an approver
-  decides a change, and others see it listed as waiting for one.
+  decision of 30 December 2026. Anyone who may edit answers a question; only
+  an approver decides a change, and others see it listed as waiting for one.
+- A person has one role in a workspace, by the owner's decision of 30 December
+  2026: a viewer reads; a member also writes, edits and comments; an approver
+  also decides what agents propose; an owner also manages people, projects and
+  GitHub. There are four roles and no way to make another.
+- A person opens every project in the workspace or the ones an owner chose for
+  them, and changes between them from the project's name. What they cannot open
+  is not named anywhere: not in the list, in Find, in "Needs you", in what
+  blocks an issue or in its history. An issue that waits on hidden work says
+  that it does. Agents are held to projects in the same way.
+- Owners manage this on a People page. Nobody is removed: access ends, what
+  they wrote keeps their name, and access can be given back.
 - Merging stays in GitHub; a merged pull request moves its issue to Done.
 
 ## Capabilities and Constraints

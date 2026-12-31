@@ -223,6 +223,11 @@ in [the design doc](docs/design-doc.md#data-the-tracker-stores).
   provider, rule by rule, and against a real Keycloak set up from
   `deploy/keycloak/zentik-realm.json`. **Not yet run as a deployment.** See
   [web/README.md](web/README.md#sign-in-through-a-provider)
+- [x] Roles and project access: a person is a viewer, member, approver or
+  owner, and opens every project or the ones an owner chose. An owner manages
+  this on the People page; a person with more than one project changes
+  between them from the project's name. The database holds the rules
+  ([how](tracker/README.md#who-may-do-and-open-what))
 - [ ] Dark theme
 - [ ] Loading and offline states beyond a plain message
 - [ ] Command menu
@@ -248,7 +253,8 @@ What people can do today: write an issue, move it between the five statuses,
 set its priority and who holds it, mark it blocked by another issue, tick its
 criteria, comment, and read every change as a removed and an added line;
 approve or reject what an agent proposed, answer its question, and take an
-issue back from it.
+issue back from it. An owner also adds people, sets what each may do and open,
+ends their access, and adds projects.
 
 ## Run it
 
@@ -325,7 +331,8 @@ runs the swarm, not something a test does.
    no approver in the tracker, so this rule is what keeps an agent from
    finishing work nobody reviewed.
 2. Add each agent of the swarm as a member, with a subject of its own
-   (`tracker add-member --kind agent`), and give the same subject to the MCP
+   (`tracker add-member --kind agent --projects CHK`, naming the projects its
+   work needs and no more), and give the same subject to the MCP
    server that runs for it. One agent holds one issue; a swarm of five needs
    five members.
 3. Link the project to its repository and add the webhook
@@ -487,7 +494,7 @@ deploy/                           what a deployment runs: an image each for the 
                                   app and Keycloak, how Keycloak is set up, and a stack that
                                   proves them together on one machine
 tracker/                          the tracker API, in Go
-  cmd/tracker/                    the program: migrate, prepare, serve, add-member, seed-sample
+  cmd/tracker/                    the program: migrate, prepare, serve, add-member, set-access, seed-sample
   internal/domain/                issues, statuses, changes and their rules; no I/O
   internal/app/                   what a person can do, each inside one transaction
   internal/ports/                 what the application needs from outside
@@ -495,7 +502,8 @@ tracker/                          the tracker API, in Go
 web/                              the web app, in Next.js
   app/                            pages, sign-in, the proxies that carry the session to the API
                                   and to the MCP server's approval service
-  components/                     the list, the issue page, a waiting change, write an issue, import
+  components/                     the list, the issue page, a waiting change, write an issue, import,
+                                  the People page
   lib/                            wording, history and list logic, with unit tests in test/
   e2e/                            keyboard and accessibility checks in a real browser;
                                   e2e/oidc/ signs in through a stand-in provider
@@ -556,6 +564,25 @@ be changed.
 - No single-key shortcuts. Every action is reached with Tab, Enter, Space,
   the arrow keys and Escape.
 
+**Decisions taken while building roles and access**
+
+The owner asked for four roles, projects chosen per person, and a People
+page. These are the smaller choices made on the way.
+
+- The first person who can sign in to a workspace from before roles becomes
+  its owner, approvers stay approvers, and everyone keeps every project.
+- An owner opens every project. Otherwise they could hide one from
+  themselves and have nobody to ask.
+- Everybody's name is shown to everybody in the workspace, because history
+  and "Held by" name people. A hidden project's name is not.
+- An issue held by somebody whose access ended stays in their name, and says
+  so, until a person hands it on. One held by an agent goes back to Ready.
+- A viewer cannot hold an issue, nor can somebody who does not open its
+  project.
+- An agent is added by a command, because its subject is made beside the MCP
+  server's settings. An owner changes its projects and ends its access on the
+  People page.
+
 **One change to the design system**
 
 A text field's border was `rule-strong`, which is 2.65 to 1 on paper. WCAG
@@ -595,7 +622,14 @@ check tests text only.
   see nothing of any other workspace. Who may have an account is the
   provider's setting, not Zentik's.
 - **Adding a person to a workspace needs their identifier from the
-  provider**, typed into `tracker add-member`. There is no screen for it.
+  provider.** They sign in once, Zentik shows it to them, and an owner puts
+  it on the People page. No email is sent: Zentik sends none.
+- **Which projects somebody opens rests on one layer, the database.** The
+  program asks for a project and the database answers as if a hidden one were
+  not there. Between two workspaces there are three layers. A superuser's
+  login would get past it, and the tracker does not start on one.
+- **What somebody has read, they keep.** Ending access or taking a project
+  away stops the next request, not what is already on their screen.
 - **Nothing checks this repository against the MCP server's.** The tracker's
   routes and field names are pinned by a test here
   (`tracker/internal/adapters/httpapi/contract_test.go`), so a change is
@@ -614,7 +648,7 @@ Node 18 or newer, no install step. See [prototype/README.md](prototype/README.md
 
 | Decision | Recommendation | Why it matters |
 | --- | --- | --- |
-| Can anyone on the team approve, or only named people? | Named people; everyone else sees the item without the buttons. **Built this way.** Whoever makes a workspace is an approver; others are named with `tracker add-member --approver` | It changes the approval screen and the permission model |
+| Can anyone on the team approve, or only named people? | Named people; everyone else sees the item without the buttons. **Built this way.** Whoever makes a workspace is its owner; an owner gives others the role Approver on the People page. An approver decides only changes in projects they can open | It changes the approval screen and the permission model |
 | How does the MCP server prove itself to the tracker? | **Built, not settled:** one long secret the MCP server holds; the tracker stores only its hash. Replace it with the MCP server's own login once a sign-in provider is chosen | Whoever holds it can act as any agent in any workspace, though still cannot write a risky change without an approver's own token |
 | Where does the Go MCP server's code live? | **Built this way:** in its own repository; this one pins a commit and builds it for tests | The server also fronts ServiceNow, Jira and Zendesk, and has its own releases and threat model |
 | Can agents merge their own pull requests? | No, until phase 3 passes | Merging moves an issue to Done, so an agent that can merge can finish work nobody reviewed |

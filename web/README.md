@@ -4,11 +4,12 @@ What people use: the list of work beside the open issue. Next.js, in the
 Review design from [DESIGN.md](../DESIGN.md).
 
 Built so far: the list with find, the issue page, the approval inbox, write
-an issue, import from Jira, first run and sign in.
+an issue, import from Jira, the People page, first run and sign in.
 
 The top of the list is what waits on a person: changes agents proposed and
 questions they asked. Someone who is not an approver finds the changes apart,
-under "Waiting for an approver", and only the questions under "Needs you".
+under "Waiting for an approver", and only the questions under "Needs you"; a
+viewer finds nothing there.
 What waits is the only place amber appears, apart from the front page's
 labelled example. When nothing waits on them it says "Nothing needs you";
 when the approval service cannot be reached it says so, and never "nothing".
@@ -22,7 +23,10 @@ app/api/a/            the same for the approval inbox: list, approve one, reject
 app/register/         the page about accounts: nobody can register, and it takes nothing in
 app/healthz/          says the app is up, for the hosting platform
 components/           Workbench (both panes and all state), IssueList, IssuePane, ChangePane, NewIssuePane, ImportPane
+components/PeopleDesk.tsx  who is here, and what each may do and open. For owners
+components/ProjectSwitcher.tsx  the project's name, and the other projects this person opens
 components/Front.tsx  the shell of every page outside a project; Landing.tsx is the front page
+lib/access.ts         roles in words, who can hold an issue, and the history of access
 lib/format.ts         wording: statuses, button names, times
 lib/history.ts        turns a stored change into the sentence and lines shown
 lib/proposals.ts      turns a stored proposal into its heading, lines and the name of its button
@@ -42,6 +46,18 @@ A decision on a proposal is the one exception: pressing the button shows at
 once that it was sent, and "Applied" only when the server says so. The
 server may find the proposal void, and the screen must not have claimed
 otherwise.
+
+A change of access waits the same way: the People page says that somebody's
+access ended only once the tracker has ended it.
+
+### Roles on the screen
+
+The tracker decides what a person may do and which projects they open, and
+sends them nothing about a project they cannot. The screen only leaves out
+what would be refused: a viewer has no field, button or form that changes
+anything, "People" and "Add a project" are an owner's, and an issue is
+offered only to people who can work in its project. Leaving a control out is
+never what keeps somebody from something.
 
 ### What an approver is shown
 
@@ -292,7 +308,7 @@ from plain http, even on this machine, cannot hold the session.
 | Start the tracker | It starts | It names the setting that is wrong. "read the provider's configuration" means `ZENTIK_OIDC_ISSUER` is not the provider's address exactly as it writes it: Keycloak's has no slash at the end |
 | Open `/sign-in` | One "Sign in" button | "Sign-in is set up wrongly": the reason is in this app's log, once |
 | Press it | The provider's own sign-in page | "not set up to work together": this app's log names what the provider's description of itself lacks, such as `end_session_endpoint`. An error page at the provider: the callback address is not allowed there |
-| Sign in there | The set-up page, or a workspace | "not set up to work together": this app's log says whether the token was opaque (no API with that identifier), too long, or lasts over 12 hours. "did not accept it": the **tracker's** log says why, in one line beginning "a sign-in token was refused": the audience or issuer, the lifetime, the clock, or `azp` |
+| Sign in there | The set-up page, with your sign-in identifier at its foot, or a workspace | "not set up to work together": this app's log says whether the token was opaque (no API with that identifier), too long, or lasts over 12 hours. "did not accept it": the **tracker's** log says why, in one line beginning "a sign-in token was refused": the audience or issuer, the lifetime, the clock, or `azp` |
 | Make a workspace | The workspace opens, and shows your name as the provider has it | "did not say what to call you": the provider's user-info gave no name. An email address in place of a name: that is what the account holds |
 | Sign out | The provider's sign-out, then `/sign-in` | An error page at the provider: the sign-out address is not allowed there. A page asking you to confirm: the provider did not take the ID token as proof |
 | Press "Sign in" again | The provider asks who you are | You are let in without being asked: the provider did not end its session, and a shared computer is not safe to leave |
@@ -350,8 +366,10 @@ instructions for agents in this repository are ones its owner wrote.
 
 `/` shows what Zentik is to someone who is not signed in, or whose session
 has ended. Someone signed in goes to their project, or to first run if they
-have none; an agent's login is shown the same page with a line that says why
-it is refused. `/sign-in` is the way in. `/register` says that
+are in no team, where they also find the identifier an owner needs to add
+them. In a team with no project open to them they are told whom to ask. An
+agent's login is shown the same page with a line that says why it is
+refused. `/sign-in` is the way in. `/register` says that
 accounts are opened by hand for now.
 
 - For someone with no session, the front page and `/register` read nothing
@@ -405,6 +423,10 @@ starts. CI runs it on every pull request.
   with key presses alone, then approve, reject with a note, answer and take
   back the same way; a change paints within 100 ms; on a phone, one pane at
   a time and every control of the inbox 44 px or more.
+- `e2e/people.spec.mjs`: an owner adds somebody who opens one project of two,
+  and nothing in the pages they are sent names the other, in text, address
+  or data; a viewer is offered no change; an issue is offered only to people
+  who can work on it.
 - `e2e/a11y.spec.mjs`: axe-core finds no WCAG 2.2 AA violations on any
   screen or state, at desktop, tablet and phone widths; and with nothing
   waiting, nothing on the page is amber.
