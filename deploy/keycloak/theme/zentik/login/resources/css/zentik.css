@@ -1,0 +1,668 @@
+/* Zentik's sheets on Keycloak's pages: words on the ground at the left, the
+   one thing to do on paper at the right, under the same one-line header.
+   DESIGN.md is the authority and web/app/globals.css its other half;
+   web/test/keycloak-theme.test.ts holds the two to the same values. */
+
+/* Letters are fetched as they are needed: the second file of each weight has
+   those of Łukasz and Dvořák. Other scripts are drawn in the device's font. */
+@font-face {
+  font-family: "Fira Sans";
+  font-weight: 400;
+  font-display: swap;
+  src: url("../fonts/fira-sans-latin-400-normal.woff2?v=3e38d8c01fe9") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Fira Sans";
+  font-weight: 400;
+  font-display: swap;
+  src: url("../fonts/fira-sans-latin-ext-400-normal.woff2?v=ed4d0b738d93") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Fira Sans";
+  font-weight: 500;
+  font-display: swap;
+  src: url("../fonts/fira-sans-latin-500-normal.woff2?v=88d3e420adee") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Fira Sans";
+  font-weight: 500;
+  font-display: swap;
+  src: url("../fonts/fira-sans-latin-ext-500-normal.woff2?v=630d057d7260") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Fira Sans";
+  font-weight: 600;
+  font-display: swap;
+  src: url("../fonts/fira-sans-latin-600-normal.woff2?v=55e09735e30d") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Fira Sans";
+  font-weight: 600;
+  font-display: swap;
+  src: url("../fonts/fira-sans-latin-ext-600-normal.woff2?v=8d1b17f77319") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+:root {
+  color-scheme: light;
+  --ground: #e8ebe2;
+  --paper: #fcfdfb;
+  --band: #f2f4ed;
+  --rule: #d2d7ca;
+  --rule-strong: #98a08f;
+  --rule-control: #79836f;
+  --ink: #172015;
+  --ink-2: #4a5546;
+  --action-hover: #2e3c2a;
+  --blocked: #a3211a;
+  --focus: #0b57d0;
+  --sans: "Fira Sans", "Segoe UI", Helvetica, Arial, sans-serif;
+  --fs: 14px;
+  --fs-lg: 15px;
+  --fs-head: 24px;
+  --front-x: 40px;
+
+  /* What Keycloak's own components read. */
+  --pf-v5-global--FontFamily--text: var(--sans);
+  --pf-v5-global--FontFamily--heading: var(--sans);
+  --pf-v5-global--Color--100: var(--ink);
+  --pf-v5-global--Color--200: var(--ink-2);
+  --pf-v5-global--link--Color: var(--ink);
+  --pf-v5-global--link--Color--hover: var(--ink);
+  --pf-v5-global--danger-color--100: var(--blocked);
+  --pf-v5-global--danger-color--200: var(--blocked);
+  --pf-v5-global--BorderColor--100: var(--rule-control);
+  --pf-v5-global--BorderRadius--sm: 3px;
+}
+@media (max-width: 760px) {
+  :root {
+    --fs: 16px;
+    --fs-lg: 17px;
+    --fs-head: 22px;
+    --front-x: 16px;
+  }
+}
+
+.login-pf body {
+  height: auto;
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: var(--fs);
+  font-variant-numeric: tabular-nums lining-nums;
+  line-height: 1.45;
+}
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* The page: header, then the two sheets to the foot of the window. */
+.pf-v5-c-login {
+  display: block;
+  min-height: 0;
+  padding: 0;
+  background: none;
+}
+.pf-v5-c-login__container {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  min-height: 100vh;
+  min-height: 100dvh;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+.pf-v5-c-login__header {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 4px var(--front-x);
+  border-bottom: 1px solid var(--rule-strong);
+}
+#kc-header-wrapper {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  color: var(--ink) !important;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: 0;
+  text-align: left;
+  text-transform: none;
+}
+.pf-v5-c-login__main {
+  flex: 1;
+  width: 100%;
+  max-width: none;
+  display: grid;
+  grid-template-columns: minmax(0, min(760px, 80px + (100% - 160px) * 0.5595)) minmax(0, 1fr);
+  align-self: stretch;
+  grid-template-rows: auto auto 1fr;
+  margin: 0;
+  background: none;
+  box-shadow: none;
+}
+.pf-v5-c-login__main-header,
+.pf-v5-c-login__main-body,
+.zk-more {
+  grid-column: 2;
+  background: var(--paper);
+  padding-inline: var(--front-x);
+}
+.pf-v5-c-login__main-header {
+  display: block;
+  border: 0;
+  padding-block: 28px 0;
+}
+.pf-v5-c-login__main-body {
+  padding-block: 0;
+  /* A device can be named with one very long word. */
+  overflow-wrap: anywhere;
+}
+.pf-v5-c-login__main-body > * {
+  max-width: 400px;
+}
+.pf-v5-c-login__main > .pf-v5-c-login__main-footer {
+  display: contents;
+}
+.pf-v5-c-login__main-body .pf-v5-c-login__main-footer {
+  padding: 0;
+}
+.zk-side {
+  grid-column: 1;
+  grid-row: 1 / 4;
+  box-sizing: border-box;
+  padding: 28px var(--front-x) 40px;
+  box-shadow: inset -1px 0 var(--rule-strong);
+}
+.zk-side p {
+  margin: 0;
+}
+.zk-side .zk-side-title {
+  font-size: 17px;
+  font-weight: 600;
+}
+.zk-side .zk-side-say {
+  margin-top: 10px;
+  max-width: 44ch;
+  color: var(--ink-2);
+  font-size: var(--fs-lg);
+  text-wrap: pretty;
+}
+.zk-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 0 24px;
+  padding-block: 28px 56px;
+}
+.zk-more::before {
+  content: "";
+  flex: 0 0 100%;
+  height: 9px;
+  background: linear-gradient(var(--rule), var(--rule)) 0 0 / min(640px, 100%) 1px no-repeat;
+}
+.zk-more a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+/* Words. */
+#kc-page-title {
+  max-width: 28ch;
+  font-family: var(--sans);
+  font-size: var(--fs-head);
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+.login-pf a:not(.pf-v5-c-button) {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.login-pf a:not(.pf-v5-c-button):hover {
+  text-decoration-thickness: 2px;
+}
+.instruction,
+.pf-v5-c-login__main-body .subtitle {
+  margin: 6px 0 0;
+  max-width: 64ch;
+}
+#loginRestartLink,
+#loginContinueLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+/* Fields: a label above, paper fill, a rule that can be seen, 44px. */
+.pf-v5-c-form {
+  gap: 18px;
+  margin-top: 18px;
+}
+.pf-v5-c-form__group-label {
+  padding: 0 0 6px !important;
+}
+/* The page that sets up a second factor has no such box around its labels, nor
+   one around what is wrong with a field. */
+.pf-v5-c-form__group > .pf-v5-c-form__label {
+  padding-bottom: 6px;
+}
+.pf-v5-c-form__group > .pf-v5-c-helper-text__item-text {
+  display: block;
+  margin-top: 6px;
+}
+.pf-v5-c-form__label {
+  display: block;
+}
+.pf-v5-c-form__label,
+.pf-v5-c-form__label-text {
+  color: var(--ink);
+  font-size: var(--fs);
+  font-weight: 500;
+  line-height: 1.45;
+}
+.pf-v5-c-form-control {
+  --pf-v5-c-form-control--before--BorderColor: transparent;
+  --pf-v5-c-form-control--after--BorderColor: transparent;
+  height: 44px;
+  box-sizing: border-box;
+  border: 1px solid var(--rule-control);
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: var(--fs);
+  line-height: 1.45;
+}
+.pf-v5-c-form-control::before,
+.pf-v5-c-form-control::after {
+  border: 0 !important;
+}
+.pf-v5-c-form-control.pf-m-error,
+.pf-v5-c-form-control:has(> input[aria-invalid="true"]) {
+  border-color: var(--blocked);
+}
+.pf-v5-c-form-control.pf-m-readonly {
+  background: var(--band);
+}
+.pf-v5-c-form-control > input {
+  height: 100%;
+  padding: 0 11px;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: inherit;
+}
+.pf-v5-c-form-control > input:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+  border-radius: 1px;
+}
+.pf-v5-c-input-group {
+  gap: 8px;
+}
+.pf-v5-c-input-group > * {
+  margin: 0;
+}
+.pf-v5-c-input-group .pf-v5-c-button.pf-m-control {
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid var(--rule-control);
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+}
+.pf-v5-c-input-group .pf-v5-c-button.pf-m-control:hover {
+  background: var(--band);
+}
+.pf-v5-c-button.pf-m-control::after {
+  border: 0 !important;
+}
+/* Under a password there is always an empty one of these. */
+.pf-v5-c-form__helper-text {
+  margin: 0;
+}
+[id^="input-error-container-"] > .pf-v5-c-form__helper-text {
+  margin-top: 6px;
+}
+.pf-v5-c-helper-text__item-text {
+  font-size: var(--fs);
+  line-height: 1.45;
+}
+.pf-v5-c-helper-text__item-text.pf-m-error,
+.pf-v5-c-helper-text__item.pf-m-error .pf-v5-c-helper-text__item-text {
+  color: var(--blocked);
+  font-weight: 500;
+}
+
+.pf-v5-c-form-control__utilities {
+  align-self: stretch;
+  align-items: center;
+  grid-row: 1 / -1;
+}
+.pf-v5-c-form-control__icon {
+  padding: 0;
+}
+label.pf-v5-c-check {
+  align-items: center;
+  min-height: 44px;
+}
+.pf-v5-c-check__input {
+  align-self: center;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  transform: none;
+  accent-color: var(--ink);
+}
+.pf-v5-c-check__label {
+  font-size: var(--fs);
+}
+
+/* The one filled action, and the outlined one beside it. */
+.pf-v5-c-form__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0;
+  padding: 0 !important;
+}
+.pf-v5-c-form__actions > * {
+  margin: 0;
+}
+.pf-v5-c-button {
+  font-family: var(--sans);
+  font-size: var(--fs);
+  line-height: 1.45;
+}
+.pf-v5-c-button.pf-m-primary,
+.pf-v5-c-button.pf-m-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-height: 44px;
+  padding: 0 19px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  font-weight: 600;
+}
+.pf-v5-c-button.pf-m-primary {
+  background: var(--ink);
+  color: var(--paper);
+}
+.pf-v5-c-button.pf-m-primary:hover {
+  background: var(--action-hover);
+}
+.pf-v5-c-button.pf-m-secondary {
+  border-color: var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 500;
+}
+.pf-v5-c-button.pf-m-secondary:hover {
+  background: var(--band);
+}
+.pf-v5-c-button.pf-m-primary::after,
+.pf-v5-c-button.pf-m-secondary::after {
+  border: 0;
+}
+.pf-v5-c-button.pf-m-primary:active,
+.pf-v5-c-button.pf-m-secondary:active {
+  transform: translateY(1px);
+}
+/* Not to be pressed yet: no fill, and an edge that says so without colour. */
+.pf-v5-c-button.pf-m-primary:disabled,
+.pf-v5-c-button.pf-m-secondary:disabled {
+  border: 1px dashed var(--rule-control);
+  background: transparent;
+  color: var(--ink-2);
+  cursor: not-allowed;
+}
+.pf-v5-c-button.pf-m-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 11px;
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (forced-colors: active) {
+  .pf-v5-c-button.pf-m-primary:disabled,
+  .pf-v5-c-button.pf-m-secondary:disabled {
+    border-color: GrayText;
+    color: GrayText;
+  }
+}
+
+/* What happened, as a line of text and not a coloured box. */
+.pf-v5-c-alert.pf-m-inline {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0 0 !important;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+.pf-v5-c-alert__icon {
+  margin: 2px 0 0;
+  padding: 0;
+  font-size: var(--fs);
+}
+.pf-v5-c-alert__title,
+.pf-v5-c-alert.pf-m-danger .pf-v5-c-alert__title {
+  color: var(--ink);
+  font-size: var(--fs);
+  font-weight: 500;
+}
+.pf-v5-c-alert.pf-m-danger .pf-v5-c-alert__icon,
+.pf-v5-c-alert.pf-m-danger .pf-v5-c-alert__title {
+  color: var(--blocked);
+}
+.pf-v5-c-alert:not(.pf-m-danger) .pf-v5-c-alert__icon {
+  display: none;
+}
+.pf-v5-c-alert:not(.pf-m-danger) .pf-v5-c-alert__title {
+  color: var(--ink-2);
+  font-weight: 400;
+}
+
+/* A warning with something to explain: the title, then why, under it. */
+.pf-v5-c-alert.pf-m-inline:has(.pf-v5-c-alert__description) {
+  display: block;
+}
+.pf-v5-c-alert.pf-m-inline:has(.pf-v5-c-alert__description) .pf-v5-c-alert__title {
+  color: var(--ink);
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+.pf-v5-c-alert__description {
+  padding: 4px 0 0;
+  color: var(--ink);
+  font-size: var(--fs);
+}
+
+/* Keycloak means this for a screen reader alone, and names a class that its
+   stylesheet does not have. */
+.pf-screen-reader {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Recovery codes: shown once, to be kept. */
+.pf-v5-c-panel {
+  margin-top: 18px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 3px;
+  background: var(--paper);
+  box-shadow: none;
+}
+.pf-v5-c-panel::before {
+  border: 0;
+}
+div:has(> #kcRecoveryCodesConfirmationCheck) {
+  display: flex;
+  align-items: center;
+}
+#kcRecoveryCodesConfirmationCheck {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--ink);
+}
+#kcRecoveryCodesConfirmationCheck + label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-height: 44px;
+  padding-inline-start: 8px;
+}
+
+/* Which authenticator app: one under the other, the chosen one marked by
+   its edge and a dot, not by colour. */
+.pf-v5-c-tile {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  margin: 0 0 8px;
+  padding: 8px 11px;
+  border: 1px solid var(--rule-control);
+  border-radius: 3px;
+  background: var(--paper);
+  /* Keycloak's moves as it is chosen, and its focus edge fades in. */
+  transform: none;
+  transition: none;
+}
+.pf-v5-c-tile::before,
+.pf-v5-c-tile::after {
+  position: static;
+  border: 0;
+}
+.pf-v5-c-tile[role="radio"]::before {
+  content: "";
+  flex: none;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--ink);
+  border-radius: 50%;
+}
+.pf-v5-c-tile[aria-checked="true"] {
+  border-color: var(--ink);
+  background: var(--band);
+}
+.pf-v5-c-tile[aria-checked="true"]::before {
+  border-width: 5px;
+}
+.pf-v5-c-tile__header.pf-m-stacked {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.pf-v5-c-tile .pf-v5-c-tile__title,
+.pf-v5-c-tile .pf-v5-c-tile__icon {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--fs);
+  overflow-wrap: anywhere;
+}
+
+/* The way out beside a username that is already chosen. Keycloak draws two
+   turning arrows and explains them only to a mouse; here it is its words. */
+.pf-v5-c-input-group:has(> * > #reset-login) {
+  flex-wrap: wrap;
+}
+.pf-v5-c-input-group:has(> * > #reset-login) > .pf-m-fill {
+  flex: 1 1 180px;
+}
+#reset-login > i {
+  display: none;
+}
+#reset-login .kc-tooltip-text {
+  all: unset;
+}
+#reset-login .kc-tooltip-text::after {
+  display: none;
+}
+#kc-logout-confirm form {
+  margin-top: 18px;
+}
+#kc-webauthn-settings-form {
+  display: block;
+}
+#kc-totp-settings {
+  margin-top: 12px;
+  padding-inline-start: 20px;
+}
+#mode-manual,
+#mode-barcode {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+#kc-totp-secret-key {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.kc-qr-code {
+  align-items: flex-start !important;
+}
+.kc-qr-code img {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* Under 760px, one sheet after the other: the task, then the words. */
+@media (max-width: 760px) {
+  .pf-v5-c-login__main {
+    display: flex;
+    flex-direction: column;
+  }
+  .pf-v5-c-login__main-header {
+    padding-top: 20px;
+  }
+  .zk-more {
+    padding-bottom: 40px;
+  }
+  .zk-side {
+    flex: 1 0 auto;
+    padding: 20px var(--front-x) 32px;
+    box-shadow: inset 0 1px var(--rule-strong);
+  }
+  #kc-recovery-codes-list {
+    columns: 1;
+  }
+  .pf-v5-c-button.pf-m-primary,
+  .pf-v5-c-button.pf-m-secondary {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+}

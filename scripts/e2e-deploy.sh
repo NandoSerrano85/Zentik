@@ -228,10 +228,10 @@ case "$proxy_is:$recorded" in
   *:203.0.113.9|*:*[!0-9.a-f:]*) echo "Keycloak recorded an address the caller made up, or more than one: $recorded"; exit 1 ;;
 esac
 [ "$recorded" != "$proxy_is" ] || { echo "Keycloak recorded the proxy's address as the caller's: it does not read the header the proxy writes"; exit 1; }
-export ZENTIK_E2E_KC_PASSWORD="$(random 12)"
+export ZENTIK_E2E_KC_PASSWORD="$(random 12)" ZENTIK_E2E_KC_NEW_PASSWORD="$(random 12)"
 export ZENTIK_E2E_KC_OTHER_ID="another-application" ZENTIK_E2E_KC_OTHER_SECRET="$(random 32)"
 export ZENTIK_OIDC_AUDIENCE="https://api.zentik.test/"
-SHORT="$(random 5)a" kc -e SHORT -e ZENTIK_E2E_KC_PASSWORD -e ZENTIK_E2E_KC_OTHER_ID -e ZENTIK_E2E_KC_OTHER_SECRET -e ZENTIK_OIDC_AUDIENCE keycloak bash -c '
+SHORT="$(random 5)a" kc -e SHORT -e ZENTIK_E2E_KC_PASSWORD -e ZENTIK_E2E_KC_NEW_PASSWORD -e ZENTIK_E2E_KC_OTHER_ID -e ZENTIK_E2E_KC_OTHER_SECRET -e ZENTIK_OIDC_AUDIENCE keycloak bash -c '
   set -e
   kcadm() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
   kcadm create users -r zentik -s username=ana -s enabled=true -s firstName=Ana -s lastName=Reyes -s email=ana@example.com -s emailVerified=true
@@ -240,10 +240,17 @@ SHORT="$(random 5)a" kc -e SHORT -e ZENTIK_E2E_KC_PASSWORD -e ZENTIK_E2E_KC_OTHE
   if kcadm update "users/$ana/reset-password" -r zentik -n -f /tmp/short.json; then echo "Keycloak took a password of 11 characters"; exit 1; fi
   printf "{\"type\":\"password\",\"temporary\":false,\"value\":\"%s\"}" "$ZENTIK_E2E_KC_PASSWORD" >/tmp/password.json
   kcadm update "users/$ana/reset-password" -r zentik -n -f /tmp/password.json
+  kcadm create users -r zentik -s username=ben -s enabled=true -s firstName=Ben -s lastName=Ito -s email=ben@example.com -s emailVerified=true -s "requiredActions=[\"CONFIGURE_TOTP\"]"
+  ben="$(kcadm get users -r zentik -q exact=true -q username=ben --fields id --format csv --noquotes)"
+  printf "{\"type\":\"password\",\"temporary\":true,\"value\":\"%s\"}" "$ZENTIK_E2E_KC_NEW_PASSWORD" >/tmp/new.json
+  kcadm update "users/$ben/reset-password" -r zentik -n -f /tmp/new.json
+  kcadm create users -r zentik -s username=cal -s enabled=true
+  cal="$(kcadm get users -r zentik -q exact=true -q username=cal --fields id --format csv --noquotes)"
+  kcadm update "users/$cal/reset-password" -r zentik -n -f /tmp/new.json
   printf "{\"clientId\":\"%s\",\"protocol\":\"openid-connect\",\"enabled\":true,\"publicClient\":false,\"secret\":\"%s\",\"standardFlowEnabled\":false,\"serviceAccountsEnabled\":true,\"protocolMappers\":[{\"name\":\"api\",\"protocol\":\"openid-connect\",\"protocolMapper\":\"oidc-audience-mapper\",\"config\":{\"included.custom.audience\":\"%s\",\"access.token.claim\":\"true\"}}]}" \
     "$ZENTIK_E2E_KC_OTHER_ID" "$ZENTIK_E2E_KC_OTHER_SECRET" "$ZENTIK_OIDC_AUDIENCE" >/tmp/other.json
   kcadm create clients -r zentik -f /tmp/other.json
-  rm -f /tmp/short.json /tmp/password.json /tmp/other.json' >>"$work/kcadm.log" 2>&1 \
+  rm -f /tmp/short.json /tmp/password.json /tmp/new.json /tmp/other.json' >>"$work/kcadm.log" 2>&1 \
   || { echo "could not set up the person and the second application"; tail -8 "$work/kcadm.log"; exit 1; }
 
 "${compose[@]}" logs --no-log-prefix -f tracker >"$work/tracker.log" 2>&1 &

@@ -255,10 +255,18 @@ sign-in was not: nobody is in the realm yet.
    once the bootstrap account is deleted. Make a permanent administrator with a second
    factor, sign in as them, and delete the bootstrap one. Keycloak marks
    the bootstrap account as temporary for this reason.
-2. Add people under the realm `zentik`: Users, then Add user, then set a
-   password under Credentials. There is no self sign-up and no password
-   reset by email.
-3. Follow "The first sign-in on a new deployment" in
+2. For a realm made before Zentik's look for these pages existed, as the one
+   on Railway was: first have an image that holds the theme running (move
+   Keycloak's pin). Then, in the realm `zentik`, Realm settings, Themes, set
+   Login theme to `zentik`, and save. The next page Keycloak shows has it. A
+   realm made since has it from its file. To go back, set Login theme to
+   `keycloak.v2`.
+3. Add people under the realm `zentik`: Users, then Add user, with an email,
+   a first name and a last name, then set a password under Credentials.
+   Zentik shows the person by that name. Whoever is added without them is
+   asked for them at their first sign-in. There is no self sign-up and no
+   password reset by email.
+4. Follow "The first sign-in on a new deployment" in
    [web/README.md](../web/README.md).
 
 ## Not proved, and known limits
@@ -293,6 +301,29 @@ sign-in was not: nobody is in the realm yet.
 - **The realm file is read once.** Keycloak imports it when the realm does
   not exist and never again. A later change to the file, or to the client
   secret, is made in the admin console.
+- **What a refused sign-in says.** On the pages that ask for a password and
+  for a code, an unknown name, a wrong password or code and a locked account
+  read the same, and the check compares every message Keycloak keeps the
+  same. There is one place where a lock shows: when Keycloak asks somebody
+  who is signed in for the password again, a locked account gets a second,
+  empty field for the username. Zentik never asks for that page, and seeing
+  it takes a browser that is already signed in. An account that is turned off says so, but only to
+  somebody who gives its right password. That is Keycloak's own behaviour,
+  left as it is so that the person knows whom to ask.
+- **The look of Keycloak's pages.** `deploy/keycloak/theme` holds a
+  stylesheet, Zentik's fonts, the wording, a short script and a footer. The
+  pages are Keycloak's own, so a new version of it brings its own fixes to
+  them. A page this theme does not name keeps Keycloak's words, in Zentik's
+  look. The fonts hold the letters of western and central European names;
+  others are drawn in the device's own font. The admin console with its sign-in, and the account console that any
+  person in the realm can open (`/realms/zentik/account`), keep Keycloak's
+  look. An image from before the theme, under a realm that names it, still
+  signs people in, in Keycloak's own look, and its log says `Failed to find
+  LOGIN theme zentik, using built-in themes`. Browsers keep the stylesheet,
+  the script and the fonts for 30 days, so each is asked for by an address
+  that changes with it. The address
+  bar still changes to Keycloak's address: one name for both, such as
+  `app.` and `id.` in front of it, needs a domain.
 - **Order.** On a first deployment the tracker fails to start until prepare
   has made the login, and is started again by the platform; on Railway the
   first deployment was started by hand in order. On a later one it waits
