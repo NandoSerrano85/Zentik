@@ -105,14 +105,23 @@ test("passkeys are on when asked for by name, and then they are the only way in"
   assert.equal(passkeySignIn().mode, "off");
 });
 
+test("the tracker's own word for the two other ways changes nothing about them, except that one is not the other", () => {
+  env({ ...DEV, ZENTIK_AUTH: "dev" });
+  assert.equal(devSignIn(), true);
+  env({ ...PROVIDER, ZENTIK_AUTH: "oidc" });
+  assert.equal(providerSignIn().mode, "on");
+  env({ ...DEV, ZENTIK_AUTH: "oidc" });
+  assert.equal(devSignIn(), false);
+  assert.equal(passkeySignIn().mode, "off");
+});
+
 test("passkeys beside another way in, or set up wrongly, sign nobody in", () => {
   const cases: [Record<string, string>, RegExp][] = [
     [{ ...PASSKEYS, ...PROVIDER }, /ZENTIK_OIDC_AUDIENCE, .*are both set/],
     [{ ...PASSKEYS, ZENTIK_OIDC_ISSUR: "x" }, /ZENTIK_OIDC_ISSUR/],
     [{ ...PASSKEYS, ...DEV }, /ZENTIK_DEV_AUTH_SECRET, ZENTIK_DEV_SIGNIN/],
     [{ ...PASSKEYS, ZENTIK_INSECURE_COOKIE: "1" }, /ZENTIK_INSECURE_COOKIE/],
-    [{ ...PASSKEYS, ZENTIK_AUTH: "passkeys" }, /can only be "passkey"/],
-    [{ ...DEV, ZENTIK_AUTH: "dev" }, /can only be "passkey"/],
+    [{ ...PASSKEYS, ZENTIK_AUTH: "passkeys" }, /must be what the tracker has/],
     [{ ZENTIK_AUTH: "passkey" }, /ZENTIK_PUBLIC_URL/],
     [{ ...PASSKEYS, ZENTIK_PUBLIC_URL: "http://zentik.example.com" }, /ZENTIK_PUBLIC_URL/],
     [{ ...PASSKEYS, ZENTIK_PUBLIC_URL: "https://zentik.example.com/app" }, /ZENTIK_PUBLIC_URL/],

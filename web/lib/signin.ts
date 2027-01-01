@@ -19,9 +19,10 @@ export function passkeySignIn(): Passkeys {
   const env = process.env;
   const get = (name: string) => (env[name] ?? "").trim();
   const auth = get("ZENTIK_AUTH");
-  if (!auth) return { mode: "off" };
+  // The tracker's two other ways, which need nothing said here.
+  if (!auth || auth === "oidc" || auth === "dev") return { mode: "off" };
   const fault = (text: string): Passkeys => ({ mode: "fault", fault: text });
-  if (auth !== "passkey") return fault('ZENTIK_AUTH can only be "passkey" here. Leave it out to sign in through a provider.');
+  if (auth !== "passkey") return fault('ZENTIK_AUTH must be what the tracker has: "passkey", "oidc" or "dev".');
   const other = Object.keys(env).filter((name) => get(name) && (name.startsWith("ZENTIK_OIDC_") || ["ZENTIK_DEV_SIGNIN", "ZENTIK_DEV_AUTH_SECRET", "ZENTIK_INSECURE_COOKIE"].includes(name)));
   if (other.length > 0) return fault(`ZENTIK_AUTH=passkey and ${other.sort().join(", ")} are both set. Choose one way to sign in, and take the other's settings away.`);
   // The tracker reads the same address, and is stricter about how it is
@@ -75,6 +76,7 @@ export const pendingCookie = () => named("zentik_signin");
 // asking for a name.
 export function devSignIn(): boolean {
   if (passkeySignIn().mode !== "off" || providerSignIn().mode !== "off") return false;
+  if (!["", "dev"].includes((process.env.ZENTIK_AUTH ?? "").trim())) return false;
   return process.env.ZENTIK_DEV_SIGNIN === "1" && (process.env.ZENTIK_DEV_AUTH_SECRET ?? "").length >= 32;
 }
 

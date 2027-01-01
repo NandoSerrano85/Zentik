@@ -3,7 +3,35 @@ package passkeys
 import (
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/NandoSerrano85/Zentik/tracker/internal/passkeytest"
 )
+
+// A statement about what kind of device it is was not asked for. One that
+// comes all the same is refused before it is read, not because of what it
+// says: these are long, and hold certificates somebody else wrote.
+func TestAStatementAboutTheDeviceIsNotRead(t *testing.T) {
+	p, err := New("https://zentik.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var why string
+	p.Refused = func(w string) { why = w }
+	id := uuid.NewString()
+	for format, want := range map[string]string{"none": "", "packed": notProven, "tpm": notRead, "apple": notRead, "fido-u2f": notRead, "android-key": notRead, "android-safetynet": notRead} {
+		d := passkeytest.New(t, "https://zentik.example.com", "zentik.example.com")
+		d.Format, why = format, ""
+		asked, err := p.CreateOptions(make([]byte, 56), id, "Olive")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Made(d.Make(asked), id, func([]byte) error { return nil }); (err == nil) != (want == "") || why != want {
+			t.Errorf("%s: %v, for %q; want %q", format, err, why, want)
+		}
+	}
+}
 
 // The address decides where every passkey works, so one that a browser would
 // write differently is refused at start-up, not found out by the first

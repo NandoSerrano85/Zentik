@@ -93,8 +93,18 @@ test("from an operator's link to signing in again", async () => {
   const { page, context, errors } = device;
   const sent = [];
   page.on("request", (r) => sent.push(r));
+  // All that a script on these pages is given back, read by one before the
+  // page goes on: a browser forgets an answer once its page has gone.
   const answers = [];
-  page.on("response", (r) => r.url().includes("/sign-in/passkey/") && answers.push(r.text().catch(() => "")));
+  await context.exposeBinding("heard", (_, text) => answers.push(text));
+  await page.addInitScript(() => {
+    const ask = window.fetch;
+    window.fetch = async (...args) => {
+      const got = await ask(...args);
+      if (got.url.includes("/sign-in/passkey/")) await window.heard(await got.clone().text());
+      return got;
+    };
+  });
 
   await page.goto(link);
   await page.getByRole("heading", { level: 1, name: /^Join Team/ }).waitFor();
@@ -110,7 +120,8 @@ test("from an operator's link to signing in again", async () => {
   assert.deepEqual([kept.httpOnly, kept.secure, kept.sameSite, kept.path], [true, true, "Lax", "/"]);
   const secret = link.split("#")[1];
   assert.ok(sent.every((r) => !r.url().includes(secret) && !(r.headers().referer ?? "").includes(secret)), "the link is in an address that was asked for");
-  assert.ok((await Promise.all(answers)).every((a) => !a.includes(kept.value)), "a script was given the session");
+  assert.equal(JSON.parse(answers.at(-1)).signed_in, true, "the answer that began the session was not seen");
+  assert.ok(answers.every((a) => !a.includes(kept.value)), "a script was given the session");
   const log = readFileSync(process.env.ZENTIK_E2E_TRACKER_LOG, "utf8");
   assert.ok(log.includes("/v1/links/open") && !log.includes(secret) && !log.includes(kept.value), "the log holds what signs somebody in");
 
@@ -214,6 +225,7 @@ test("somebody who has a passkey here opens a second workspace with it", async (
   const device = await newDevice();
   await join(device, one.link);
   await firstProject(device.page);
+  const before = await session(device.context);
   await device.page.goto(two.link);
   await button(device.page, "Use the one I have here").click();
   await device.page.waitForURL((u) => u.pathname !== "/join");
@@ -223,6 +235,11 @@ test("somebody who has a passkey here opens a second workspace with it", async (
     assert.equal(got.status(), 200);
     await device.page.getByRole("heading", { level: 1, name: "People" }).waitFor();
   }
+  // Signing in began a new session and ended the one before it.
+  assert.notEqual((await session(device.context)).value, before.value);
+  await device.context.addCookies([before]);
+  await device.page.goto(`${WEB}/w/${one.slug}/people`);
+  await device.page.waitForURL(`${WEB}/sign-in`);
   await device.context.close();
 });
 

@@ -248,8 +248,8 @@ BEGIN
   END IF;
   IF (NEW.id, NEW.workspace_id, NEW.kind) IS DISTINCT FROM (OLD.id, OLD.workspace_id, OLD.kind)
      OR (CASE WHEN NEW.subject IS NOT DISTINCT FROM OLD.subject THEN false
-              WHEN OLD.kind = 'person' AND a_link_gives(OLD.id, OLD.subject, NEW.subject) THEN false
-              ELSE OLD.kind <> 'person' OR OLD.signed_in_at IS NOT NULL OR NEW.signed_in_at IS NOT NULL OR NEW.subject IS NULL OR NEW.subject LIKE 'passkey:%' OR has_written(OLD.id) END) THEN
+              WHEN a_link_gives(OLD.id, OLD.subject, NEW.subject) THEN false
+              ELSE OLD.kind <> 'person' OR NEW.signed_in_at IS NOT NULL OR NEW.subject IS NULL OR NEW.subject LIKE 'passkey:%' OR has_written(OLD.id) END) THEN
     RAISE EXCEPTION 'a member cannot be made into another'
       USING ERRCODE = 'insufficient_privilege';
   END IF;

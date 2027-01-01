@@ -174,7 +174,7 @@ tracker's threat model.
 | Every cookie is `HttpOnly`, `Secure`, `SameSite=Lax` and named `__Host-…` | `test/signin.test.ts`; the first check |
 | The four questions answer this site's own pages only, judged against `ZENTIK_PUBLIC_URL`, and read 24 KB at most | `e2e/passkey/signin.spec.mjs`, "the four steps answer this site's own pages" |
 | Passkeys beside another way in, an unknown `ZENTIK_AUTH`, or an address no passkey can belong to: nobody signs in, and the log says why | `test/signin.test.ts`, "passkeys beside another way in" |
-| Signing out ends the session at the tracker, not only here. So does signing in as somebody else | `e2e/passkey/signin.spec.mjs`, the first check |
+| Signing out ends the session at the tracker, not only here. So does signing in again | `e2e/passkey/signin.spec.mjs`, the first check and "somebody who has a passkey here" |
 | A link, once read, is in neither the address bar nor the history | `e2e/passkey/signin.spec.mjs`, the first check |
 | A device that does not say who is there signs nobody in, and the link still works after | `e2e/passkey/signin.spec.mjs`, "a device that does not say" |
 | What a device or browser says went wrong is never shown; each is a fixed sentence | `test/passkey.test.ts` |
