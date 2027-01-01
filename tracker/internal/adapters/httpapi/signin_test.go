@@ -587,8 +587,10 @@ func TestTwoOwnersActingOnEachOther(t *testing.T) {
 					switch r.status {
 					case http.StatusOK, http.StatusCreated:
 						done++
-					// The last three: asked after the other was already done.
-					case http.StatusForbidden, http.StatusUnauthorized, http.StatusNotFound:
+					// Told that their own access changed, or, when the other was
+					// done before they asked, that they are signed out. Not that
+					// there is nobody with that id.
+					case http.StatusForbidden, http.StatusUnauthorized:
 					default:
 						t.Errorf("status %d: %s", r.status, r.body)
 					}
