@@ -177,8 +177,13 @@ field block like an issue's, their history of access is the change block, and ch
 their role or projects is one form of plain radio buttons and checkboxes. Nothing is
 chosen in advance when somebody is added. Ending access asks once more and says what it
 does. It is never red: red means blocked. A change of access shows only when the server
-has made it, so nobody reads that somebody is out while they are still in. The sign-in
-identifier is a field in the same form until the person first opens the workspace. When
+has made it, so nobody reads that somebody is out while they are still in. Where people
+sign in with passkeys, the open person shows how they sign in: with a passkey, or by a
+link and until when it works. Adding somebody, and "New sign-in link", end in a box that
+holds the link, a button that copies it, and one line saying that it is shown once and is
+for that person alone. Making a new link asks once more, because it signs the person out.
+Where a sign-in provider is used instead, the sign-in identifier is a field in the same
+form until the person first opens the workspace. When
 somebody else changed the person meanwhile, the form shows what is there now and nothing is
 saved. History comes 50 changes at a time. Escape goes back to the list, but not out of a
 form that holds something, and somebody being added is still there after a look at
@@ -208,12 +213,11 @@ a project, so a person meets the product's shape before they are in it.
   left, where the list sits. In the page, and on a phone, the task comes first and the
   words after it. The words hold nothing to press, so on sign-in the first stop of the
   Tab key is the way in.
-- **Keycloak's pages** (password, new password, second factor, errors) are the same two
-  sheets, words and controls, from the theme in `deploy/keycloak/theme`. The password is
-  typed there and never in Zentik. The colours, the type sizes, the words beside the
-  form, and how the heading, the main button, a label, a field, an error and the
-  keyboard's focus ring are drawn are the same in both; a test fails until a change to one
-  is made to the other.
+- **Join** (where a link leads) is the same page as sign-in. It names the workspace and
+  the person the link is for, and its one primary button makes a passkey; somebody who
+  already has one here uses it with the second button. What the device asks (a
+  fingerprint, a face, a PIN) is the device's own window, never ours. A device that gives
+  no answer gets a plain sentence and the same button again.
 - **Front page:** the first screen is the two sheets again. What Zentik is, in a display
   line and one sentence, is on the ground with the one primary button. One example of a
   proposed change is on paper beside it, drawn with the real change block and labelled

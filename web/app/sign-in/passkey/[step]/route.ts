@@ -22,7 +22,9 @@ function refuse(status: number, code: string, message: string) {
   return NextResponse.json({ error: { code, message } }, { status, headers: NO_STORE });
 }
 
-// Reads no more than it will pass on, whatever length was promised.
+// Keeps no more than it will pass on, whatever length was promised. A little
+// beyond that is read and dropped: a proxy that is still sending when the
+// answer comes may cut the answer short.
 async function read(req: NextRequest): Promise<Uint8Array<ArrayBuffer> | null> {
   const parts: Uint8Array[] = [];
   let size = 0;
@@ -31,12 +33,13 @@ async function read(req: NextRequest): Promise<Uint8Array<ArrayBuffer> | null> {
     const { done, value } = (await reader?.read()) ?? { done: true, value: undefined };
     if (done || !value) break;
     size += value.byteLength;
-    if (size > MAX_BODY) {
+    if (size > 4 * MAX_BODY) {
       await reader?.cancel();
       return null;
     }
-    parts.push(value);
+    if (size <= MAX_BODY) parts.push(value);
   }
+  if (size > MAX_BODY) return null;
   const all = new Uint8Array(size);
   let at = 0;
   for (const part of parts) {
@@ -48,13 +51,13 @@ async function read(req: NextRequest): Promise<Uint8Array<ArrayBuffer> | null> {
 
 export async function POST(req: NextRequest, ctx: { params: Promise<{ step: string }> }) {
   const { step } = await ctx.params;
+  const body = await read(req);
   const p = passkeySignIn();
   const path = Object.hasOwn(STEPS, step) ? STEPS[step] : undefined;
   if (p.mode !== "on" || !path) return new NextResponse(null, { status: 404, headers: NO_STORE });
   // Only this site's own pages: another could otherwise sign somebody in as
   // whoever it likes, and read what they then write.
   if (!ownPage((n) => req.headers.get(n), p)) return refuse(403, "forbidden", "This request did not come from Zentik, so it was refused.");
-  const body = await read(req);
   if (!body) return refuse(413, "too_large", "That is too large to accept.");
   let status: number;
   let said: { token?: unknown } | null;

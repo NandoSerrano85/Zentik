@@ -189,7 +189,7 @@ flowchart TD
 | MCP server | Go, ported from [the Python server](https://github.com/NandoSerrano85/permission-aware-MCP-server) |
 | Web app | Next.js |
 | Database | PostgreSQL, with row-level security on every tenant table |
-| Sign-in | An OpenID Connect provider. Keycloak, run beside Zentik, is the one chosen; the code speaks the standard and names no provider |
+| Sign-in | Passkeys, made and checked by the tracker. An OpenID Connect provider instead, for a team that has one; the code names none |
 
 The tables the tracker stores, and the rule the database enforces on each, are
 in [the design doc](docs/design-doc.md#data-the-tracker-stores).
@@ -217,11 +217,17 @@ in [the design doc](docs/design-doc.md#data-the-tracker-stores).
   result, a rejection needs a note, and an approved change is written by the
   MCP server with the approver on record. People answer questions and take
   an issue back from an agent
-- [x] Sign-in for the web app through an OpenID Connect provider: the
-  person signs in at the provider and comes back with a token the tracker
-  checks on every request. Proved in a real browser against a stand-in
-  provider, rule by rule, and against a real Keycloak set up from
-  `deploy/keycloak/zentik-realm.json`. **Not yet run as a deployment.** See
+- [x] Sign-in with a passkey, and nothing else to run for it: an owner adds
+  somebody and sends them a link that works once, they make a passkey on
+  their device, and ending their access signs them out at once. No
+  passwords, no sign-up. Proved in a real browser, also on the images a
+  deployment runs, behind https
+  ([how](web/README.md#sign-in-with-a-passkey),
+  [what holds it](tracker/README.md#signing-in-with-a-passkey)).
+  **The deployment still runs the version before, on Keycloak.**
+- [x] Sign-in through an OpenID Connect provider, as a setting in place of
+  passkeys, for a team that has one. Proved in a real browser against a
+  stand-in provider. See
   [web/README.md](web/README.md#sign-in-through-a-provider)
 - [x] Roles and project access: a person is a viewer, member, approver or
   owner, and opens every project or the ones an owner chose. An owner manages
@@ -231,7 +237,7 @@ in [the design doc](docs/design-doc.md#data-the-tracker-stores).
 - [ ] Dark theme
 - [ ] Loading and offline states beyond a plain message
 - [ ] Command menu
-- [ ] Logins for agents from the sign-in provider. Until they are built, an
+- [ ] Logins for agents of their own. Until they are built, an
   agent is a name in the MCP server's settings and the MCP server shows the
   tracker a shared secret
 - [x] Claims that end by themselves (phase 3): an agent holds an issue for
@@ -295,10 +301,10 @@ make e2e
 server in front of it for the phase 2 gate, and the web app's unit tests.
 `make e2e` starts the tracker, the MCP server's approval service and the web
 app, and drives them in a real browser, with real agents. It then starts them
-a second time the way a deployment would, with a stand-in sign-in provider
-and no development sign-in, and signs in through it (`scripts/e2e-oidc.sh`).
+twice more without the development sign-in: as the deployment runs them, with
+passkeys (`scripts/e2e-passkey.sh`), and with a stand-in sign-in provider
+(`scripts/e2e-oidc.sh`).
 
-`make e2e-keycloak` signs in through a real Keycloak, and
 `./scripts/e2e-deploy.sh` builds the images a deployment runs and proves
 them together behind https; see [deploy/README.md](deploy/README.md).
 
@@ -487,18 +493,18 @@ DESIGN.md                         the Review design system: colours, type, layou
 .impeccable/design.json           the same system as data, with component snippets
 Makefile                          test, e2e and dev
 scripts/                          run the services for development or for the browser checks
-                                  (e2e-oidc.sh for sign-in through a provider, e2e-keycloak.sh
-                                  through a real one, e2e-deploy.sh for a deployment's images);
+                                  (e2e-passkey.sh for sign-in with a passkey, e2e-oidc.sh through
+                                  a provider, e2e-deploy.sh for a deployment's images);
                                   mcp-server.sh builds the MCP server at the commit in mcp-server.ref
-deploy/                           what a deployment runs: an image each for the tracker, the web
-                                  app and Keycloak, how Keycloak is set up, and a stack that
-                                  proves them together on one machine
+deploy/                           what a deployment runs: an image each for the tracker and the web
+                                  app, and a stack that proves them together on one machine
 tracker/                          the tracker API, in Go
-  cmd/tracker/                    the program: migrate, prepare, serve, add-member, set-access, seed-sample
+  cmd/tracker/                    the program: migrate, prepare, serve, new-workspace, owner-link,
+                                  add-member, set-access, seed-sample
   internal/domain/                issues, statuses, changes and their rules; no I/O
   internal/app/                   what a person can do, each inside one transaction
   internal/ports/                 what the application needs from outside
-  internal/adapters/              HTTP, PostgreSQL (with the migrations), Jira CSV, sign-in tokens
+  internal/adapters/              HTTP, PostgreSQL (with the migrations), Jira CSV, passkeys, sign-in tokens
 web/                              the web app, in Next.js
   app/                            pages, sign-in, the proxies that carry the session to the API
                                   and to the MCP server's approval service
@@ -506,7 +512,8 @@ web/                              the web app, in Next.js
                                   the People page
   lib/                            wording, history and list logic, with unit tests in test/
   e2e/                            keyboard and accessibility checks in a real browser;
-                                  e2e/oidc/ signs in through a stand-in provider
+                                  e2e/passkey/ signs in with a passkey, e2e/oidc/ through a
+                                  stand-in provider
 docs/
   design-doc.md                   MVP scope, permissions, architecture, data, phases and gates
   proposal-and-design-brief.md    the brief the design work started from
@@ -603,6 +610,30 @@ page. These are the smaller choices made on the way.
   server's settings. An owner changes its projects and ends its access on the
   People page.
 
+**Decisions taken while building passkeys**
+
+The owner asked for something leaner than Keycloak, and chose sign-in built
+into the tracker on 1 January 2027. These are the smaller choices made on
+the way.
+
+- An account is one passkey. There is no second passkey and no page of one's
+  own passkeys. Phones and computers copy a passkey to a person's other
+  devices by themselves; where they do not, a lost device means a new link.
+- Making a link takes the old passkey and every session away at once, not
+  when the link is opened. Somebody asks for a link because a device is lost,
+  and it should stop working then.
+- A link leads to one member's place in one workspace, never to an account.
+  Somebody in two workspaces opens the second link with the passkey they
+  have, and nothing an owner of one does reaches the other.
+- An owner cannot make a link for themselves, nor make somebody an owner
+  before they have signed in. Otherwise one link, sent to the wrong person,
+  would hand over the workspace. An owner with no other owner to ask gets
+  their link from whoever runs Zentik.
+- Workspaces are made by whoever runs Zentik, with a command. With a
+  provider, anyone it signs in can still make one.
+- An owner does not see the account behind a person, because the same one
+  in two workspaces would tell two owners that it is the same person.
+
 **One change to the design system**
 
 A text field's border was `rule-strong`, which is 2.65 to 1 on paper. WCAG
@@ -626,24 +657,23 @@ check tests text only.
   from this machine. A proxy that hides itself completely would get past
   the second check, so the rule stays: never run it where others can reach it.
   A web app given any setting for a sign-in provider turns it off.
-- **Zentik has not run on a hosting platform.** `scripts/e2e-deploy.sh`
-  signs a person in through the images a deployment runs, Keycloak in
-  production mode among them, behind a proxy that ends https, on one
-  machine. A real platform's proxy and certificates are still to be met;
-  the first sign-in on a deployment is done by hand.
+- **No passkey has been made on the deployment yet.** `scripts/e2e-deploy.sh`
+  signs people in through the images a deployment runs, behind a proxy that
+  ends https, on one machine, with a device the browser plays itself. A real
+  phone or security key, and a real platform's proxy, are still to be met.
   [deploy/README.md](deploy/README.md) lists what else that leaves open.
-- **A session ends when its token does**, after 12 hours at most, and the
-  person signs in again. Nothing renews it. A token cannot be taken back
-  early: signing out removes it from the browser, and a copy stolen before
-  then works until it expires. The web app starts no session with a
-  longer-lived token and the tracker refuses one, so 12 hours is the limit
-  whatever the provider is set to.
-- **Anyone the provider signs in can make a workspace of their own.** They
-  see nothing of any other workspace. Who may have an account is the
-  provider's setting, not Zentik's.
-- **Adding a person to a workspace needs their identifier from the
-  provider.** They sign in once, Zentik shows it to them, and an owner puts
-  it on the People page. No email is sent: Zentik sends none.
+- **Passkeys belong to the site's address.** If the address changes, no
+  passkey works any more and everybody needs a new link.
+- **Whoever makes a link could open it themselves** and act as the person it
+  was for. History says who made it and when it was opened, and the person
+  it was meant for finds that theirs does not work. Nothing here prevents it.
+- **A session ends after 12 hours**, and the person signs in again. Nothing
+  renews it. Signing out, a new link and ended access all end it at once.
+  With a sign-in provider it is different: a token cannot be taken back, so
+  a stolen copy works until it expires, 12 hours at most.
+- **With a sign-in provider, anyone it signs in can make a workspace of
+  their own**, and is added to another by an identifier they send to an
+  owner. They see nothing of any other workspace.
 - **Which projects somebody opens rests on one layer, the database.** The
   program asks for a project and the database answers as if a hidden one were
   not there. Between two workspaces there are three layers. A superuser's
@@ -669,12 +699,12 @@ Node 18 or newer, no install step. See [prototype/README.md](prototype/README.md
 | Decision | Recommendation | Why it matters |
 | --- | --- | --- |
 | Can anyone on the team approve, or only named people? | Named people; everyone else sees the item without the buttons. **Built this way.** Whoever makes a workspace is its owner; an owner gives others the role Approver on the People page. An approver decides only changes in projects they can open | It changes the approval screen and the permission model |
-| How does the MCP server prove itself to the tracker? | **Built, not settled:** one long secret the MCP server holds; the tracker stores only its hash. Replace it with the MCP server's own login once a sign-in provider is chosen | Whoever holds it can act as any agent in any workspace, though still cannot write a risky change without an approver's own token |
+| How does the MCP server prove itself to the tracker? | **Built, not settled:** one long secret the MCP server holds; the tracker stores only its hash. Replace it with the MCP server's own login once agents have logins of their own | Whoever holds it can act as any agent in any workspace, though still cannot write a risky change without an approver's own token |
 | Where does the Go MCP server's code live? | **Built this way:** in its own repository; this one pins a commit and builds it for tests | The server also fronts ServiceNow, Jira and Zendesk, and has its own releases and threat model |
 | Can agents merge their own pull requests? | No, until phase 3 passes | Merging moves an issue to Done, so an agent that can merge can finish work nobody reviewed |
-| Should the tracker check which application obtained a token? | **Decided: yes**, by the owner on 28 December 2026. Built: `ZENTIK_OIDC_CLIENT_ID` on the tracker names the web app, and a token issued to any other application is refused | Without it, any application at the same provider that may request Zentik's API gets tokens the tracker takes, a program's own included. Seen with a second application at a real Keycloak |
-| Where does a person's name come from when they sign in through a provider? | **Built this way, not settled:** from the provider, asked once when they make their first workspace; with no answer, no workspace is made. The other choice is a name field on the set-up screen | A provider's token need not carry a name (Keycloak's does), and the docs name no field for one |
-| Sign-in provider | **Chosen: Keycloak, run by us beside Zentik**, by the owner on 29 December 2026, in place of Auth0 (chosen the day before, never tried). Built for people, to the OpenID Connect standard, so another provider needs settings and no code. Logins for agents are not built. It is one more server and database to run, back up and upgrade | People and agents both need accounts |
+| Should the tracker check which application obtained a token? | **Decided: yes**, by the owner on 28 December 2026. Built: `ZENTIK_OIDC_CLIENT_ID` on the tracker names the web app, and a token issued to any other application is refused | Without it, any application at the same provider that may request Zentik's API gets tokens the tracker takes, a program's own included. It concerns sign-in through a provider only |
+| Where does a person's name come from when they sign in through a provider? | **Built this way, not settled:** from the provider, asked once when they make their first workspace; with no answer, no workspace is made. The other choice is a name field on the set-up screen. With passkeys it does not arise: an owner writes the name | A provider's token need not carry a name, and the docs name no field for one |
+| How do people sign in? | **Chosen: passkeys, built into the tracker**, by the owner on 1 January 2027, in place of Keycloak (chosen on 29 December 2026 and run beside Zentik since). A provider stays as a setting. Logins for agents over the network are not built and have to be chosen then | It is one server and one database less, no password exists to be stolen or guessed, and ended access signs out at once |
 | How is text removed when it must be, such as a leaked secret or a person's private details? | One operator command that blanks the text of a named issue or comment in place, in history too, and records who ran it and when. No delete button | History keeps every old value and nothing can be deleted. Without this, a privacy request cannot be met without editing the database by hand |
 | How does an approver learn something is waiting when the app is closed? | One email per proposal, with a link to it. **Not built; waiting for your word** | A proposal expires after 72 hours |
 | Cedar policies in the Go MCP server | Ship without, add back when the Go validator is stable. **Shipped without** | The Go library's schema validator is still experimental |

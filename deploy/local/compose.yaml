@@ -4,16 +4,10 @@
 # for that run; it is for proving the images, and is not a way to host
 # Zentik.
 #
-# Three names, as a deployment has three addresses:
+# Two names, as a deployment has two addresses:
 #   https://zentik.test:PORT      the web app
 #   https://api.zentik.test:PORT  the tracker
-#   https://id.zentik.test:PORT   Keycloak
 name: zentik-e2e-deploy
-
-x-oidc: &oidc
-  ZENTIK_OIDC_ISSUER: https://id.zentik.test:${PORT}/realms/zentik
-  ZENTIK_OIDC_AUDIENCE: https://api.zentik.test/
-  ZENTIK_OIDC_CLIENT_ID: zentik-web
 
 services:
   db:
@@ -24,40 +18,6 @@ services:
       test: ["CMD", "pg_isready", "-U", "postgres"]
       interval: 1s
       retries: 60
-
-  # Keycloak's own database: a second server, so that neither Keycloak nor
-  # the tracker holds a login to the other's data.
-  id-db:
-    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
-    environment:
-      POSTGRES_PASSWORD: ${ID_DB_PASSWORD}
-    healthcheck:
-      test: ["CMD", "pg_isready", "-U", "postgres"]
-      interval: 1s
-      retries: 60
-
-  keycloak:
-    image: zentik-keycloak:e2e
-    environment:
-      <<: *oidc
-      ZENTIK_PUBLIC_URL: https://zentik.test:${PORT}
-      ZENTIK_OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET}
-      KC_HOSTNAME: https://id.zentik.test:${PORT}
-      KC_DB_URL: jdbc:postgresql://id-db:5432/postgres
-      KC_DB_USERNAME: postgres
-      KC_DB_PASSWORD: ${ID_DB_PASSWORD}
-      KC_BOOTSTRAP_ADMIN_USERNAME: admin
-      KC_BOOTSTRAP_ADMIN_PASSWORD: ${ID_ADMIN_PASSWORD}
-      # As a platform adds variables of its own: Keycloak must not see it.
-      PLATFORM_OWN_VARIABLE: "for the platform"
-    depends_on:
-      id-db: { condition: service_healthy }
-    healthcheck:
-      # The image has no curl. Ready means the realm can be read: Keycloak's
-      # own readiness answer comes before it has finished starting.
-      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /realms/zentik/.well-known/openid-configuration HTTP/1.1\\r\\nHost: keycloak\\r\\nConnection: close\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q ' 200 '"]
-      interval: 2s
-      retries: 90
 
   # Runs once and stops. It alone is given the address of the database's
   # owner; the tracker that serves never is.
@@ -73,15 +33,11 @@ services:
   tracker:
     image: zentik-tracker:e2e
     environment:
-      <<: *oidc
-      ZENTIK_AUTH: oidc
+      ZENTIK_AUTH: passkey
+      ZENTIK_PUBLIC_URL: https://zentik.test:${PORT}
       ZENTIK_DATABASE_URL: postgres://zentik_login:${DB_LOGIN_PASSWORD}@db:5432/postgres?sslmode=disable
-      SSL_CERT_FILE: /certs/ca.pem
-    volumes: ["${CERTS}:/certs:ro"]
     depends_on:
       prepare: { condition: service_completed_successfully }
-      keycloak: { condition: service_healthy }
-      proxy: { condition: service_started }
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 1s
@@ -90,14 +46,14 @@ services:
   web:
     image: zentik-web:e2e
     environment:
-      <<: *oidc
-      ZENTIK_OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET}
+      ZENTIK_AUTH: passkey
       ZENTIK_PUBLIC_URL: https://zentik.test:${PORT}
       ZENTIK_TRACKER_URL: https://api.zentik.test:${PORT}
       NODE_EXTRA_CA_CERTS: /certs/ca.pem
     volumes: ["${CERTS}:/certs:ro"]
     depends_on:
       tracker: { condition: service_healthy }
+      proxy: { condition: service_started }
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/sign-in"]
       interval: 1s
@@ -116,4 +72,4 @@ services:
     ports: ["127.0.0.1:${PORT}:${PORT}"]
     networks:
       default:
-        aliases: [zentik.test, api.zentik.test, id.zentik.test]
+        aliases: [zentik.test, api.zentik.test]

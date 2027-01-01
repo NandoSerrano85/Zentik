@@ -174,16 +174,22 @@ END $$;
 CREATE TRIGGER a_session_comes_from_a_passkey BEFORE INSERT OR UPDATE OR DELETE ON sessions
   FOR EACH ROW EXECUTE FUNCTION a_session_comes_from_a_passkey();
 
--- A link is made by an owner, in their own name, for a person whose access
--- stands. It is opened once, as the account of the passkey being shown.
+-- A link is made in the maker's own name for a person whose access stands.
+-- That only an owner makes one is held by what follows from it below: a line
+-- of history and a change to the member, which are an owner's to write. It is
+-- opened once, as the account of the passkey being shown.
 CREATE FUNCTION a_link_works_once() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
-    -- That it is an owner is held by the policy owners_or_shown.
+    -- Two owners who make a link for each other at the same moment would
+    -- leave nobody who can sign in. Here the second waits for the first, and
+    -- by then is nobody in this workspace, so what follows is refused. So it
+    -- is with one whose own role or access ends meanwhile.
+    PERFORM 1 FROM workspaces w WHERE w.id = NEW.workspace_id FOR NO KEY UPDATE;
     IF NEW.used_at IS NOT NULL
        OR NOT EXISTS (SELECT 1 FROM members m WHERE m.workspace_id = NEW.workspace_id AND m.id = NEW.made_by AND m.subject = app_subject())
        OR NOT EXISTS (SELECT 1 FROM members m WHERE m.workspace_id = NEW.workspace_id AND m.id = NEW.member_id AND m.kind = 'person' AND m.ended_at IS NULL) THEN
-      RAISE EXCEPTION 'only an owner makes a link, in their own name, for a person who is here'
+      RAISE EXCEPTION 'a link is made in one''s own name, for a person who is here'
         USING ERRCODE = 'insufficient_privilege';
     END IF;
   ELSIF app_via() IS DISTINCT FROM 'joining' OR OLD.account_id IS DISTINCT FROM shown_link_makes()
@@ -207,17 +213,6 @@ BEGIN
       VALUES (NEW.workspace_id, NEW.member_id, NEW.made_by, 'link_made', NEW.created_at);
     UPDATE members SET subject = 'passkey:' || NEW.account_id, version = version + 1
       WHERE workspace_id = NEW.workspace_id AND id = NEW.member_id AND subject IS DISTINCT FROM 'passkey:' || NEW.account_id;
-    -- Two owners who make a link for each other at the same moment would
-    -- leave nobody who can sign in: the second finds that, and is refused.
-    -- Whoever runs the server makes one for an owner in that owner's own
-    -- name, and that is for when nobody is left.
-    IF NEW.made_by <> NEW.member_id AND EXISTS (SELECT 1 FROM members m WHERE m.id = NEW.member_id AND m.role = 'owner') THEN
-      PERFORM 1 FROM workspaces w WHERE w.id = NEW.workspace_id FOR NO KEY UPDATE;
-      IF NOT an_owner_is_left(NEW.workspace_id) THEN
-        RAISE EXCEPTION 'a workspace keeps at least one owner who has signed in'
-          USING ERRCODE = 'restrict_violation';
-      END IF;
-    END IF;
   ELSE
     INSERT INTO member_events (workspace_id, member_id, actor_id, kind, created_at)
       VALUES (NEW.workspace_id, NEW.member_id, NEW.member_id, 'link_opened', NEW.used_at);

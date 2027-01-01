@@ -16,8 +16,3 @@ https://api.zentik.test:{$PORT} {
 	import local
 	reverse_proxy tracker:8080
 }
-
-https://id.zentik.test:{$PORT} {
-	import local
-	reverse_proxy keycloak:8080
-}

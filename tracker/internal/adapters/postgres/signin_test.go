@@ -137,6 +137,8 @@ func TestARowOpensOnlyToWhoeverShowsIt(t *testing.T) {
 	}
 }
 
+const makePasskey = `INSERT INTO passkeys (credential_id, account_id, public_key, may_sync, sign_count, created_at) VALUES ($1, $2, '\x01', false, 0, now())`
+
 // What the database refuses of sign-in, whoever asks and whatever the
 // server forgot.
 func TestTheDatabaseHoldsTheRulesOfSigningIn(t *testing.T) {
@@ -163,7 +165,6 @@ func TestTheDatabaseHoldsTheRulesOfSigningIn(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	passkey := `INSERT INTO passkeys (credential_id, account_id, public_key, may_sync, sign_count, created_at) VALUES ($1, $2, '\x01', false, 0, now())`
 	session := `INSERT INTO sessions (token_hash, account_id, challenge, created_at, expires_at) VALUES ($1, $2, sha256($1), now(), now() + $3::interval)`
 	link := `INSERT INTO sign_in_links (token_hash, workspace_id, member_id, account_id, made_by, created_at, expires_at) VALUES (sha256(gen_random_uuid()::text::bytea), $1, $2, gen_random_uuid(), $3, now(), now() + $4::interval)`
 	for _, c := range []struct {
@@ -173,11 +174,11 @@ func TestTheDatabaseHoldsTheRulesOfSigningIn(t *testing.T) {
 		args []any
 		want string
 	}{
-		{"a passkey made with no link", signing, passkey, []any{a.cred, a.account}, insufficientPrivilege},
-		{"a passkey made by an owner", owner, passkey, []any{fresh, a.linkAccount}, insufficientPrivilege},
-		{"a passkey for another account than the link's", joining, passkey, []any{fresh, b.linkAccount}, insufficientPrivilege},
-		{"a second passkey for an account that has one", joining, passkey, []any{fresh, a.account}, insufficientPrivilege},
-		{"a passkey after the link's time", late, passkey, []any{fresh, a.linkAccount}, insufficientPrivilege},
+		{"a passkey made with no link", signing, makePasskey, []any{a.cred, a.account}, insufficientPrivilege},
+		{"a passkey made by an owner", owner, makePasskey, []any{fresh, a.linkAccount}, insufficientPrivilege},
+		{"a passkey for another account than the link's", joining, makePasskey, []any{fresh, b.linkAccount}, insufficientPrivilege},
+		{"a second passkey for an account that has one", joining, makePasskey, []any{fresh, a.account}, insufficientPrivilege},
+		{"a passkey after the link's time", late, makePasskey, []any{fresh, a.linkAccount}, insufficientPrivilege},
 		{"a passkey given another key", signing, `UPDATE passkeys SET public_key = '\x02'`, nil, insufficientPrivilege},
 		{"a passkey given to another account", signing, `UPDATE passkeys SET account_id = gen_random_uuid()`, nil, insufficientPrivilege},
 		{"a passkey removed", signing, `DELETE FROM passkeys`, nil, insufficientPrivilege},
@@ -190,7 +191,7 @@ func TestTheDatabaseHoldsTheRulesOfSigningIn(t *testing.T) {
 		{"a session cleared away before its time", signing, `DELETE FROM sessions`, nil, insufficientPrivilege},
 
 		{"a link by a member", showing{workspaceID: a.ws, subject: domain.PasskeyIssuer + a.account}, link, []any{a.ws, a.plain, a.plain, "1 day"}, insufficientPrivilege},
-		{"a link in another owner's name", owner, link, []any{a.ws, a.plain, a.invited, "1 day"}, insufficientPrivilege},
+		{"a link in somebody else's name", owner, link, []any{a.ws, a.plain, a.invited, "1 day"}, insufficientPrivilege},
 		{"a link for an agent", owner, link, []any{a.ws, a.spare, a.person, "1 day"}, insufficientPrivilege},
 		{"a link for somebody in another workspace", owner, link, []any{a.ws, b.plain, a.person, "1 day"}, insufficientPrivilege},
 		{"a link that lasts longer than 3 days", owner, link, []any{a.ws, a.plain, a.person, "4 days"}, checkViolation},
@@ -204,6 +205,7 @@ func TestTheDatabaseHoldsTheRulesOfSigningIn(t *testing.T) {
 		{"somebody made an owner before they joined", owner, `UPDATE members SET role = 'owner' WHERE id = $1`, []any{a.invited}, insufficientPrivilege},
 		{"a sign-in changed by whoever shows a link", joining, `UPDATE members SET subject = 'passkey:' || $1::text WHERE subject = app_subject()`, []any{b.account}, insufficientPrivilege},
 		{"somebody added as the account of a passkey, with no link", owner, `INSERT INTO members (workspace_id, kind, name, subject, role, all_projects) VALUES ($1, 'person', 'Planted', 'passkey:' || $2::text, 'member', true)`, []any{a.ws, b.account}, insufficientPrivilege},
+		{"a sign-in made into a provider's by whoever shows a link", joining, `UPDATE members SET subject = 'https://id.example.com|1' WHERE subject = app_subject()`, nil, insufficientPrivilege},
 		{"a role changed by whoever shows a link", joining, `UPDATE members SET role = 'approver' WHERE subject = app_subject()`, nil, insufficientPrivilege},
 		{"a sign-in of somebody who joined, changed by an owner", owner, `UPDATE members SET subject = 'passkey:' || $1::text WHERE subject = 'passkey:' || $2::text`, []any{b.account, a.account}, insufficientPrivilege},
 		{"somebody else's history written by whoever shows a link", joining, `INSERT INTO member_events (workspace_id, member_id, actor_id, kind) VALUES ($1, $2, $2, 'link_opened')`, []any{a.ws, a.person}, insufficientPrivilege},
@@ -217,6 +219,73 @@ func TestTheDatabaseHoldsTheRulesOfSigningIn(t *testing.T) {
 				t.Errorf("changed %d rows, error %v; want it refused with %s", n, err, c.want)
 			}
 		})
+	}
+}
+
+// A link for somebody whose access has ended since makes nothing, and it
+// works again if their access is given back before its time is up.
+func TestALinkOfSomebodyWhoseAccessEndedMakesNothing(t *testing.T) {
+	s := open(t)
+	a := fill(t, s)
+	owner := showing{workspaceID: a.ws, subject: a.owner}
+	joining := showing{via: "joining", link: a.link, credential: bytesOf(t, 32), workspaceID: a.ws, subject: domain.PasskeyIssuer + a.linkAccount, now: time.Now()}
+	for _, c := range []struct{ ended, want string }{{"now()", insufficientPrivilege}, {"NULL", ""}} {
+		if _, err := s.try(t, owner, `UPDATE members SET ended_at = `+c.ended+` WHERE id = $1`, a.invited); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.try(t, joining, makePasskey, joining.credential, a.linkAccount); code(err) != c.want {
+			t.Errorf("ended %s: %v, want %q", c.ended, err, c.want)
+		}
+	}
+}
+
+// Somebody who opens a link gets the place it is for and no more: not in the
+// same breath either, when the link has just been opened and they are in.
+func TestOpeningALinkGivesNothingElse(t *testing.T) {
+	s := open(t)
+	a := fill(t, s)
+	sh := showing{via: "joining", link: a.link, credential: bytesOf(t, 32), session: bytesOf(t, 32), workspaceID: a.ws, subject: domain.PasskeyIssuer + a.linkAccount, now: time.Now()}
+	for _, set := range []string{`role = 'owner'`, `role = 'approver'`, `name = 'Somebody else'`, `signed_in_at = now()`, `ended_at = now()`, `all_projects = false`} {
+		err := pgx.BeginFunc(t.Context(), s.pool, func(tx pgx.Tx) error {
+			if err := s.scope(t.Context(), tx, sh.workspaceID, sh.subject); err != nil {
+				return err
+			}
+			for _, step := range []struct {
+				sql  string
+				args []any
+			}{{showSQL, sh.args()}, {makePasskey, []any{sh.credential, a.linkAccount}}, {`UPDATE sign_in_links SET used_at = now(), opened_as = account_id WHERE used_at IS NULL`, nil}} {
+				if _, err := tx.Exec(t.Context(), step.sql, step.args...); err != nil {
+					t.Fatalf("%s: %v", step.sql, err)
+				}
+			}
+			tag, err := tx.Exec(t.Context(), `UPDATE members SET `+set+` WHERE subject = app_subject()`)
+			if err == nil {
+				t.Errorf("%s: done to %d members", set, tag.RowsAffected())
+			}
+			return err
+		})
+		if code(err) != insufficientPrivilege {
+			t.Errorf("%s: %v, want it refused", set, err)
+		}
+	}
+}
+
+// What the server's role may do to these tables at all, whatever the
+// policies and triggers then say. Nothing in them is removed but a session
+// whose time has passed, and no row can be changed as a whole.
+func TestWhatTheServersRoleMayDoToSignIn(t *testing.T) {
+	s := open(t)
+	for table, want := range map[string]string{
+		"passkeys": "SELECT INSERT sign_count", "sign_in_links": "SELECT INSERT opened_as used_at",
+		"sessions": "SELECT INSERT DELETE ended_at", "sign_in_key": "SELECT",
+	} {
+		var got string
+		err := s.pool.QueryRow(t.Context(), `SELECT concat_ws(' ',
+			(SELECT string_agg(p, ' ' ORDER BY n) FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) WITH ORDINALITY x(p, n) WHERE has_table_privilege($1, $2, p)),
+			(SELECT string_agg(attname, ' ' ORDER BY attname) FROM pg_attribute WHERE attrelid = $2::regclass AND attnum > 0 AND has_column_privilege($1, $2, attname, 'UPDATE')))`, AppRole, table).Scan(&got)
+		if err != nil || got != want {
+			t.Errorf("%s: may %q, want %q (%v)", table, got, want, err)
+		}
 	}
 }
 
@@ -309,6 +378,10 @@ func TestALinkIsInHistoryAndReplacesWhatWasThere(t *testing.T) {
 	if l, _, err := s.Link(ctx, a.link, time.Now()); err != nil || l != nil {
 		t.Errorf("the older link still works: %+v, %v", l, err)
 	}
+	old := showing{via: "joining", link: a.link, credential: bytesOf(t, 32), workspaceID: a.ws, subject: domain.PasskeyIssuer + a.linkAccount, now: time.Now()}
+	if _, err := s.try(t, old, makePasskey, old.credential, a.linkAccount); code(err) != insufficientPrivilege {
+		t.Errorf("the older link made a passkey: %v", err)
+	}
 	l, m, err := s.Link(ctx, newer, time.Now())
 	if err != nil || l == nil || m.Member.ID != a.invited || m.Workspace.ID != a.ws {
 		t.Fatalf("the newer link: %+v, %+v, %v", l, m, err)
@@ -343,55 +416,100 @@ func TestALinkIsInHistoryAndReplacesWhatWasThere(t *testing.T) {
 }
 
 // Two owners who make a link for each other at the same moment would both be
-// signed out with nobody to ask.
+// signed out with nobody to ask. So would one who makes a link while the
+// other ends their access or takes their role. Here the first has done its
+// work and not yet said so when the second begins, which is the worst moment.
 func TestTwoOwnersCannotLockEachOtherOut(t *testing.T) {
 	s := open(t)
 	ctx := t.Context()
-	for range 8 {
-		tn := fill(t, s)
-		second := "rls-second:" + tn.ws
-		var other string
-		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := s.scope(ctx, tx, tn.ws, tn.owner); err != nil {
-				return err
+	link := func(tn tenant, by, whose string) func(pgx.Tx) error {
+		return func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `INSERT INTO sign_in_links (token_hash, workspace_id, member_id, account_id, made_by, created_at, expires_at)
+				VALUES (sha256(gen_random_uuid()::text::bytea), $1, $2, gen_random_uuid(), $3, now(), now() + interval '1 day')`, tn.ws, whose, by)
+			return err
+		}
+	}
+	change := func(whose, set string) func(pgx.Tx) error {
+		return func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `UPDATE members SET `+set+` WHERE id = $1`, whose)
+			return err
+		}
+	}
+	for name, does := range map[string]func(tn tenant, other string) (first, then func(pgx.Tx) error){
+		"a link each": func(tn tenant, other string) (_, _ func(pgx.Tx) error) {
+			return link(tn, tn.person, other), link(tn, other, tn.person)
+		},
+		"a role taken, then a link": func(tn tenant, other string) (_, _ func(pgx.Tx) error) {
+			return change(other, `role = 'member'`), link(tn, other, tn.person)
+		},
+		"access ended, then a link": func(tn tenant, other string) (_, _ func(pgx.Tx) error) {
+			return change(other, `ended_at = now()`), link(tn, other, tn.person)
+		},
+		"a link, then a role taken": func(tn tenant, other string) (_, _ func(pgx.Tx) error) {
+			return link(tn, tn.person, other), change(tn.person, `role = 'member'`)
+		},
+		"a link, then access ended": func(tn tenant, other string) (_, _ func(pgx.Tx) error) {
+			return link(tn, tn.person, other), change(tn.person, `ended_at = now()`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tn := fill(t, s)
+			second := "rls-second:" + tn.ws
+			if _, err := s.try(t, showing{workspaceID: tn.ws, subject: tn.owner}, `INSERT INTO members (workspace_id, kind, name, subject, role, all_projects) VALUES ($1, 'person', 'Second owner', $2, 'owner', true)`, tn.ws, second); err != nil {
+				t.Fatal(err)
 			}
-			return tx.QueryRow(ctx, `INSERT INTO members (workspace_id, kind, name, subject, role, all_projects) VALUES ($1, 'person', 'Second owner', $2, 'owner', true) RETURNING id::text`, tn.ws, second).Scan(&other)
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.try(t, showing{workspaceID: tn.ws, subject: second}, `UPDATE members SET signed_in_at = now() WHERE id = $1`, other); err != nil {
-			t.Fatal(err)
-		}
-		make1 := func(by, subject, whose string) error {
-			return s.InWorkspace(ctx, tn.ws, subject, func(tx ports.Tx) error {
-				if err := tx.LockMember(whose); err != nil {
-					return err
+			if _, err := s.try(t, showing{workspaceID: tn.ws, subject: second}, `UPDATE members SET signed_in_at = now() WHERE subject = app_subject()`); err != nil {
+				t.Fatal(err)
+			}
+			var other string
+			begin := func(subject string) pgx.Tx {
+				t.Helper()
+				tx, err := s.pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
 				}
-				now := time.Now()
-				return tx.InsertLink(domain.Link{TokenHash: bytesOf(t, 32), MemberID: whose, Account: uuid(t, s), MadeBy: by, At: now, ExpiresAt: now.Add(time.Hour)})
-			})
-		}
-		done := make(chan error, 2)
-		go func() { done <- make1(tn.person, tn.owner, other) }()
-		go func() { done <- make1(other, second, tn.person) }()
-		first, then := <-done, <-done
-		if (first == nil) == (then == nil) {
-			t.Fatalf("of two owners making links for each other: %v and %v; want one to be refused", first, then)
-		}
-		var left int
-		err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := s.scope(ctx, tx, tn.ws, ""); err != nil {
-				return err
+				t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+				if err := s.scope(ctx, tx, tn.ws, subject); err != nil {
+					t.Fatal(err)
+				}
+				return tx
 			}
+			one, two := begin(tn.owner), begin(second)
+			if err := one.QueryRow(ctx, `SELECT id::text FROM members WHERE subject = $1`, second).Scan(&other); err != nil {
+				t.Fatal(err)
+			}
+			first, then := does(tn, other)
+			if err := first(one); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				err := then(two)
+				if err == nil {
+					err = two.Commit(ctx)
+				}
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				t.Fatalf("the second did not wait for the first: %v", err)
+			case <-time.After(200 * time.Millisecond):
+			}
+			if err := one.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; code(err) != insufficientPrivilege && code(err) != restrictViolation {
+				t.Errorf("the second: %v; want it refused", err)
+			}
+			var left int
+			tx := begin("")
 			if _, err := tx.Exec(ctx, `SELECT set_config('app.via', 'access', true)`); err != nil {
-				return err
+				t.Fatal(err)
 			}
-			return tx.QueryRow(ctx, `SELECT count(*) FROM members WHERE role = 'owner' AND NOT waits_on_a_link(id)`).Scan(&left)
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM members WHERE role = 'owner' AND ended_at IS NULL AND NOT waits_on_a_link(id)`).Scan(&left); err != nil || left != 1 {
+				t.Errorf("%d owners can sign in, want 1 (%v)", left, err)
+			}
 		})
-		if err != nil || left != 1 {
-			t.Fatalf("%d owners can sign in, want 1 (%v)", left, err)
-		}
 	}
 }
 

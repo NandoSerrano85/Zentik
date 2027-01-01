@@ -3,7 +3,6 @@
 package passkeys
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -202,12 +201,9 @@ func (p *Passkeys) Shown(answer []byte, fresh func(challenge []byte) error, find
 	}
 	owner := account{id: id[:], passkey: []webauthn.Credential{{ID: k.CredentialID, PublicKey: k.PublicKey,
 		Flags: webauthn.CredentialFlags{BackupEligible: k.MaySync}, Authenticator: webauthn.Authenticator{SignCount: k.SignCount}}}}
-	_, c, err := p.w.ValidatePasskeyLogin(func(rawID, userHandle []byte) (webauthn.User, error) {
-		if !bytes.Equal(userHandle, id[:]) {
-			return nil, errors.New("another account's passkey")
-		}
-		return owner, nil
-	}, webauthn.SessionData{Challenge: challenge, RelyingPartyID: p.w.Config.RPID, UserVerification: protocol.VerificationRequired}, got)
+	// The device says whose passkey it is as well, and the library holds that
+	// against the owner.
+	_, c, err := p.w.ValidatePasskeyLogin(func(_, _ []byte) (webauthn.User, error) { return owner, nil }, webauthn.SessionData{Challenge: challenge, RelyingPartyID: p.w.Config.RPID, UserVerification: protocol.VerificationRequired}, got)
 	if err != nil {
 		return none, nil, p.refuse(notProven)
 	}
@@ -226,9 +222,6 @@ func decode(challenge string) ([]byte, error) {
 // challenge asks whether what the browser says was signed was given out
 // here. That the device signed the same is proved after.
 func (p *Passkeys) challenge(said string, fresh func([]byte) error) (string, error) {
-	if len(said) > 200 {
-		return "", p.refuse(notRead)
-	}
 	raw, err := decode(said)
 	if err != nil {
 		return "", p.refuse(notRead)

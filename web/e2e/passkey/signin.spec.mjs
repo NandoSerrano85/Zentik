@@ -6,18 +6,30 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { request as plain } from "node:http";
+import { request as secure } from "node:https";
 import { after, before, test } from "node:test";
+
+import { chromium } from "playwright";
 
 import { launch, newPage as openPage, unique, violations } from "../helpers.mjs";
 
 const WEB = process.env.ZENTIK_PUBLIC_URL;
 const LINK = new RegExp(`${WEB}/join#[\\w-]{43}`);
 
+// Behind https (scripts/e2e-deploy.sh) the names are this machine, and the
+// certificate is one made for the run. The browser is told its key, and so
+// takes that one and no other.
+const HERE = process.env.ZENTIK_E2E_ALL_NAMES_ARE;
 let browser;
-before(async () => (browser = await launch()));
+before(async () => {
+  browser = HERE
+    ? await chromium.launch({ args: [`--host-resolver-rules=MAP * ${HERE}`, "--proxy-server=direct://", `--ignore-certificate-errors-spki-list=${process.env.ZENTIK_E2E_TLS_KEY}`] })
+    : await launch();
+});
 after(async () => browser?.close());
 
-const operator = (...args) => execFileSync(process.env.ZENTIK_E2E_TRACKER_BIN, args, { encoding: "utf8" });
+const operator = (...args) => execFileSync(process.env.ZENTIK_E2E_TRACKER_BIN, args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], timeout: 30_000 });
 function newWorkspace(owner = "Olive Owner") {
   const said = operator("new-workspace", "--name", unique("Team"), "--owner", owner);
   return { slug: /made the workspace (\S+),/.exec(said)[1], link: LINK.exec(said)[0] };
@@ -38,6 +50,20 @@ async function newDevice(viewport) {
     says: (isUserVerified) => cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified }),
     passkeys: async () => (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials,
   };
+}
+
+// A request made by the check itself, not the browser. Redirects are not
+// followed.
+function ask(path, { method = "GET", headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const lookup = HERE ? { lookup: (_name, _options, done) => done(null, [{ address: HERE, family: 4 }]) } : {};
+    const req = (WEB.startsWith("https") ? secure : plain)(`${WEB}${path}`, { method, headers, ...lookup, signal: AbortSignal.timeout(15_000) }, (res) => {
+      let text = "";
+      res.on("close", () => res.complete || reject(new Error(`${method} ${path}: the answer was cut short`)));
+      res.setEncoding("utf8").on("data", (part) => (text += part)).on("end", () => resolve({ status: res.statusCode, text, cookies: res.headers["set-cookie"] ?? [], cache: res.headers["cache-control"] }));
+    });
+    req.on("error", reject).end(body);
+  });
 }
 
 const button = (page, name) => page.getByRole("button", { name, exact: true });
@@ -280,28 +306,31 @@ test("a page with no link says so, and nobody makes a workspace by themselves", 
 });
 
 test("the four steps answer this site's own pages, and nothing long", async () => {
-  const ask = (step, headers = {}, body = "{}") => fetch(`${WEB}/sign-in/passkey/${step}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body });
-  for (const step of ["options", "finish", "look", "open"]) {
+  const step = (name, headers = {}, body = "{}") => ask(`/sign-in/passkey/${name}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body });
+  for (const name of ["options", "finish", "look", "open"]) {
     for (const headers of [{ "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }, { "sec-fetch-site": "none" }, { origin: "https://elsewhere.example.com" }, { origin: "null" }]) {
-      const got = await ask(step, headers);
-      assert.equal(got.status, 403, `${step} from ${JSON.stringify(headers)}`);
-      assert.equal(got.headers.get("set-cookie"), null);
+      const got = await step(name, headers);
+      assert.equal(got.status, 403, `${name} from ${JSON.stringify(headers)}`);
+      assert.deepEqual(got.cookies, []);
     }
-    assert.equal((await ask(step, {}, `"${"a".repeat(25 * 1024)}"`)).status, 413, `${step} with 25 KiB`);
-    assert.equal((await fetch(`${WEB}/sign-in/passkey/${step}`)).status, 405, `${step} by GET`);
-    assert.equal((await ask(step)).headers.get("cache-control"), "no-store");
+    for (const size of [25, 90]) assert.equal((await step(name, {}, `"${"a".repeat(size * 1024)}"`)).status, 413, `${name} with ${size} KiB`);
+    assert.equal((await ask(`/sign-in/passkey/${name}`)).status, 405, `${name} by GET`);
+    assert.equal((await step(name)).cache, "no-store");
   }
-  for (const step of ["toString", "constructor", "sign-out", "x"]) assert.equal((await ask(step)).status, 404, step);
+  for (const name of ["toString", "constructor", "sign-out", "x"]) assert.equal((await step(name)).status, 404, name);
 });
 
-test("the development sign-in and a provider's are not here", async () => {
-  for (const path of ["/sign-in/start", "/sign-in/callback"]) {
-    const got = await fetch(`${WEB}${path}`, { method: path.endsWith("start") ? "POST" : "GET", redirect: "manual" });
-    assert.ok(got.status === 404 || got.status === 303, `${path}: ${got.status}`);
-    assert.ok(!got.headers.getSetCookie().some((c) => /^(__Host-)?zentik_session=[^;]/.test(c)), path);
-  }
+test("no other way to sign in is here", async () => {
+  assert.equal((await ask("/sign-in/start", { method: "POST" })).status, 404);
+  const back = await ask("/sign-in/callback?code=x&state=y");
+  assert.ok(back.status !== 200 && !back.cookies.some((c) => /^(__Host-)?zentik_session=[^;]/.test(c)), `${back.status} ${back.cookies}`);
   const device = await newDevice();
   await device.page.goto(`${WEB}/sign-in`);
   assert.equal(await device.page.getByRole("textbox").count(), 0, "there is a name or a password to type");
   await device.context.close();
+});
+
+test("the web app says it is up without a sign-in, and says nothing else", async () => {
+  const got = await ask("/healthz");
+  assert.deepEqual([got.status, got.text], [200, "ok\n"]);
 });
