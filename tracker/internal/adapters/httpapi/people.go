@@ -33,8 +33,12 @@ type personJSON struct {
 	// SignedIn says they have opened the workspace. Until then SignIn can be
 	// put right.
 	SignedIn bool `json:"signed_in"`
-	// LinkUntil is set while they have a link to open, and cannot sign in
-	// until they do. It may have passed: then they need a new one.
+	// SignsIn is how they sign in: "passkey"; "link", once they have opened
+	// it and not before; "provider"; or null when they cannot.
+	SignsIn *string `json:"signs_in"`
+	// LinkUntil is when the link they have still to open stops working. When
+	// it has passed, or is null for somebody who signs in by a link, they need
+	// a new one.
 	LinkUntil *time.Time `json:"link_until"`
 	Version   int        `json:"version"`
 }
@@ -69,7 +73,7 @@ func person(m domain.Member) personJSON {
 	if strings.HasPrefix(signIn, domain.PasskeyIssuer) {
 		signIn = ""
 	}
-	return personJSON{memberJSON: member(m), SignIn: ptr(signIn), AllProjects: m.AllProjects, Projects: projects, EndedAt: m.EndedAt, SignedIn: m.SignedIn, LinkUntil: m.LinkUntil, Version: m.Version}
+	return personJSON{memberJSON: member(m), SignIn: ptr(signIn), AllProjects: m.AllProjects, Projects: projects, EndedAt: m.EndedAt, SignedIn: m.SignedIn, SignsIn: ptr(string(m.SignsIn)), LinkUntil: m.LinkUntil, Version: m.Version}
 }
 
 func (s *Server) people(w http.ResponseWriter, r *http.Request, a app.Actor) error {

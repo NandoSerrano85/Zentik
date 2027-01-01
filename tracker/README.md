@@ -295,18 +295,21 @@ and has no name; `members` says what it opens, by the subject
 | Rule | Where it is held | Proof |
 | --- | --- | --- |
 | The only way to an account is a link, made by an owner for one person, or by an operator for an owner. A passkey nobody gave a link for cannot be stored | The database, by triggers: a passkey is for the account the link being shown makes | `TestTheDatabaseHoldsTheRulesOfSigningIn`, `TestALinkWorksOnce` |
-| A link works once, for 72 hours, until a newer one is made or the person's access ends. Two who open it at one moment: one is in | The database, under a lock on the link; the program says why | `TestALinkWorksOnce`, `TestANewLinkEndsWhatCameBefore`, `TestALinkOfSomebodyWhoseAccessEndedMakesNothing` |
+| A link works once, for 72 hours, until a newer one is made or the person's access ends. Giving the access back does not bring the link back, and which of two links is the newer is not a clock's to say. Two who open it at one moment: one is in | The database, under a lock on the link; the program says why | `TestALinkWorksOnce`, `TestANewLinkEndsWhatCameBefore`, `TestALinkOfSomebodyWhoseAccessEndedMakesNothing`, `TestTheNewerLinkIsTheOneMadeLater` |
 | Making a link ends the old passkey's access to that workspace, every session of it there and every older link, at once | The database moves the member to an account that does not exist yet, in the same write | `TestANewLinkEndsWhatCameBefore`, `TestALinkIsInHistoryAndReplacesWhatWasThere` |
-| A link is about one place in one workspace. Whoever makes links in one has no say over, and learns nothing of, the same person's place in another: the account behind a person is never sent to an owner | The database; the program leaves `sign_in` empty for a passkey | `TestALinkIsAboutOneWorkspace` |
+| What a link replaced stays replaced: a passkey that was used in a workspace before opens no link there, and its owner is told to make a new one | The database; the program says why | `TestAPasskeyThatWasHereOpensNoLink`, `TestANewLinkIsNotOpenedByWhatItReplaced`, `TestSomebodyAddedAgainMakesANewPasskey` |
+| A link is about one place in one workspace. Whoever makes links in one has no say over, and learns nothing of, the same person's place in another. The People page names no account. An owner who looks at a link they made, before it is opened, can read the id of the account it will make, which opens nothing | The database; the program leaves `sign_in` empty for a passkey | `TestALinkIsAboutOneWorkspace` |
 | Opening a link gives the place it is for and no more: not a role, a name or a project, nor a line in anybody else's history | The database, by `each_source_writes_only_its_own` and the trigger on `members` | `TestOpeningALinkGivesNothingElse`, `TestTheDatabaseHoldsTheRulesOfSigningIn` |
-| No link makes a new owner. A person waiting for one cannot be made an owner, and an owner makes none for themselves | The program and the database | `TestNobodyBecomesAnOwnerByALink` |
-| A workspace keeps an owner who can sign in, also when two make each other a link at once, or one makes a link while the other ends their access | The database, under a lock on the workspace | `TestTwoOwnersCannotLockEachOtherOut`, `TestAnOwnerWhoWaitsForALinkIsNotLeft` |
+| No link makes a new owner. A person waiting for one cannot be made an owner | The program and the database | `TestNobodyBecomesAnOwnerByALink` |
+| An owner makes no link for themselves, which would sign them out before they had opened it | The program alone. The database takes one in an owner's own name, because that is what `owner-link` makes | `TestNobodyBecomesAnOwnerByALink` |
+| A workspace keeps an owner who can sign in, also when two make each other a link at once, or one makes a link while the other ends their access. One who waits for a link is not counted, nor is one whose sign-in is a provider's where people use passkeys | The database, under a lock on the workspace; the program takes the lock first and tells the second owner why | `TestTwoOwnersCannotLockEachOtherOut`, `TestTwoOwnersActingOnEachOther`, `TestAnOwnerWhoWaitsForALinkIsNotLeft`, `TestAnOwnerWhoSignsInAnotherWayIsNotLeft` |
 | Who made a link, and when it was opened, are in the history of access and cannot be left out | The database writes both lines itself | `TestALinkIsInHistoryAndReplacesWhatWasThere` |
-| A device's answer counts only whole: made for this site's exact address, by the passkey it names, after the device saw who was there, to a question this tracker asked for this purpose in the last five minutes, and once | The program, with [go-webauthn](https://github.com/go-webauthn/webauthn); once, by the database | `TestADevicesAnswerIsTakenOnlyWhole`: 15 spoiled answers, each tried to sign in and to join, and 11 more that are another's, for another question, late or repeated |
+| A device's answer counts only whole: made for this site's exact address, by the passkey it names, after the device saw who was there, to a question this tracker asked for this purpose in the last five minutes (ten for a link's, which is read before anybody presses), and once | The program, with [go-webauthn](https://github.com/go-webauthn/webauthn); once, by the database | `TestADevicesAnswerIsTakenOnlyWhole`: 15 spoiled answers, each tried to sign in and to join, and 12 more that are another's, for another question, late or repeated |
 | A passkey that was copied is noticed, on devices that count: a count that does not go up signs nobody in | The program and the database | `TestACopiedPasskeyIsNoticed`, `TestAPasskeysCountOnlyGoesUp` |
-| A session lasts 12 hours and ends at once by signing out, by a new link or by ended access. It does not begin again | The database | `TestEndingAccessSignsOut`, `TestASessionEndsForGood` |
+| A session lasts 12 hours. Signing out ends it. A new link, and ended access, end it for that workspace at once and for good: access that is given back is for the next sign-in | The database numbers links and sessions as they come, and moves the number a member is counted from, which no statement can set; the program asks for it on every request | `TestEndingAccessSignsOut`, `TestANewLinkIsNotOpenedByWhatItReplaced`, `TestASessionEndsInOneWorkspaceAlone`, `TestNobodySaysWhereSignInsCountFrom`, `TestASessionEndsForGood` |
+| When a session cannot be looked up just now, nobody is told that they are signed out, and no approver that nobody approved | The program | `TestAnUnansweredLookupIsNoRefusal` |
 | A passkey, a session, a link and the tracker's key are read only by whoever shows the one they name. A query that forgets to say which finds nothing | The database, by row-level security forced on all four tables | `TestARowOpensOnlyToWhoeverShowsIt` |
-| The server's role removes nothing but a session whose time has passed, and can change only the columns that change | The database's grants | `TestWhatTheServersRoleMayDoToSignIn` |
+| The server's role removes nothing but a session whose time has passed, and can change only the columns that change. It stores no link that is used already and no session that has ended | The database's grants | `TestWhatTheServersRoleMayDoToSignIn`, `TestSessionsWhoseTimeHasPassedGo` |
 | A stranger's request leaves no row, and is read to 24 KB, 16 KB of it a device's answer | The program: a question carries the tracker's own mark and its time, so none is kept | `TestWhatAStrangerSendsIsLimited` |
 | Nobody makes a workspace for themselves, and with a provider none of this answers | The program | `TestFromTheFirstLinkToSigningInAgain`, `TestWithAProviderThereAreNoPasskeys` |
 
@@ -326,6 +329,12 @@ What this does not do:
   as that person. History says who made it and when it was opened, and the
   person it was for finds that theirs does not work. An owner can already
   give anybody any role; what this adds is another's name.
+- It does not say whose passkey was copied, nor stop the copy for good. The log
+  says that there may be two of one; an owner who learns whose makes that
+  person a new link. Passkeys that devices copy by themselves do not count.
+- It does not end a provider's token. With `ZENTIK_AUTH=oidc`, access that is
+  ended is refused at once, and a token from before works again if the access
+  is given back while the token lasts, which is 12 hours at most.
 - It does not know whether a link reached the right person. Whoever opens it
   first has the place. It is sent by whatever means the owner trusts.
 - It does not prove which device a passkey is on: any maker is taken, and
@@ -333,6 +342,9 @@ What this does not do:
   password manager. Who gets into that account there has the passkey.
 - It does not survive a change of address. Passkeys belong to
   `ZENTIK_PUBLIC_URL`; if that changes, everybody needs a new link.
+- It has no command to change the key that questions are marked with. That key
+  signs nobody in: who has it, from a stolen backup, still needs a passkey to
+  answer, and each answer still works once.
 - It does not sign programs in. An agent is held to the MCP server's secret,
   as below.
 
@@ -353,7 +365,7 @@ and the message is written to be shown to a person.
 | `POST /v1/workspaces` | Creates a workspace with you as its owner. Refused with passkeys: whoever runs the tracker makes them |
 | `GET /v1/workspaces/{workspace}` | Its members, and the projects you can open |
 | `POST /v1/workspaces/{workspace}/projects` | Creates a project. Owners |
-| `GET /v1/workspaces/{workspace}/people` | Everybody, with role, projects, sign-in and whether they have used it (`signed_in`), and until when a link waits for them (`link_until`). Owners |
+| `GET /v1/workspaces/{workspace}/people` | Everybody, with role, projects, how they sign in (`signs_in`: `passkey`, `link`, `provider` or null), whether they have (`signed_in`), and until when a link waits for them (`link_until`). Owners |
 | `POST /v1/workspaces/{workspace}/people/{member}/link` | Makes somebody a new link and answers with it, once. Needs the `version` you read. Passkeys only. Owners |
 | `GET /v1/workspaces/{workspace}/people/{member}/history` | Changes to one person's access, newest first, 50 at a time; `before` takes the last number of the page before. Owners |
 | `POST /v1/workspaces/{workspace}/people` | Adds a person, with a role and projects. An agent is added by a command. Owners |

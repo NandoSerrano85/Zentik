@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -70,6 +71,9 @@ func originOf(publicURL string) (origin, host string, err error) {
 	if u.Scheme != "https" && !(u.Scheme == "http" && host == "localhost") {
 		return "", "", errors.New("ZENTIK_PUBLIC_URL must be https, or http://localhost on this machine: browsers make passkeys nowhere else")
 	}
+	if n, err := strconv.Atoi(u.Port()); u.Host != host && (err != nil || n < 1 || n > 65535 || u.Host != host+":"+strconv.Itoa(n)) {
+		return "", "", errors.New("ZENTIK_PUBLIC_URL must have its port as a browser shows it, or none")
+	}
 	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
 		return "", "", errors.New("ZENTIK_PUBLIC_URL must leave out the port a browser leaves out")
 	}
@@ -123,6 +127,7 @@ const (
 	notRead   = "a device's answer could not be read"
 	elsewhere = "a passkey was used at another address than ZENTIK_PUBLIC_URL"
 	notProven = "a device's answer did not prove what it has to"
+	oddSize   = "a device made a passkey whose id or key is shorter or longer than any is"
 	counted   = "a passkey's count did not go up, so there may be two of it"
 )
 
@@ -167,6 +172,9 @@ func (p *Passkeys) Made(answer []byte, accountID string, fresh func(challenge []
 		UserVerification: protocol.VerificationRequired, CredParams: parameters}, got)
 	if err != nil {
 		return none, p.refuse(notProven)
+	}
+	if len(c.ID) < domain.MinCredentialID || len(c.ID) > domain.MaxCredentialID || len(c.PublicKey) > domain.MaxPublicKey {
+		return none, p.refuse(oddSize)
 	}
 	return domain.Passkey{CredentialID: c.ID, Account: accountID, PublicKey: c.PublicKey, MaySync: c.Flags.BackupEligible, SignCount: c.Authenticator.SignCount}, nil
 }

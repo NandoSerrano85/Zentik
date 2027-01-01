@@ -66,7 +66,7 @@ Each of these stops the part from starting. None is a warning.
 | The database has not had the last migration the tracker was built with | It serves nothing, waits a minute for prepare, then stops and names the migration. A database that is further on is accepted, so an older version can be put back | `TestServeWaitsForTheMigrationsItNeeds`, `TestTheServerSeesWhetherItsMigrationsRan`; `scripts/e2e-deploy.sh` starts one early |
 | The tracker is given the owner's database address to serve with, or any login that can do more than switch to `zentik_app` | It does not start | `TestAPrivilegedDatabaseLoginIsRefusedOutsideDevelopment`, `TestTheServerSeesWhatItsLoginWasGranted`; broken once in `deploy/local/compose.yaml` |
 | The tracker is given the owner's address or the login's password beside its own | It does not start | `TestServeRefusesWhatOnlyPrepareMayHold`; `scripts/e2e-deploy.sh` tries both on the image |
-| The tracker is set up for two ways of signing in at once, or for passkeys with no address or one no passkey can belong to | It does not start | `TestOnlyOneWayToSignInIsSet`, `TestTheAddressIsReadStrictly` |
+| The tracker is set up for passkeys with another way's settings beside them, with no address, or with one no passkey can belong to | It does not start | `TestOnlyOneWayToSignInIsSet`, `TestTheAddressIsReadStrictly` |
 | Prepare is given no owner's address, or a short or odd password | It stops before touching the database | `TestPrepareNeedsTheOwnersAddressAndAPassword`, `TestTheLoginsPasswordIsLongAndPlain` |
 | A role named `zentik_login` can already do more than switch to `zentik_app`: by what it is, what it belongs to, how it holds `zentik_app`, anything it owns or was granted anywhere on the server, or settings of its own | Prepare stops and leaves it as it was | `TestALoginThatAlreadyHasRightsIsRefused`, 16 cases |
 | The login is set up but cannot sign in | Prepare does not say it is ready | `TestALoginThatCannotSignInIsNotCalledReady` |
@@ -291,7 +291,9 @@ can complete a sign-in there until the move above. Nobody had an account.
   before. The tracker from before passkeys was run the same way on one with
   migration 0005, with the same answers as on 0004, as long as nobody has
   joined by a link: it knows nothing of passkeys and lets in nobody who has
-  one. The tracker from before roles cannot make a workspace or add a member there, and a member or
+  one. Put back after people have joined by links, its People page also shows owners
+  `passkey:` and an id as somebody's identifier, which this version leaves out:
+  the id is the same in every workspace that person is in. The tracker from before roles cannot make a workspace or add a member there, and a member or
   approver cannot add a project; each is answered with an error. That lasts
   from when prepare has run until the new tracker answers. Move the web app last: its People page needs the new tracker.
   Going back to the older tracker later means the same limits for as long as

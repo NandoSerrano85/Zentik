@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"crypto/rand"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -222,19 +221,214 @@ func TestTheDatabaseHoldsTheRulesOfSigningIn(t *testing.T) {
 	}
 }
 
-// A link for somebody whose access has ended since makes nothing, and it
-// works again if their access is given back before its time is up.
+// A link for somebody whose access has ended since makes nothing, and giving
+// their access back does not bring it back: an owner who ended it because the
+// link went astray has stopped the link. A new one works.
 func TestALinkOfSomebodyWhoseAccessEndedMakesNothing(t *testing.T) {
 	s := open(t)
 	a := fill(t, s)
 	owner := showing{workspaceID: a.ws, subject: a.owner}
 	joining := showing{via: "joining", link: a.link, credential: bytesOf(t, 32), workspaceID: a.ws, subject: domain.PasskeyIssuer + a.linkAccount, now: time.Now()}
-	for _, c := range []struct{ ended, want string }{{"now()", insufficientPrivilege}, {"NULL", ""}} {
+	for _, c := range []struct{ ended, want string }{{"now()", insufficientPrivilege}, {"NULL", insufficientPrivilege}} {
 		if _, err := s.try(t, owner, `UPDATE members SET ended_at = `+c.ended+` WHERE id = $1`, a.invited); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.try(t, joining, makePasskey, joining.credential, a.linkAccount); code(err) != c.want {
 			t.Errorf("ended %s: %v, want %q", c.ended, err, c.want)
+		}
+		if l, _, err := s.Link(t.Context(), a.link, time.Now()); err != nil || l != nil {
+			t.Errorf("ended %s: the link still says what it is for: %+v, %v", c.ended, l, err)
+		}
+	}
+	var got domain.Member
+	err := s.InWorkspace(t.Context(), a.ws, a.owner, func(tx ports.Tx) error {
+		members, err := tx.Members()
+		for _, m := range members {
+			if m.ID == a.invited {
+				got = m
+			}
+		}
+		return err
+	})
+	if err != nil || got.SignsIn != domain.ByLink || got.LinkUntil != nil {
+		t.Errorf("an owner is told %q until %v (%v); want that they wait for a link and that there is none", got.SignsIn, got.LinkUntil, err)
+	}
+	if _, err := s.try(t, owner, `UPDATE members SET role = 'owner' WHERE id = $1`, a.invited); code(err) != insufficientPrivilege {
+		t.Errorf("somebody whose link was stopped was made an owner: %v", err)
+	}
+	next := makeLink(t, s, a, a.invited, time.Now())
+	if l, _, err := s.Link(t.Context(), next, time.Now()); err != nil || l == nil {
+		t.Errorf("a new link after that: %+v, %v", l, err)
+	}
+}
+
+// makeLink makes a link as the owner does, at a time a clock says.
+func makeLink(t *testing.T, s *Store, tn tenant, member string, at time.Time) (hash []byte) {
+	t.Helper()
+	hash = bytesOf(t, 32)
+	err := s.InWorkspace(t.Context(), tn.ws, tn.owner, func(tx ports.Tx) error {
+		return tx.InsertLink(domain.Link{TokenHash: hash, MemberID: member, Account: uuid(t, s), MadeBy: tn.person, At: at, ExpiresAt: at.Add(time.Hour)})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hash
+}
+
+// Which link is the newer is not for a clock to say: one may step back, and
+// two trackers never agree.
+func TestTheNewerLinkIsTheOneMadeLater(t *testing.T) {
+	s := open(t)
+	a := fill(t, s)
+	now := time.Now()
+	older := makeLink(t, s, a, a.invited, now)
+	newer := makeLink(t, s, a, a.invited, now.Add(-10*time.Minute))
+	if l, _, err := s.Link(t.Context(), older, now); err != nil || l != nil {
+		t.Errorf("the older still works: %+v, %v", l, err)
+	}
+	if l, _, err := s.Link(t.Context(), newer, now); err != nil || l == nil {
+		t.Errorf("the newer does not work: %+v, %v", l, err)
+	}
+}
+
+// Where somebody's sign-ins are counted from is nobody's to say, and neither
+// is the number of a link or a session. Otherwise an old session could be
+// let back in by one statement.
+func TestNobodySaysWhereSignInsCountFrom(t *testing.T) {
+	s := open(t)
+	a := fill(t, s)
+	from := func() int {
+		return number(t, s, a.ws, a.owner, `SELECT signs_in_from::int FROM members WHERE subject = 'passkey:`+a.account+`'`)
+	}
+	owner := showing{workspaceID: a.ws, subject: a.owner}
+	was := from()
+	if was == 0 {
+		t.Fatal("a link did not move where sign-ins are counted from")
+	}
+	for _, sql := range []string{`UPDATE members SET signs_in_from = 0`, `UPDATE members SET ended_at = now() WHERE subject = 'passkey:' || $1::text`} {
+		args := []any{}
+		if strings.Contains(sql, "$1") {
+			args = append(args, a.account)
+		}
+		if _, err := s.try(t, owner, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+		if got := from(); got != was {
+			t.Errorf("%s: counted from %d, want %d still", sql, got, was)
+		}
+	}
+	if _, err := s.try(t, owner, `UPDATE members SET ended_at = NULL, signs_in_from = 0 WHERE subject = 'passkey:' || $1::text`, a.account); err != nil {
+		t.Fatal(err)
+	}
+	if got := from(); got <= was {
+		t.Errorf("after access was given back: counted from %d, want more than %d", got, was)
+	}
+	if _, err := s.try(t, owner, `INSERT INTO members (workspace_id, kind, name, role, all_projects, signs_in_from) VALUES ($1, 'person', 'Counted', 'member', true, -5)`, a.ws); err != nil {
+		t.Fatal(err)
+	}
+	if got := number(t, s, a.ws, a.owner, `SELECT signs_in_from::int FROM members WHERE name = 'Counted'`); got != 0 {
+		t.Errorf("somebody added is counted from %d", got)
+	}
+}
+
+// Ending somebody's access is told from nobody having had it: a passkey that
+// was replaced or ended here opens no link here, and the one who shows it is
+// told what to do.
+func TestAPasskeyThatWasHereOpensNoLink(t *testing.T) {
+	s := open(t)
+	a := fill(t, s)
+	ctx := t.Context()
+	var joined string
+	if err := s.InWorkspace(ctx, a.ws, a.owner, func(tx ports.Tx) error {
+		members, err := tx.Members()
+		for _, m := range members {
+			if m.Subject == domain.PasskeyIssuer+a.account {
+				joined = m.ID
+			}
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	try := func(what string, link []byte, says string) {
+		t.Helper()
+		l, _, err := s.Link(ctx, link, time.Now())
+		if err != nil || l == nil {
+			t.Fatalf("%s: the link: %+v, %v", what, l, err)
+		}
+		now := time.Now()
+		err = s.OpenLink(ctx, *l, domain.Passkey{CredentialID: a.cred, Account: a.account}, false, domain.Session{TokenHash: bytesOf(t, 32), Account: a.account, Challenge: bytesOf(t, 56), At: now, ExpiresAt: now.Add(time.Hour)})
+		if err == nil || !strings.Contains(err.Error(), says) {
+			t.Errorf("%s: %v, want a refusal that says %q", what, err, says)
+		}
+		// And by the database alone.
+		sh := showing{via: "joining", link: link, credential: a.cred, workspaceID: a.ws, subject: domain.PasskeyIssuer + l.Account, now: now}
+		if _, err := s.try(t, sh, `UPDATE sign_in_links SET used_at = now(), opened_as = $1`, a.account); code(err) != insufficientPrivilege {
+			t.Errorf("%s, asked of the database: %v", what, err)
+		}
+	}
+	try("somebody else's link, by one who is here", a.link, "sign in with it")
+	try("their own new link, by the passkey it replaced", makeLink(t, s, a, joined, time.Now()), "Make a new passkey")
+	b := fill(t, s)
+	a = b
+	if _, err := s.try(t, showing{workspaceID: b.ws, subject: b.owner}, `UPDATE members SET ended_at = now() WHERE subject = 'passkey:' || $1::text`, b.account); err != nil {
+		t.Fatal(err)
+	}
+	try("a link for the same person, added again after their access ended", b.link, "Make a new passkey")
+}
+
+// Sessions whose time has passed go as others come, so that they do not
+// pile up. That one which still stands never goes is the database's to hold:
+// see "a session cleared away before its time".
+func TestSessionsWhoseTimeHasPassedGo(t *testing.T) {
+	s := open(t)
+	a := fill(t, s)
+	// A time long ago, so that this clears no other test's sessions.
+	then := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(time.Now().UnixNano() % int64(24*365*time.Hour)))
+	start := func(at time.Time) {
+		t.Helper()
+		if err := s.StartSession(t.Context(), domain.Passkey{CredentialID: a.cred, Account: a.account},
+			domain.Session{TokenHash: bytesOf(t, 32), Account: a.account, Challenge: bytesOf(t, 56), At: at, ExpiresAt: at.Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	passed := func(at time.Time) int64 {
+		t.Helper()
+		n, err := s.try(t, showing{via: "signing-in", now: at}, `SELECT 1 FROM sessions WHERE account_id = $1 AND expires_at <= app_expiry_now()`, a.account)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// Another test's sign-in, at this same moment, may clear these as well.
+	start(then)
+	start(then.Add(30 * time.Minute))
+	start(then.Add(100 * time.Minute)) // the time of both has passed by now
+	if got := passed(then.Add(101 * time.Minute)); got != 0 {
+		t.Errorf("%d left whose time had passed, want none", got)
+	}
+	if _, err := s.try(t, showing{via: "signing-in", now: time.Now()}, `DELETE FROM sessions WHERE account_id = $1 AND created_at < '2002-06-01'`, a.account); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One server takes one way to sign in. After a move from a provider to
+// passkeys, an owner who only has the provider's sign-in is not the one who
+// is left, and neither is one with a passkey where a provider signs people
+// in.
+func TestAnOwnerWhoSignsInAnotherWayIsNotLeft(t *testing.T) {
+	s := open(t)
+	a := fill(t, s) // its owner has a provider's sign-in, and one member a passkey
+	theirs := domain.PasskeyIssuer + a.account
+	if _, err := s.try(t, showing{workspaceID: a.ws, subject: theirs}, `UPDATE members SET signed_in_at = now() WHERE subject = app_subject()`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.try(t, showing{workspaceID: a.ws, subject: a.owner}, `UPDATE members SET role = 'owner' WHERE subject = $1`, theirs); err != nil {
+		t.Fatal(err)
+	}
+	for _, who := range []string{theirs, a.owner} {
+		if _, err := s.try(t, showing{workspaceID: a.ws, subject: who}, `UPDATE members SET role = 'member' WHERE subject = app_subject()`); code(err) != restrictViolation {
+			t.Errorf("%s stepped down and left an owner who cannot sign in here: %v", who, err)
 		}
 	}
 }
@@ -272,17 +466,21 @@ func TestOpeningALinkGivesNothingElse(t *testing.T) {
 
 // What the server's role may do to these tables at all, whatever the
 // policies and triggers then say. Nothing in them is removed but a session
-// whose time has passed, and no row can be changed as a whole.
+// whose time has passed, no row can be changed as a whole, and no link or
+// session is stored already used or ended, or says its own number.
 func TestWhatTheServersRoleMayDoToSignIn(t *testing.T) {
 	s := open(t)
 	for table, want := range map[string]string{
-		"passkeys": "SELECT INSERT sign_count", "sign_in_links": "SELECT INSERT opened_as used_at",
-		"sessions": "SELECT INSERT DELETE ended_at", "sign_in_key": "SELECT",
+		"passkeys":      "SELECT INSERT; stores account_id created_at credential_id may_sync public_key sign_count; changes sign_count",
+		"sign_in_links": "SELECT; stores account_id created_at expires_at made_by member_id token_hash workspace_id; changes opened_as used_at",
+		"sessions":      "SELECT DELETE; stores account_id challenge created_at expires_at token_hash; changes ended_at",
+		"sign_in_key":   "SELECT",
 	} {
 		var got string
-		err := s.pool.QueryRow(t.Context(), `SELECT concat_ws(' ',
+		err := s.pool.QueryRow(t.Context(), `SELECT concat_ws('; ',
 			(SELECT string_agg(p, ' ' ORDER BY n) FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) WITH ORDINALITY x(p, n) WHERE has_table_privilege($1, $2, p)),
-			(SELECT string_agg(attname, ' ' ORDER BY attname) FROM pg_attribute WHERE attrelid = $2::regclass AND attnum > 0 AND has_column_privilege($1, $2, attname, 'UPDATE')))`, AppRole, table).Scan(&got)
+			(SELECT 'stores ' || string_agg(attname, ' ' ORDER BY attname) FROM pg_attribute WHERE attrelid = $2::regclass AND attnum > 0 AND has_column_privilege($1, $2, attname, 'INSERT')),
+			(SELECT 'changes ' || string_agg(attname, ' ' ORDER BY attname) FROM pg_attribute WHERE attrelid = $2::regclass AND attnum > 0 AND has_column_privilege($1, $2, attname, 'UPDATE')))`, AppRole, table).Scan(&got)
 		if err != nil || got != want {
 			t.Errorf("%s: may %q, want %q (%v)", table, got, want, err)
 		}
@@ -405,7 +603,7 @@ func TestALinkIsInHistoryAndReplacesWhatWasThere(t *testing.T) {
 	if got := history(a.invited); got != "link_made by an owner, link_made by an owner, link_opened by themselves" {
 		t.Errorf("history after: %s", got)
 	}
-	if ms, err := s.Memberships(ctx, domain.PasskeyIssuer+b.account); err != nil || len(ms) != 2 {
+	if ms, err := s.Memberships(ctx, domain.Identity{Subject: domain.PasskeyIssuer + b.account, Session: domain.AnySession}); err != nil || len(ms) != 2 {
 		t.Errorf("one passkey opens %d workspaces (%v), want both", len(ms), err)
 	}
 	// Once.
@@ -513,26 +711,29 @@ func TestTwoOwnersCannotLockEachOtherOut(t *testing.T) {
 	}
 }
 
-// An owner who has lost their passkey is not the owner who is left.
+// An owner who has lost their passkey is not the owner who is left. The one
+// who asks has a passkey, as the other will, so that only the wait tells them
+// apart.
 func TestAnOwnerWhoWaitsForALinkIsNotLeft(t *testing.T) {
 	s := open(t)
 	tn := fill(t, s)
-	second := "rls-second:" + tn.ws
+	stays := domain.PasskeyIssuer + tn.account
 	for _, step := range []struct {
-		sh  showing
-		sql string
+		sh   showing
+		sql  string
+		args []any
 	}{
-		{showing{workspaceID: tn.ws, subject: tn.owner}, `INSERT INTO members (workspace_id, kind, name, subject, role, all_projects) VALUES (app_workspace_id(), 'person', 'Second owner', 'rls-second:' || app_workspace_id(), 'owner', true)`},
-		{showing{workspaceID: tn.ws, subject: second}, `UPDATE members SET signed_in_at = now() WHERE subject = app_subject()`},
-		{showing{workspaceID: tn.ws, subject: tn.owner}, fmt.Sprintf(`INSERT INTO sign_in_links (token_hash, workspace_id, member_id, account_id, made_by, created_at, expires_at)
-			SELECT sha256(id::text::bytea), workspace_id, id, gen_random_uuid(), '%s', now(), now() + interval '1 day' FROM members WHERE name = 'Second owner'`, tn.person)},
+		{showing{workspaceID: tn.ws, subject: stays}, `UPDATE members SET signed_in_at = now() WHERE subject = app_subject()`, nil},
+		{showing{workspaceID: tn.ws, subject: tn.owner}, `UPDATE members SET role = 'owner' WHERE subject = $1`, []any{stays}},
+		{showing{workspaceID: tn.ws, subject: stays}, `INSERT INTO sign_in_links (token_hash, workspace_id, member_id, account_id, made_by, created_at, expires_at)
+			SELECT sha256(id::text::bytea), workspace_id, $1, gen_random_uuid(), id, now(), now() + interval '1 day' FROM members WHERE subject = app_subject()`, []any{tn.person}},
 	} {
-		if _, err := s.try(t, step.sh, step.sql); err != nil {
-			t.Fatalf("%s: %v", step.sql, err)
+		if n, err := s.try(t, step.sh, step.sql, step.args...); err != nil || n != 1 {
+			t.Fatalf("%s: %d rows, %v", step.sql, n, err)
 		}
 	}
 	for _, sql := range []string{`UPDATE members SET role = 'member' WHERE subject = app_subject()`, `UPDATE members SET ended_at = now() WHERE subject = app_subject()`} {
-		if _, err := s.try(t, showing{workspaceID: tn.ws, subject: tn.owner}, sql); code(err) != restrictViolation {
+		if _, err := s.try(t, showing{workspaceID: tn.ws, subject: stays}, sql); code(err) != restrictViolation {
 			t.Errorf("%s: %v; want it refused, because the other owner cannot sign in", sql, err)
 		}
 	}

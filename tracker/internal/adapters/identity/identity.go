@@ -18,7 +18,7 @@ import (
 
 // ErrRefused is returned for every token that fails a check. Callers get no
 // detail, so a caller probing with bad tokens learns nothing from the reply.
-var ErrRefused = errors.New("the token was refused")
+var ErrRefused = domain.Unauthenticatedf("Sign in first.")
 
 const (
 	DevIssuer   = "zentik-dev"

@@ -39,6 +39,8 @@ type Device struct {
 	Format string // the attestation format it claims
 	Cross  bool   // the browser says the page is inside another site's
 	Type   string // what the browser says was done; empty for what was
+	// Padding is how many bytes more than it needs its key is written in.
+	Padding int
 	// Challenge, when it is set, is signed in place of the one given.
 	Challenge string
 }
@@ -105,9 +107,13 @@ func (d *Device) Make(options json.RawMessage) json.RawMessage {
 	if err != nil {
 		d.t.Fatal(err)
 	}
+	key := map[int]any{1: 2, 3: -7, -1: 1, -2: pub[1:33], -3: pub[33:]}
+	if d.Padding > 0 {
+		key[2] = make([]byte, d.Padding) // the key's own name for itself, which nobody reads
+	}
 	cred := make([]byte, 16) // no name for the kind of device
 	cred = binary.BigEndian.AppendUint16(cred, uint16(len(d.ID)))
-	cred = append(append(cred, d.ID...), d.cbor(map[int]any{1: 2, 3: -7, -1: 1, -2: pub[1:33], -3: pub[33:]})...)
+	cred = append(append(cred, d.ID...), d.cbor(key)...)
 	object := d.cbor(map[string]any{"fmt": d.Format, "attStmt": map[string]any{}, "authData": d.authData(cred)})
 	return d.answer(map[string]any{"clientDataJSON": b64(d.clientData("webauthn.create", o.Challenge)), "attestationObject": b64(object)})
 }

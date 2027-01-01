@@ -171,17 +171,13 @@ func (s *Server) identify(r *http.Request) (domain.Identity, error) {
 	if token == "" {
 		return domain.Identity{}, refused
 	}
-	id, err := s.Verifier.Verify(r.Context(), token)
-	if err == nil && id.Subject != "" {
-		return id, nil
-	}
 	// A session is looked up. When that cannot be done just now, nobody is
-	// told that they are signed out.
-	var de *domain.Error
-	if _, looked := s.Verifier.(*app.Service); looked && err != nil && !(errors.As(err, &de) && de.Kind == domain.Unauthenticated) {
-		return domain.Identity{}, err
+	// told that they are signed out: the error is not a refusal.
+	id, err := s.Verifier.Verify(r.Context(), token)
+	if err == nil && id.Subject == "" {
+		err = refused
 	}
-	return domain.Identity{}, refused
+	return id, err
 }
 
 func bearer(r *http.Request) string {

@@ -35,9 +35,11 @@ export interface Person {
   all_projects: boolean;
   projects: string[]; // the ones they open, when it is not all
   ended_at: string | null;
-  // When the link they have still to open runs out. Until they open it they
-  // cannot sign in. Null when there is none.
-  link_until?: string | null;
+  // How they sign in; null when they cannot. With "link" they do once they
+  // have opened it, and not before.
+  signs_in: "passkey" | "link" | "provider" | null;
+  // When that link runs out. Null when none of theirs works.
+  link_until: string | null;
   version: number;
 }
 

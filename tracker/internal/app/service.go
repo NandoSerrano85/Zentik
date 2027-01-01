@@ -44,7 +44,7 @@ func (s *Service) memberships(ctx context.Context, id domain.Identity) ([]ports.
 	if id.Subject == "" {
 		return nil, &domain.Error{Kind: domain.Unauthenticated, Message: "Sign in first."}
 	}
-	ms, err := s.store.Memberships(ctx, id.Subject)
+	ms, err := s.store.Memberships(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +82,7 @@ func (s *Service) ActorIn(ctx context.Context, id domain.Identity, slug string) 
 // ActorNamed is somebody an operator's command acts as. The operator typed
 // who that is and nobody signed in, so it is not recorded as their coming.
 func (s *Service) ActorNamed(ctx context.Context, subject, slug string) (Actor, error) {
-	m, err := s.membershipIn(ctx, domain.Identity{Subject: subject}, slug)
+	m, err := s.membershipIn(ctx, domain.Identity{Subject: subject, Session: domain.AnySession}, slug)
 	return Actor{Subject: subject, Workspace: m.Workspace, Member: m.Member}, err
 }
 

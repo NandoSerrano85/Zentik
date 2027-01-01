@@ -37,7 +37,12 @@ CREATE TABLE passkeys (
   created_at     timestamptz NOT NULL
 );
 
+-- Links and sessions are numbered as they come, in one row of numbers, so
+-- that which was first is never a clock's to say.
+CREATE SEQUENCE sign_in_numbers;
+
 CREATE TABLE sign_in_links (
+  number        bigint NOT NULL UNIQUE DEFAULT nextval('sign_in_numbers'),
   -- The link itself is given out once and kept nowhere.
   token_hash    bytea PRIMARY KEY CHECK (octet_length(token_hash) = 32),
   workspace_id  uuid NOT NULL REFERENCES workspaces (id),
@@ -61,6 +66,7 @@ CREATE TABLE sign_in_links (
 CREATE INDEX sign_in_links_by_member ON sign_in_links (member_id);
 
 CREATE TABLE sessions (
+  number      bigint NOT NULL UNIQUE DEFAULT nextval('sign_in_numbers'),
   token_hash  bytea PRIMARY KEY CHECK (octet_length(token_hash) = 32),
   account_id  uuid NOT NULL REFERENCES passkeys (account_id),
   -- What the passkey signed. One signature starts one session, ever.
@@ -72,6 +78,12 @@ CREATE TABLE sessions (
 );
 CREATE INDEX sessions_by_end ON sessions (expires_at);
 
+-- Where a member's sign-ins are counted from. A link or a session with a
+-- lower number opens nothing in this workspace, whatever it still opens
+-- elsewhere. It moves up when a link is made for them and when access that
+-- ended is given back, and no statement sets it: see sign_ins_start_over.
+ALTER TABLE members ADD COLUMN signs_in_from bigint NOT NULL DEFAULT 0;
+
 -- Every challenge carries a mark made with this, so that one this server did
 -- not give out, or gave out too long ago, is told apart without keeping a
 -- list that strangers could fill. It is made here and is nobody's to set.
@@ -82,12 +94,12 @@ CREATE TABLE sign_in_key (
 INSERT INTO sign_in_key (key) VALUES (sha256(convert_to(gen_random_uuid()::text || gen_random_uuid()::text || gen_random_uuid()::text, 'UTF8')));
 
 -- The account that the link being shown makes, while the link still works:
--- it has not been used, its time has not passed, no newer one was made and
--- the member's access stands.
+-- it has not been used, its time has not passed, no newer one was made, and
+-- the member's access stands and has not ended since.
 CREATE FUNCTION shown_link_makes() RETURNS uuid LANGUAGE sql STABLE AS
 $$ SELECT l.account_id FROM sign_in_links l JOIN members m ON m.id = l.member_id AND m.workspace_id = l.workspace_id
    WHERE l.token_hash = app_shown('app.link') AND l.used_at IS NULL AND l.expires_at > app_expiry_now()
-     AND m.subject = 'passkey:' || l.account_id AND m.ended_at IS NULL $$;
+     AND m.subject = 'passkey:' || l.account_id AND m.ended_at IS NULL AND l.number >= m.signs_in_from $$;
 -- The account of the passkey being shown.
 CREATE FUNCTION shown_passkey_opens() RETURNS uuid LANGUAGE sql STABLE AS
 $$ SELECT p.account_id FROM passkeys p WHERE p.credential_id = app_shown('app.credential') $$;
@@ -96,6 +108,15 @@ $$ SELECT p.account_id FROM passkeys p WHERE p.credential_id = app_shown('app.cr
 CREATE FUNCTION waits_on_a_link(member uuid) RETURNS boolean LANGUAGE sql STABLE SET app.via = 'access' AS
 $$ SELECT EXISTS (SELECT 1 FROM sign_in_links l JOIN members m ON m.id = l.member_id
                   WHERE l.member_id = member AND l.used_at IS NULL AND m.subject = 'passkey:' || l.account_id) $$;
+
+-- Who had an account in the workspace of the link being shown, before that
+-- link: 'somebody' who has it now, or nobody any more, for a newer link
+-- replaced it or the access it was for ended. Asked by whoever opens a link,
+-- who may read neither.
+CREATE FUNCTION was_here_before(account uuid) RETURNS text LANGUAGE sql STABLE SET app.via = 'access' AS
+$$ SELECT CASE WHEN EXISTS (SELECT 1 FROM members m WHERE m.workspace_id = app_workspace_id() AND m.subject = 'passkey:' || account AND m.ended_at IS NULL) THEN 'somebody'
+               WHEN EXISTS (SELECT 1 FROM sign_in_links l WHERE l.workspace_id = app_workspace_id() AND l.token_hash <> app_shown('app.link')
+                            AND account IN (l.account_id, l.opened_as)) THEN 'nobody' END $$;
 
 -- Row-level security. None of these tables is read by asking for it: each
 -- row opens to whoever shows what it names, and a query that forgets to say
@@ -153,7 +174,7 @@ CREATE TRIGGER a_passkey_comes_from_a_link BEFORE INSERT OR UPDATE ON passkeys
 CREATE FUNCTION a_session_comes_from_a_passkey() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
-    IF NEW.account_id IS DISTINCT FROM shown_passkey_opens() OR NEW.ended_at IS NOT NULL THEN
+    IF NEW.account_id IS DISTINCT FROM shown_passkey_opens() THEN
       RAISE EXCEPTION 'only the passkey being shown begins a session'
         USING ERRCODE = 'insufficient_privilege';
     END IF;
@@ -177,7 +198,9 @@ CREATE TRIGGER a_session_comes_from_a_passkey BEFORE INSERT OR UPDATE OR DELETE 
 -- A link is made in the maker's own name for a person whose access stands.
 -- That only an owner makes one is held by what follows from it below: a line
 -- of history and a change to the member, which are an owner's to write. It is
--- opened once, as the account of the passkey being shown.
+-- opened once, as the account of the passkey being shown, and not with one
+-- that was used in this workspace before: what a link replaces stays
+-- replaced.
 CREATE FUNCTION a_link_works_once() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
@@ -186,16 +209,18 @@ BEGIN
     -- by then is nobody in this workspace, so what follows is refused. So it
     -- is with one whose own role or access ends meanwhile.
     PERFORM 1 FROM workspaces w WHERE w.id = NEW.workspace_id FOR NO KEY UPDATE;
-    IF NEW.used_at IS NOT NULL
-       OR NOT EXISTS (SELECT 1 FROM members m WHERE m.workspace_id = NEW.workspace_id AND m.id = NEW.made_by AND m.subject = app_subject())
+    IF NOT EXISTS (SELECT 1 FROM members m WHERE m.workspace_id = NEW.workspace_id AND m.id = NEW.made_by AND m.subject = app_subject())
        OR NOT EXISTS (SELECT 1 FROM members m WHERE m.workspace_id = NEW.workspace_id AND m.id = NEW.member_id AND m.kind = 'person' AND m.ended_at IS NULL) THEN
-      RAISE EXCEPTION 'a link is made in one''s own name, for a person who is here'
+      RAISE EXCEPTION 'only an owner makes a link, in their own name and for a person who is here'
         USING ERRCODE = 'insufficient_privilege';
     END IF;
   ELSIF app_via() IS DISTINCT FROM 'joining' OR OLD.account_id IS DISTINCT FROM shown_link_makes()
      OR NEW.used_at IS NULL OR NEW.opened_as IS DISTINCT FROM shown_passkey_opens()
      OR to_jsonb(NEW) - ARRAY['used_at', 'opened_as'] <> to_jsonb(OLD) - ARRAY['used_at', 'opened_as'] THEN
     RAISE EXCEPTION 'only whoever shows an open link and a passkey opens it, once'
+      USING ERRCODE = 'insufficient_privilege';
+  ELSIF NEW.opened_as <> OLD.account_id AND was_here_before(NEW.opened_as) IS NOT NULL THEN
+    RAISE EXCEPTION 'only a passkey that is new to this workspace opens a link'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
   RETURN NEW;
@@ -232,7 +257,7 @@ CREATE FUNCTION a_link_gives(member uuid, was text, becomes text) RETURNS boolea
 $$ SELECT EXISTS (SELECT 1 FROM sign_in_links l WHERE l.member_id = member AND CASE
      WHEN app_via() = 'joining' THEN l.token_hash = app_shown('app.link') AND was = 'passkey:' || l.account_id AND becomes = 'passkey:' || l.opened_as
      ELSE l.used_at IS NULL AND becomes = 'passkey:' || l.account_id
-       AND NOT EXISTS (SELECT 1 FROM sign_in_links newer WHERE newer.member_id = member AND newer.created_at > l.created_at) END) $$;
+       AND NOT EXISTS (SELECT 1 FROM sign_in_links newer WHERE newer.member_id = member AND newer.number > l.number) END) $$;
 CREATE OR REPLACE FUNCTION a_member_stays_who_it_is() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
@@ -261,6 +286,21 @@ BEGIN
   RETURN NEW;
 END $$;
 
+-- What signed somebody in before a link was made for them, or before their
+-- access ended, does not do so again. A link counts from itself on.
+CREATE FUNCTION sign_ins_start_over() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.signs_in_from := CASE WHEN TG_OP = 'INSERT' THEN 0 ELSE OLD.signs_in_from END;
+  IF TG_OP = 'UPDATE' AND OLD.ended_at IS NOT NULL AND NEW.ended_at IS NULL THEN
+    NEW.signs_in_from := nextval('sign_in_numbers');
+  ELSIF TG_OP = 'UPDATE' AND NEW.subject IS DISTINCT FROM OLD.subject AND app_via() IS DISTINCT FROM 'joining' THEN
+    NEW.signs_in_from := coalesce((SELECT l.number FROM sign_in_links l WHERE l.member_id = NEW.id AND NEW.subject = 'passkey:' || l.account_id), NEW.signs_in_from);
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER sign_ins_start_over BEFORE INSERT OR UPDATE ON members
+  FOR EACH ROW EXECUTE FUNCTION sign_ins_start_over();
+
 -- Whoever gets hold of a link gets what it was made for. So nobody is made
 -- an owner while a link for them is still to be opened.
 CREATE FUNCTION an_owner_has_joined() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -275,10 +315,13 @@ CREATE TRIGGER an_owner_has_joined BEFORE UPDATE ON members
   FOR EACH ROW WHEN (NEW.role = 'owner' AND OLD.role IS DISTINCT FROM 'owner') EXECUTE FUNCTION an_owner_has_joined();
 
 -- An owner who waits for a link cannot sign in, and so does not count as the
--- one who is left.
+-- one who is left. Nor does one who signs in another way than whoever is
+-- asking: a server takes one way, and after a move from a provider to
+-- passkeys the provider's sign-ins open nothing.
 CREATE OR REPLACE FUNCTION an_owner_is_left(ws uuid) RETURNS boolean LANGUAGE sql STABLE SET app.via = 'access' AS
 $$ SELECT EXISTS (SELECT 1 FROM members m
                   WHERE m.workspace_id = ws AND m.role = 'owner' AND m.ended_at IS NULL AND m.signed_in_at IS NOT NULL
+                    AND (m.subject LIKE 'passkey:%') = (app_subject() LIKE 'passkey:%')
                     AND NOT waits_on_a_link(m.id)) $$;
 
 -- As before, and: whoever opens a link writes what follows from it, which
@@ -376,6 +419,9 @@ END $$;
 
 -- A link and a passkey are never removed: history speaks of them.
 GRANT SELECT, INSERT, UPDATE (sign_count) ON passkeys TO zentik_app;
-GRANT SELECT, INSERT, UPDATE (used_at, opened_as) ON sign_in_links TO zentik_app;
-GRANT SELECT, INSERT, UPDATE (ended_at), DELETE ON sessions TO zentik_app;
+-- Neither a link nor a session is stored already used or ended, and neither
+-- says its own number.
+GRANT SELECT, INSERT (token_hash, workspace_id, member_id, account_id, made_by, created_at, expires_at), UPDATE (used_at, opened_as) ON sign_in_links TO zentik_app;
+GRANT SELECT, INSERT (token_hash, account_id, challenge, created_at, expires_at), UPDATE (ended_at), DELETE ON sessions TO zentik_app;
+GRANT USAGE ON SEQUENCE sign_in_numbers TO zentik_app;
 GRANT SELECT ON sign_in_key TO zentik_app;

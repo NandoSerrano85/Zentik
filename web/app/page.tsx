@@ -5,7 +5,7 @@ import { signOut } from "@/app/actions";
 import { Front } from "@/components/Front";
 import { Landing } from "@/components/Landing";
 import { anyOf, mayOwn, owners } from "@/lib/access";
-import { passkeySignIn, sessionToken, tracker } from "@/lib/server";
+import { sessionToken, tracker } from "@/lib/server";
 import type { Boot } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -32,7 +32,7 @@ export default async function Home() {
   const me = await whoIs();
   // A session that has ended is no session: the same page, not a way round
   // to sign-in that the link "What Zentik is" would run into.
-  if (me.status === 401) return <Landing />;
+  if (me.status === 401) return <Landing signedOut />;
   // An agent's login is told so here, on the same page. Sending it to sign-in
   // would send it round: that page links back to this one.
   if (me.status === 403) return <Landing agentLogin />;
@@ -49,10 +49,8 @@ export default async function Home() {
       </Front>
     );
   }
-  if (me.data.workspaces.length === 0) {
-    if (passkeySignIn().mode !== "off") return <Landing />;
-    redirect("/start");
-  }
+  // With a passkey there is always one: without any, the tracker says 401.
+  if (me.data.workspaces.length === 0) redirect("/start");
   // The first project they can open, in the first workspace that has one.
   const boots: Boot[] = [];
   for (const { workspace } of me.data.workspaces) {

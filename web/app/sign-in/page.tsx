@@ -70,8 +70,8 @@ export default async function SignIn({ searchParams }: { searchParams: Search })
         </p>
       ) : (
         <p className="sub">
-          Sign-in is not set up on this server. Give it a sign-in provider, or run Zentik on your own machine with the development
-          sign-in. The README describes both.
+          Sign-in is not set up on this server. Set it up with passkeys or with a sign-in provider, or run Zentik on your own machine
+          with the development sign-in. The README describes each.
         </p>
       )}
       <nav className="more" aria-label="Other pages">

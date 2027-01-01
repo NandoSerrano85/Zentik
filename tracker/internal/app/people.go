@@ -89,7 +89,7 @@ func (s *Service) AddMember(ctx context.Context, a Actor, in NewMember) (domain.
 		return none, nil, domain.Invalidf("role", ownersJoinFirst)
 	}
 	m := domain.Member{WorkspaceID: a.Workspace.ID, Kind: in.Kind, Name: name, Subject: subject, Role: in.Role, AllProjects: in.AllProjects, Projects: in.Projects, AddedAt: s.now()}
-	err = s.own(ctx, a, func(tx ports.Tx) error {
+	err = s.settingAccess(ctx, a, "", func(tx ports.Tx) error {
 		if err := checkAccess(tx, &m); err != nil {
 			return err
 		}
@@ -117,20 +117,37 @@ func (s *Service) AddMember(ctx context.Context, a Actor, in NewMember) (domain.
 // of it would own the workspace.
 const ownersJoinFirst = "Somebody becomes an owner after they have joined, and not by the link itself. Choose another role for now."
 
-// settingAccess is own, for a change to one member's access. Nobody else is
-// changing it meanwhile, and if the member is an agent it is doing nothing.
-// The lock comes before any issue is held, which is the order an agent takes
-// them in.
+// settingAccess is own, for a change to one member's access, or to add one
+// when memberID is "". Nobody else is changing anybody's meanwhile, and if
+// the member is an agent it is doing nothing. The locks come before any issue
+// is held, which is the order an agent takes them in. Of two owners who act
+// on each other, the second waits here, and then is asked again whether they
+// are still an owner.
 func (s *Service) settingAccess(ctx context.Context, a Actor, memberID string, fn func(ports.Tx) error) error {
 	if err := a.MustOwn(); err != nil {
 		return err
 	}
-	if !domain.ValidID(memberID) {
+	if memberID != "" && !domain.ValidID(memberID) {
 		return domain.NotFoundf(nobody)
 	}
 	return s.store.InWorkspace(ctx, a.Workspace.ID, a.Subject, func(tx ports.Tx) error {
-		if err := tx.LockMember(memberID); err != nil {
+		if err := tx.LockWorkspace(); err != nil {
 			return err
+		}
+		// Somebody whose sign-in was replaced meanwhile reads nobody here.
+		here, err := tx.Members()
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(here, func(m domain.Member) bool {
+			return m.ID == a.Member.ID && m.Role == domain.RoleOwner && m.EndedAt == nil
+		}) {
+			return domain.Forbiddenf("Your own access changed a moment ago. Nothing was written.")
+		}
+		if memberID != "" {
+			if err := tx.LockMember(memberID); err != nil {
+				return err
+			}
 		}
 		if err := s.endRunOutClaims(tx); err != nil {
 			return err
@@ -221,7 +238,8 @@ func (s *Service) ChangeAccess(ctx context.Context, a Actor, memberID string, ve
 		case c.Ended != nil && *c.Ended:
 			m.EndedAt, event.Kind = &now, domain.AccessEnded
 		case c.Ended != nil:
-			m.EndedAt, event.Kind = nil, domain.AccessRestored
+			// A link they had not opened was stopped with their access.
+			m.EndedAt, m.LinkUntil, event.Kind = nil, nil, domain.AccessRestored
 			event.Changes = m.AccessGiven()
 		case was.EndedAt != nil:
 			return domain.Conflictf("", "%s's access has ended. Give it back before you change it.", was.Name)
@@ -251,7 +269,7 @@ func (s *Service) ChangeAccess(ctx context.Context, a Actor, memberID string, ve
 				m.Subject = subject
 			}
 			if c.Role != nil {
-				if *c.Role == domain.RoleOwner && was.Role != domain.RoleOwner && was.LinkUntil != nil {
+				if *c.Role == domain.RoleOwner && was.Role != domain.RoleOwner && was.SignsIn == domain.ByLink {
 					return domain.Invalidf("role", ownersJoinFirst)
 				}
 				m.Role = *c.Role

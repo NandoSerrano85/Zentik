@@ -125,6 +125,9 @@ test("passkeys beside another way in, or set up wrongly, sign nobody in", () => 
     [{ ZENTIK_AUTH: "passkey" }, /ZENTIK_PUBLIC_URL/],
     [{ ...PASSKEYS, ZENTIK_PUBLIC_URL: "http://zentik.example.com" }, /ZENTIK_PUBLIC_URL/],
     [{ ...PASSKEYS, ZENTIK_PUBLIC_URL: "https://zentik.example.com/app" }, /ZENTIK_PUBLIC_URL/],
+    [{ ...PASSKEYS, ZENTIK_PUBLIC_URL: "http://127.0.0.1:3000" }, /must be a name/],
+    [{ ...PASSKEYS, ZENTIK_PUBLIC_URL: "http://[::1]:3000" }, /must be a name/],
+    [{ ...PASSKEYS, ZENTIK_PUBLIC_URL: "https://10.0.0.7" }, /must be a name/],
     [{ ...PASSKEYS, ZENTIK_TRACKER_URL: "http://tracker.example.com" }, /ZENTIK_TRACKER_URL/],
   ];
   for (const [values, says] of cases) {

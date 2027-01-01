@@ -43,8 +43,19 @@ const (
 	SessionTime = 12 * time.Hour
 	// LinkTime is how long a link waits to be opened.
 	LinkTime = 72 * time.Hour
-	// ChallengeTime is how long a device has to answer.
+	// ChallengeTime is how long a device is given to answer.
 	ChallengeTime = 5 * time.Minute
+	// JoinTime is how long the question of a link can be answered. It is read
+	// with the page, and answered when somebody presses: so it is as long as
+	// the page keeps one, and a device's time on top.
+	JoinTime = 10 * time.Minute
+)
+
+// What a passkey may measure, in bytes. The database holds the same.
+const (
+	MinCredentialID = 16
+	MaxCredentialID = 1023
+	MaxPublicKey    = 2048
 )
 
 const (

@@ -61,7 +61,7 @@ func mark(key, body []byte, purpose string) []byte {
 	return m.Sum(nil)
 }
 
-func (s *Service) challenge(ctx context.Context, purpose string) ([]byte, error) {
+func (s *Service) challenge(ctx context.Context, purpose string, lasts time.Duration) ([]byte, error) {
 	key, err := s.store.SignInKey(ctx)
 	if err != nil {
 		return nil, err
@@ -70,7 +70,7 @@ func (s *Service) challenge(ctx context.Context, purpose string) ([]byte, error)
 	if _, err := rand.Read(c[:16]); err != nil {
 		panic(err)
 	}
-	binary.BigEndian.PutUint64(c[16:], uint64(s.now().Add(domain.ChallengeTime).Unix()))
+	binary.BigEndian.PutUint64(c[16:], uint64(s.now().Add(lasts).Unix()))
 	return append(c, mark(key, c, purpose)...), nil
 }
 
@@ -86,7 +86,7 @@ func (s *Service) fresh(ctx context.Context, purpose string) func([]byte) error 
 			return domain.Unauthenticatedf("That answer was not to a sign-in begun here, so you are not signed in. Try again.")
 		}
 		if s.now().Unix() >= int64(binary.BigEndian.Uint64(c[16:24])) {
-			return domain.Unauthenticatedf("That took longer than 5 minutes, so you are not signed in. Try again.")
+			return domain.Unauthenticatedf("That took too long, so you are not signed in. Try again.")
 		}
 		return nil
 	}
@@ -114,7 +114,7 @@ func (s *Service) SignInOptions(ctx context.Context) (json.RawMessage, error) {
 	if err := s.passkeysOn(); err != nil {
 		return nil, err
 	}
-	c, err := s.challenge(ctx, toSignIn)
+	c, err := s.challenge(ctx, toSignIn, domain.ChallengeTime)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +159,7 @@ func (s *Service) SignIn(ctx context.Context, answer []byte) (SignedIn, error) {
 	if err != nil {
 		return SignedIn{}, err
 	}
-	if _, err := s.memberships(ctx, domain.Identity{Subject: domain.PasskeyIssuer + k.Account}); err != nil {
+	if _, err := s.memberships(ctx, domain.Identity{Subject: domain.PasskeyIssuer + k.Account, Session: domain.AnySession}); err != nil {
 		return SignedIn{}, err
 	}
 	session, in := s.newSession(k.Account, challenge)
@@ -175,14 +175,14 @@ func (s *Service) Verify(ctx context.Context, token string) (domain.Identity, er
 	if len(token) != tokenLen {
 		return domain.Identity{}, refused
 	}
-	account, err := s.store.SessionOf(ctx, hashOf(token), s.now())
+	account, number, err := s.store.SessionOf(ctx, hashOf(token), s.now())
 	if err != nil {
 		return domain.Identity{}, err
 	}
 	if account == "" {
 		return domain.Identity{}, refused
 	}
-	return domain.Identity{Subject: domain.PasskeyIssuer + account}, nil
+	return domain.Identity{Subject: domain.PasskeyIssuer + account, Session: number}, nil
 }
 
 // SignOut ends a session, whichever it is. It says the same of one that was
@@ -307,12 +307,15 @@ func (s *Service) LookAtLink(ctx context.Context, token string) (Invitation, err
 	if err != nil {
 		return Invitation{}, err
 	}
-	c, err := s.challenge(ctx, toJoin+token)
+	c, err := s.challenge(ctx, toJoin+token, domain.JoinTime)
 	if err != nil {
 		return Invitation{}, err
 	}
 	out := Invitation{Workspace: m.Workspace.Name, Name: m.Member.Name}
-	if out.Create, err = s.passkeys.CreateOptions(c, l.Account, m.Member.Name+" · "+m.Workspace.Name); err != nil {
+	// The day tells it apart, in the device's own list, from one that a newer
+	// link has replaced.
+	label := m.Member.Name + " · " + m.Workspace.Name + " · " + s.now().UTC().Format("2 Jan 2006")
+	if out.Create, err = s.passkeys.CreateOptions(c, l.Account, label); err != nil {
 		return Invitation{}, err
 	}
 	out.Show, err = s.passkeys.SignInOptions(c)

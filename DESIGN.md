@@ -178,8 +178,8 @@ their role or projects is one form of plain radio buttons and checkboxes. Nothin
 chosen in advance when somebody is added. Ending access asks once more and says what it
 does. It is never red: red means blocked. A change of access shows only when the server
 has made it, so nobody reads that somebody is out while they are still in. Where people
-sign in with passkeys, the open person shows how they sign in: with a passkey, or by a
-link and until when it works. Adding somebody, and "New sign-in link", end in a box that
+sign in with passkeys, the open person shows how they sign in: with a passkey, by a
+link and until when it works, or in no way that works here, and then that they need a link. Adding somebody, and "New sign-in link", end in a box that
 holds the link, a button that copies it, and one line saying that it is shown once and is
 for that person alone. Making a new link asks once more, because it signs the person out.
 Where a sign-in provider is used instead, the sign-in identifier is a field in the same

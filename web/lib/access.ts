@@ -2,6 +2,7 @@
 // decides and refuses; this only keeps the screen from offering what it
 // would refuse.
 
+import { untilPhrase } from "./format.ts";
 import type { Line, Tellers, Told } from "./history.ts";
 import type { AccessEvent, Member, Person, Project, Role } from "./types.ts";
 
@@ -82,4 +83,31 @@ export function accessTold(e: AccessEvent, about: Person, t: Tellers): Told {
     restored: `gave ${about.id === t.me ? "you" : about.name} access again`,
   }[e.kind];
   return { who: `${actor} ${did}`, lines, text: "" };
+}
+
+// How a person signs in, for an owner, where people do so with a passkey:
+// what it is, and what the owner can do about it. anotherOwner says that
+// somebody else here could make them a link.
+export function signInSaid(who: Person, isMe: boolean, anotherOwner: boolean, now: Date | null): { says: string; help: string } {
+  const makeOne = who.ended_at ? "" : "Make them a sign-in link.";
+  switch (who.signs_in) {
+    case "passkey":
+      if (!isMe) return { says: "With a passkey", help: "" };
+      return {
+        says: "With a passkey",
+        help: anotherOwner
+          ? "If you lose it, another owner can make you a new link. That link ends this passkey, so it does not add a device."
+          : "If you lose it, nobody else here can make you a new link. Make somebody else an owner, so that they can.",
+      };
+    case "provider":
+      return { says: "None that works here", help: `They have an identifier of a sign-in provider, and people sign in with a passkey now. ${makeOne}`.trim() };
+    case "link": {
+      if (!who.link_until) return { says: "Their link was stopped when their access ended", help: makeOne };
+      const until = new Date(who.link_until);
+      if (now && until <= now) return { says: "Their link ran out before it was opened", help: makeOne };
+      return { says: "Waiting for them to open their link", help: now ? `It works until ${untilPhrase(until, now)}.` : "" };
+    }
+    default:
+      return { says: "None, so they cannot sign in", help: makeOne };
+  }
 }

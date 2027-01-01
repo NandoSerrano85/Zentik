@@ -490,7 +490,7 @@ func TestEndedAccessOpensNothing(t *testing.T) {
 	ctx := context.Background()
 	tn := fillSplit(t, s)
 	for _, subject := range []string{tn.approver, tn.builder, "rls-plain:" + tn.ws} {
-		if ms, err := s.Memberships(ctx, subject); err != nil || len(ms) != 1 {
+		if ms, err := s.Memberships(ctx, domain.Identity{Subject: subject}); err != nil || len(ms) != 1 {
 			t.Fatalf("before: %d memberships, error %v", len(ms), err)
 		}
 		if err := actingAs(s, tn.ws, tn.owner, func(tx pgx.Tx) error {
@@ -499,7 +499,7 @@ func TestEndedAccessOpensNothing(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if ms, err := s.Memberships(ctx, subject); err != nil || len(ms) != 0 {
+		if ms, err := s.Memberships(ctx, domain.Identity{Subject: subject}); err != nil || len(ms) != 0 {
 			t.Errorf("%s still signs in: %d memberships, error %v", subject, len(ms), err)
 		}
 		// The same asked of the database alone, as signing in asks it, and

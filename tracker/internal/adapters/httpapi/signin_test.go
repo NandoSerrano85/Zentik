@@ -3,7 +3,10 @@ package httpapi_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -11,6 +14,7 @@ import (
 	"time"
 
 	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/httpapi"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/jiracsv"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/passkeys"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/app"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/domain"
@@ -96,10 +100,14 @@ func (h *harness) openWith(link string, made, shown json.RawMessage) reply {
 	return h.stranger().do("POST", "/v1/links/open", body)
 }
 
-// join opens a link with a new passkey on a device.
-func (h *harness) join(link string, d *passkeytest.Device) *client {
+// join opens a link with a new passkey on a device, made for a question read
+// just now, or for the one given.
+func (h *harness) join(link string, d *passkeytest.Device, asked ...json.RawMessage) *client {
 	h.t.Helper()
-	return h.session(h.openWith(link, d.Make(h.look(link)["create"]), nil))
+	if len(asked) == 0 {
+		asked = append(asked, h.look(link)["create"])
+	}
+	return h.session(h.openWith(link, d.Make(asked[0]), nil))
 }
 
 func (h *harness) signIn(d *passkeytest.Device) reply {
@@ -127,10 +135,18 @@ func TestFromTheFirstLinkToSigningInAgain(t *testing.T) {
 	h, logged := newPasskeyHarness(t)
 	slug, link := h.started("Olive Owner")
 	said := h.look(link)
+	// The owner has not signed in by having a workspace made for them.
+	if owner, err := h.svc.OwnerNamed(t.Context(), slug, "Olive Owner"); err != nil || owner.Member.SignedIn || owner.Member.SignsIn != domain.ByLink {
+		t.Errorf("an owner who has not opened their link: %+v, %v", owner.Member, err)
+	}
 	if str(string(said["name"])) != `"Olive Owner"` || !strings.Contains(string(said["workspace"]), "Team") {
 		t.Errorf("the link says it is for %s in %s", said["name"], said["workspace"])
 	}
 	h.look(link) // looking does not use it up
+	// A device lists passkeys by this, and may keep one that was replaced.
+	if day := time.Now().UTC().Format("2 Jan 2006"); !strings.Contains(string(said["create"]), day) {
+		t.Errorf("the day is not in what the device calls the passkey: %s", said["create"])
+	}
 	olives := device(t)
 	olive := h.join(link, olives)
 	olive.must(http.StatusOK, "GET", "/v1/workspaces/"+slug, nil)
@@ -256,9 +272,15 @@ func TestADevicesAnswerIsTakenOnlyWhole(t *testing.T) {
 	refused("the same answer again", h.stranger().do("POST", "/v1/sign-in", answer))
 	in.do("POST", "/v1/sign-out", nil)
 	refused("the same answer after signing out", h.stranger().do("POST", "/v1/sign-in", answer))
+	// The question of a link for ten: it is read before somebody presses, and
+	// their device then has its five minutes, which a phone may need.
+	late, slow := device(t), h.look(otherLink)["create"]
+	h.later(domain.JoinTime + time.Second)
+	refused("a link's question after ten minutes", h.openWith(otherLink, late.Make(slow), nil))
+	slow = h.look(otherLink)["create"]
+	h.later(4*time.Minute + domain.ChallengeTime)
+	h.join(otherLink, late, slow)
 
-	// After all of that the link was not used, and works.
-	h.join(otherLink, device(t))
 }
 
 // Where a device counts, a copy of its passkey gives itself away: whichever
@@ -407,7 +429,210 @@ func TestEndingAccessSignsOut(t *testing.T) {
 		t.Errorf("a link for somebody whose access ended: %d %s", r.status, r.body)
 	}
 	olive.must(http.StatusOK, "PATCH", path, map[string]any{"version": m["version"], "ended": false})
+	// Given back, it is for their next sign-in, and not for whoever holds a
+	// session from before.
+	ben.signedOut(t, "after access was given back")
 	h.session(h.signIn(d)).must(http.StatusOK, "GET", "/v1/workspaces/"+slug, nil)
+	ben.signedOut(t, "after they signed in again")
+}
+
+// What ends somebody's sign-in in one workspace leaves it alone in another,
+// with the same session.
+func TestASessionEndsInOneWorkspaceAlone(t *testing.T) {
+	h, _ := newPasskeyHarness(t)
+	mine, link := h.started("Olive Owner")
+	d := device(t)
+	h.join(link, d)
+	theirs, link := h.started("Mallory")
+	mallory := h.join(link, device(t))
+	got, link := invite(t, mallory, theirs, "Olive", domain.RoleMember)
+	both := h.session(h.openWith(link, nil, d.Show(h.look(link)["show"])))
+	path := "/v1/workspaces/" + theirs + "/people/" + str(got["id"])
+	version := versionOf(t, mallory, theirs, got["id"])
+	for _, ended := range []bool{true, false} {
+		version = mallory.must(http.StatusOK, "PATCH", path, map[string]any{"version": version, "ended": ended})["version"]
+		if r := both.do("GET", "/v1/workspaces/"+theirs, nil); r.status != http.StatusNotFound {
+			t.Errorf("ended %v: %d %s", ended, r.status, r.body)
+		}
+		both.must(http.StatusOK, "GET", "/v1/workspaces/"+mine, nil)
+	}
+	h.session(h.signIn(d)).must(http.StatusOK, "GET", "/v1/workspaces/"+theirs, nil)
+}
+
+func versionOf(t *testing.T, owner *client, slug string, id any) any {
+	t.Helper()
+	for _, p := range owner.must(http.StatusOK, "GET", "/v1/workspaces/"+slug+"/people", nil)["people"].([]any) {
+		if p.(map[string]any)["id"] == id {
+			return p.(map[string]any)["version"]
+		}
+	}
+	t.Fatal("there is nobody with that id")
+	return nil
+}
+
+// A new link is made because a passkey is lost. So whoever has that passkey,
+// and a session it began, gets nowhere with them, and not with the new link
+// either.
+func TestANewLinkIsNotOpenedByWhatItReplaced(t *testing.T) {
+	h, _ := newPasskeyHarness(t)
+	slug, link := h.started("Olive Owner")
+	olive := h.join(link, device(t))
+	got, bens := invite(t, olive, slug, "Ben Ito", domain.RoleMember)
+	lost := device(t)
+	stolen := h.join(bens, lost)
+	stolen.must(http.StatusOK, "GET", "/v1/workspaces/"+slug, nil)
+	made := olive.must(http.StatusCreated, "POST", "/v1/workspaces/"+slug+"/people/"+str(got["id"])+"/link", map[string]any{"version": versionOf(t, olive, slug, got["id"])})
+	newer := linkIn(t, made["link"].(map[string]any)["address"])
+	if r := h.openWith(newer, nil, lost.Show(h.look(newer)["show"])); r.status != http.StatusConflict || !strings.Contains(string(r.body), "Make a new passkey") {
+		t.Errorf("the passkey that was replaced opened the new link: %d %s", r.status, r.body)
+	}
+	stolen.signedOut(t, "after that")
+	h.join(newer, device(t)).must(http.StatusOK, "GET", "/v1/workspaces/"+slug, nil) // the link was not spent on it
+	stolen.signedOut(t, "after they were back")
+}
+
+// Somebody whose access ended and who was added anew is told to make a new
+// passkey, and not to sign in with one that opens nothing.
+func TestSomebodyAddedAgainMakesANewPasskey(t *testing.T) {
+	h, _ := newPasskeyHarness(t)
+	slug, link := h.started("Olive Owner")
+	olive := h.join(link, device(t))
+	got, link := invite(t, olive, slug, "Ben Ito", domain.RoleMember)
+	d := device(t)
+	h.join(link, d)
+	olive.must(http.StatusOK, "PATCH", "/v1/workspaces/"+slug+"/people/"+str(got["id"]), map[string]any{"version": versionOf(t, olive, slug, got["id"]), "ended": true})
+	_, link = invite(t, olive, slug, "Ben again", domain.RoleMember)
+	if r := h.openWith(link, nil, d.Show(h.look(link)["show"])); r.status != http.StatusConflict || !strings.Contains(string(r.body), "Make a new passkey") {
+		t.Errorf("with the passkey from before: %d %s", r.status, r.body)
+	}
+	h.join(link, device(t)).must(http.StatusOK, "GET", "/v1/workspaces/"+slug, nil)
+}
+
+// The People page is told how each person signs in, so that it can say who
+// needs a link. After a move from a provider that is everybody.
+func TestAnOwnerIsToldHowEachSignsIn(t *testing.T) {
+	h, _ := newPasskeyHarness(t)
+	slug, link := h.started("Olive Owner")
+	olive := h.join(link, device(t))
+	invite(t, olive, slug, "Ines Invited", domain.RoleMember)
+	owner, err := h.svc.OwnerNamed(t.Context(), slug, "Olive Owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As a tracker with a provider left them.
+	before := app.New(h.store, nil)
+	for name, subject := range map[string]string{"Pat Provider": unique("https://id.example.com|"), "Nell Nothing": ""} {
+		if _, _, err := before.AddMember(t.Context(), owner, app.NewMember{Kind: domain.Person, Name: name, Subject: subject, Role: domain.RoleMember, AllProjects: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[string]any{"Olive Owner": "passkey", "Ines Invited": "link", "Pat Provider": "provider", "Nell Nothing": nil}
+	for _, p := range olive.must(http.StatusOK, "GET", "/v1/workspaces/"+slug+"/people", nil)["people"].([]any) {
+		m := p.(map[string]any)
+		if got := m["signs_in"]; got != want[str(m["name"])] {
+			t.Errorf("%s signs in by %v, want %v", m["name"], got, want[str(m["name"])])
+		}
+		delete(want, str(m["name"]))
+		if m["name"] == "Pat Provider" || m["name"] == "Nell Nothing" { // and a link is how they come in
+			made := olive.must(http.StatusCreated, "POST", "/v1/workspaces/"+slug+"/people/"+str(m["id"])+"/link", map[string]any{"version": m["version"]})
+			h.join(linkIn(t, made["link"].(map[string]any)["address"]), device(t)).must(http.StatusOK, "GET", "/v1/workspaces/"+slug, nil)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("nobody was told of %v", want)
+	}
+}
+
+// Two owners who act on each other at the same moment: one of them does, and
+// the other is told that their own access changed. Nobody gets an error that
+// says it was our fault, and one of the two can still sign in.
+func TestTwoOwnersActingOnEachOther(t *testing.T) {
+	h, _ := newPasskeyHarness(t)
+	acts := map[string]func(c *client, path string, version any) reply{
+		"links": func(c *client, path string, version any) reply {
+			return c.do("POST", path+"/link", map[string]any{"version": version})
+		},
+		"endings": func(c *client, path string, version any) reply {
+			return c.do("PATCH", path, map[string]any{"version": version, "ended": true})
+		},
+		"roles": func(c *client, path string, version any) reply {
+			return c.do("PATCH", path, map[string]any{"version": version, "role": "member"})
+		},
+	}
+	for name, act := range acts {
+		t.Run(name, func(t *testing.T) {
+			for range 6 {
+				slug, link := h.started("Olive Owner")
+				olive := h.join(link, device(t))
+				got, link := invite(t, olive, slug, "Otto Owner", domain.RoleApprover)
+				otto := h.join(link, device(t))
+				otto.must(http.StatusOK, "GET", "/v1/workspaces/"+slug, nil)
+				people := "/v1/workspaces/" + slug + "/people"
+				olive.must(http.StatusOK, "PATCH", people+"/"+str(got["id"]), map[string]any{"version": versionOf(t, olive, slug, got["id"]), "role": "owner", "all_projects": true})
+				var olives any
+				for _, p := range olive.must(http.StatusOK, "GET", people, nil)["people"].([]any) {
+					if p.(map[string]any)["name"] == "Olive Owner" {
+						olives = p.(map[string]any)["id"]
+					}
+				}
+				ottos, olivesVersion := versionOf(t, olive, slug, got["id"]), versionOf(t, olive, slug, olives)
+				var wg sync.WaitGroup
+				var both [2]reply
+				wg.Add(2)
+				go func() { defer wg.Done(); both[0] = act(olive, people+"/"+str(got["id"]), ottos) }()
+				go func() { defer wg.Done(); both[1] = act(otto, people+"/"+str(olives), olivesVersion) }()
+				wg.Wait()
+				done := 0
+				for _, r := range both {
+					switch r.status {
+					case http.StatusOK, http.StatusCreated:
+						done++
+					// The last three: asked after the other was already done.
+					case http.StatusForbidden, http.StatusUnauthorized, http.StatusNotFound:
+					default:
+						t.Errorf("status %d: %s", r.status, r.body)
+					}
+				}
+				if done != 1 {
+					t.Errorf("%d of two went through, want 1: %s / %s", done, both[0].body, both[1].body)
+				}
+			}
+		})
+	}
+}
+
+// unwell is a tracker that cannot look sessions up just now.
+type unwell struct{}
+
+func (unwell) Verify(context.Context, string) (domain.Identity, error) {
+	return domain.Identity{}, errors.New("the database is away")
+}
+
+// When a session cannot be looked up, nobody is told that they are signed
+// out, and no approver that nobody approved.
+func TestAnUnansweredLookupIsNoRefusal(t *testing.T) {
+	h, _ := newPasskeyHarness(t)
+	slug, link := h.started("Olive Owner")
+	olive := h.join(link, device(t))
+	olive.must(http.StatusCreated, "POST", "/v1/workspaces/"+slug+"/projects", map[string]any{"key": "CHK", "name": "Checkout"})
+	olive.must(http.StatusCreated, "POST", "/v1/workspaces/"+slug+"/projects/CHK/issues", map[string]any{"title": "First", "status": "ready"})
+	owner, err := h.svc.OwnerNamed(t.Context(), slug, "Olive Owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject := unique("agent")
+	if _, _, err := h.svc.AddMember(t.Context(), owner, app.NewMember{Kind: domain.Agent, Name: "builder", Subject: subject, AllProjects: true}); err != nil {
+		t.Fatal(err)
+	}
+	h.handler = (&httpapi.Server{Service: h.svc, Verifier: unwell{}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), ParseJiraCSV: jiracsv.Parse, Ready: h.store.Ping,
+		MCPTokenHash: httpapi.HashMCPSecret(h.mcpSecret)}).Handler()
+	if r := olive.do("GET", "/v1/me", nil); r.status != http.StatusInternalServerError {
+		t.Errorf("somebody signed in: %d %s", r.status, r.body)
+	}
+	change := map[string]any{"proposal_id": "chg_unwell1", "kind": "update", "issue": "CHK-1", "set": map[string]any{"description": "Changed."}, "expect": map[string]any{"description": ""}}
+	if r := h.mcpFor(subject).approvedBy(olive).do("POST", "/v1/agent/changes", change); r.status != http.StatusInternalServerError {
+		t.Errorf("an approval: %d %s", r.status, r.body)
+	}
 }
 
 // One passkey can open several workspaces. What an owner does about it in

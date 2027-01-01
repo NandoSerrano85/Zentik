@@ -22,7 +22,7 @@ const WAITS = [
   "Changing what blocks it",
 ];
 
-export function Landing({ agentLogin = false }: { agentLogin?: boolean }) {
+export function Landing({ agentLogin = false, signedOut = false }: { agentLogin?: boolean; signedOut?: boolean }) {
   return (
     <div className="front">
       <FrontHeader home={false}>
@@ -39,6 +39,11 @@ export function Landing({ agentLogin = false }: { agentLogin?: boolean }) {
               is building waits for a person, who sees the exact change before it happens.
             </p>
             {agentLogin && <AgentLogin />}
+            {signedOut && (
+              <p className="sub" role="status">
+                You are signed out: your session here has ended. Sign in again. If that does not work, ask an owner of your workspace about your access.
+              </p>
+            )}
             <div className="actions">
               <a className="go" href="/sign-in">
                 Sign in

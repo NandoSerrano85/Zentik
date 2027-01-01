@@ -12,8 +12,8 @@ interface Invitation {
   show: Asked;
 }
 
-// What a link says can be answered for five minutes. It is read again
-// before that runs out.
+// What a link says can be answered for ten minutes, of which a device is
+// given five. So it is read again before it is too old for that.
 const FRESH = 4 * 60 * 1000;
 
 const look = (link: string) => call<Invitation>("POST", "/sign-in/passkey/look", { link });
@@ -25,6 +25,7 @@ export function Join() {
   const [over, setOver] = useState(""); // why the link leads nowhere
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState<"" | "made" | "shown">("");
+  const head = useRef<HTMLHeadingElement>(null);
 
   const ask = async () => {
     try {
@@ -41,8 +42,10 @@ export function Join() {
   };
 
   useEffect(() => {
-    // The link leaves the address bar at once, so that it is in no history,
-    // no screenshot and no bookmark. It stays here until this page is left.
+    // The link leaves the address bar and the Back list at once, so that it
+    // is in no screenshot and no bookmark. It stays here until this page is
+    // left. The browser's own list of pages visited keeps it all the same,
+    // which a page cannot change: it works once, and not for long.
     const take = () => {
       const found = window.location.hash.slice(1);
       if (!found) return;
@@ -59,6 +62,12 @@ export function Join() {
 
   useEffect(() => {
     document.title = `${over ? "This link leads nowhere" : invited ? `Join ${invited.workspace}` : "Join"} · Zentik`;
+  }, [over, invited]);
+
+  // A link can turn out to be dead after somebody pressed. The button is gone
+  // then, and the keyboard goes to what is said in its place.
+  useEffect(() => {
+    if (over && invited) head.current?.focus();
   }, [over, invited]);
 
   const open = async (how: "made" | "shown") => {
@@ -84,6 +93,7 @@ export function Join() {
       window.location.replace("/");
       return;
     } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return setOver(e.message);
       setErr(messageOf(e));
       // What was asked may be too old by now. The next press asks again.
       read.current = 0;
@@ -95,7 +105,9 @@ export function Join() {
   if (over) {
     return (
       <>
-        <h1 className="head">This link leads nowhere</h1>
+        <h1 ref={head} className="head" tabIndex={-1}>
+          This link leads nowhere
+        </h1>
         <p className="sub" role="alert">
           {over}
         </p>

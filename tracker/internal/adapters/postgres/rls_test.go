@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/NandoSerrano85/Zentik/tracker/internal/domain"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/ports"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/testdb"
 )
@@ -312,7 +313,7 @@ func TestAnotherWorkspacesRowsCannotBeReadOrChanged(t *testing.T) {
 	})
 
 	t.Run("a subject sees its own memberships and nothing else", func(t *testing.T) {
-		ms, err := s.Memberships(ctx, "rls:"+mine.ws)
+		ms, err := s.Memberships(ctx, domain.Identity{Subject: "rls:" + mine.ws})
 		if err != nil || len(ms) != 1 || ms[0].Workspace.ID != mine.ws {
 			t.Errorf("got %+v, %v", ms, err)
 		}
@@ -614,11 +615,11 @@ func TestNothingRunsAroundTheServersRole(t *testing.T) {
 		SELECT p.polname || ' on ' || p.polrelid::regclass FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = 'public' AND p.polpermissive AND p.polname NOT IN ('tenant', 'own_memberships', 'own_workspaces', 'shown', 'signing_in', 'named')`)
 	// A function that sets app.via sees past the limits on projects while it
-	// runs. There are eight. Seven give back a number, a yes, or the asker's
-	// own list, and one gives back nothing: it only refuses.
-	list("a function, not one of the eight, that sets something while it runs", `
+	// runs. There are nine. Eight give back a number, a yes, one of two words,
+	// or the asker's own list, and one gives back nothing: it only refuses.
+	list("a function, not one of the nine, that sets something while it runs", `
 		SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-		WHERE n.nspname = 'public' AND p.proconfig IS NOT NULL AND p.proname NOT IN ('listed_projects', 'is_here', 'somebody_is_in', 'an_owner_is_left', 'an_owner_remains', 'open_blockers_anywhere', 'issue_waits_on_anywhere', 'waits_on_a_link')`)
+		WHERE n.nspname = 'public' AND p.proconfig IS NOT NULL AND p.proname NOT IN ('listed_projects', 'is_here', 'somebody_is_in', 'an_owner_is_left', 'an_owner_remains', 'open_blockers_anywhere', 'issue_waits_on_anywhere', 'waits_on_a_link', 'was_here_before')`)
 
 	var login, createRole, createDB, replication, makesTables, makesTemporary bool
 	err := s.pool.QueryRow(ctx, `SELECT rolcanlogin, rolcreaterole, rolcreatedb, rolreplication, has_schema_privilege(rolname, 'public', 'CREATE'), has_database_privilege(rolname, current_database(), 'TEMPORARY') FROM pg_roles WHERE rolname = $1`, AppRole).

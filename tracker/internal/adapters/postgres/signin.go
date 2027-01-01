@@ -96,10 +96,10 @@ func (s *Store) Passkey(ctx context.Context, credentialID []byte) (*domain.Passk
 	return k, nil
 }
 
-func (s *Store) SessionOf(ctx context.Context, tokenHash []byte, now time.Time) (account string, err error) {
+func (s *Store) SessionOf(ctx context.Context, tokenHash []byte, now time.Time) (account string, number int64, err error) {
 	_, err = s.read(ctx, showing{via: "signing-in", session: tokenHash, now: now},
-		`SELECT account_id FROM sessions WHERE token_hash = $1 AND ended_at IS NULL AND expires_at > $2`, []any{tokenHash, now}, &account)
-	return account, err
+		`SELECT account_id, number FROM sessions WHERE token_hash = $1 AND ended_at IS NULL AND expires_at > $2`, []any{tokenHash, now}, &account, &number)
+	return account, number, err
 }
 
 func (s *Store) EndSession(ctx context.Context, tokenHash []byte, now time.Time) error {
@@ -141,18 +141,20 @@ func startSession(ctx context.Context, tx pgx.Tx, k domain.Passkey, in domain.Se
 
 const (
 	usedAlready = "That sign-in was used already, so it was not used again. Sign in again."
+	usedHere    = "That passkey was used in this workspace before, and was replaced or ended, so the link was not used. Make a new passkey instead."
+	somebodys   = "That passkey is already somebody's in this workspace, so the link was not used. If that is you, sign in with it."
 	linkUsed    = "This link was used a moment ago, so it was not used again. If that was not you, tell whoever sent it."
 )
 
 // Link acts as the account the link makes, which is the member's own from
 // the moment the link was made. So what it reads is what they may read of
-// themselves, and a link that a newer one replaced, or whose member's access
-// ended, finds nobody.
+// themselves. Whether the link still works is for the function to say that
+// decides whether it makes a passkey: see shown_link_makes.
 func (s *Store) Link(ctx context.Context, tokenHash []byte, now time.Time) (*domain.Link, ports.Membership, error) {
 	l := &domain.Link{TokenHash: tokenHash}
 	var m ports.Membership
 	err := s.showing(ctx, showing{via: "joining", link: tokenHash, now: now}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `SELECT workspace_id, member_id, account_id, made_by, created_at, expires_at FROM sign_in_links WHERE token_hash = $1 AND used_at IS NULL AND expires_at > $2`, tokenHash, now).
+		if err := tx.QueryRow(ctx, `SELECT workspace_id, member_id, account_id, made_by, created_at, expires_at FROM sign_in_links WHERE token_hash = $1`, tokenHash).
 			Scan(&m.Workspace.ID, &l.MemberID, &l.Account, &l.MadeBy, &l.At, &l.ExpiresAt); err != nil {
 			return err
 		}
@@ -160,7 +162,7 @@ func (s *Store) Link(ctx context.Context, tokenHash []byte, now time.Time) (*dom
 			return err
 		}
 		return tx.QueryRow(ctx, `SELECT w.slug, w.name, m.id, m.name FROM members m JOIN workspaces w ON w.id = m.workspace_id
-			WHERE m.workspace_id = $1 AND m.id = $2 AND m.subject = $3 AND m.ended_at IS NULL`, m.Workspace.ID, l.MemberID, domain.PasskeyIssuer+l.Account).
+			WHERE m.workspace_id = $1 AND m.id = $2 AND shown_link_makes() = $3`, m.Workspace.ID, l.MemberID, l.Account).
 			Scan(&m.Workspace.Slug, &m.Workspace.Name, &m.Member.ID, &m.Member.Name)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -191,6 +193,19 @@ func (s *Store) OpenLink(ctx context.Context, l domain.Link, k domain.Passkey, i
 				k.CredentialID, k.Account, k.PublicKey, k.MaySync, int64(k.SignCount), in.At); err != nil {
 				return linkOver(err)
 			}
+		} else {
+			// Said here because the database, which holds the rule, can only
+			// refuse.
+			var who *string
+			if err := tx.QueryRow(ctx, `SELECT was_here_before($1)`, k.Account).Scan(&who); err != nil {
+				return err
+			}
+			switch {
+			case who != nil && *who == "somebody":
+				return domain.Conflictf("", somebodys)
+			case who != nil:
+				return domain.Conflictf("", usedHere)
+			}
 		}
 		tag, err := tx.Exec(ctx, `UPDATE sign_in_links SET used_at = $2, opened_as = $3 WHERE token_hash = $1 AND used_at IS NULL`, l.TokenHash, in.At, k.Account)
 		if err != nil {
@@ -216,7 +231,7 @@ func linkOver(err error) error {
 	}
 	switch {
 	case pg.Code == "23505" && pg.ConstraintName == "members_workspace_id_subject_key":
-		return domain.Conflictf("", "That passkey is already somebody's in this workspace, so the link was not used. If that is you, sign in with it.")
+		return domain.Conflictf("", somebodys)
 	case pg.Code == "23505" && pg.ConstraintName == "passkeys_pkey":
 		return domain.Conflictf("", "That passkey is known here already, so the link was not used. Choose the passkey you have.")
 	case pg.Code == "23505", pg.Code == "42501":

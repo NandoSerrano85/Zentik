@@ -3,7 +3,7 @@
 import { usePathname } from "next/navigation";
 import { type FormEvent, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { ROLES, ROLE_LABEL, ROLE_SAYS, accessTold, opensPhrase, roleOf } from "@/lib/access";
+import { ROLES, ROLE_LABEL, ROLE_SAYS, accessTold, opensPhrase, roleOf, signInSaid } from "@/lib/access";
 import { ApiError, api, messageOf } from "@/lib/client";
 import { plural, untilPhrase, whenPhrase } from "@/lib/format";
 import type { AccessPage, NewLink, Person, Project, Role } from "@/lib/types";
@@ -179,6 +179,7 @@ export function PeopleDesk({ slug, me, projects, back, people: first, byLink }: 
               isMe={open.id === me}
               byLink={byLink}
               link={link?.who === open.id ? link : null}
+              anotherOwner={people.some((p) => p.id !== open.id && p.role === "owner" && !p.ended_at && p.signed_in && p.signs_in === "passkey")}
               now={now}
               projects={projects}
               said={said}
@@ -515,22 +516,13 @@ function AddSomebody(p: { projects: Project[]; byLink: boolean; draft: Draft; on
   );
 }
 
-// How a person signs in, where that is with a passkey.
-function PasskeySaid({ who, isMe, now }: { who: Person; isMe: boolean; now: Date | null }) {
-  if (!who.link_until) {
-    return (
-      <>
-        With a passkey
-        {isMe && <span className="help">To sign in from another device, ask another owner for a new link.</span>}
-      </>
-    );
-  }
-  const until = new Date(who.link_until);
-  const over = now !== null && until <= now;
+// How a person signs in, where people do so with a passkey.
+function PasskeySaid({ who, isMe, anotherOwner, now }: { who: Person; isMe: boolean; anotherOwner: boolean; now: Date | null }) {
+  const { says, help } = signInSaid(who, isMe, anotherOwner, now);
   return (
     <>
-      {over ? "Their link ran out before it was opened" : "Waiting for them to open their link"}
-      <span className="help">{over ? "Make them a new one." : now ? `It works until ${untilPhrase(until, now)}.` : ""}</span>
+      {says}
+      {help && <span className="help">{help}</span>}
     </>
   );
 }
@@ -578,6 +570,7 @@ function OnePerson(p: {
   isMe: boolean;
   byLink: boolean;
   link: NewLink | null;
+  anotherOwner: boolean; // somebody else who could make them a link
   now: Date | null;
   projects: Project[];
   said: string;
@@ -594,7 +587,7 @@ function OnePerson(p: {
   const [busy, setBusy] = useState(false);
   const refocus = useRef("");
   const byLink = p.byLink && !isAgent;
-  const waits = byLink && !!who.link_until; // for their link to be opened
+  const waits = byLink && who.signs_in === "link"; // for their link to be opened
   const mayPutRight = !isAgent && !who.signed_in && !p.byLink;
 
   // Somebody else changed them while the form was open. It follows, so that
@@ -696,7 +689,7 @@ function OnePerson(p: {
           <span className="lb">Sign-in</span>
           <span className="val wide">
             {byLink ? (
-              <PasskeySaid who={who} isMe={p.isMe} now={p.now} />
+              <PasskeySaid who={who} isMe={p.isMe} anotherOwner={p.anotherOwner} now={p.now} />
             ) : who.sign_in ? (
               <span className="key">{who.sign_in}</span>
             ) : (
@@ -713,12 +706,12 @@ function OnePerson(p: {
         </p>
       )}
 
-      {p.link && waits && !who.ended_at && !mode && <LinkToSend link={p.link} name={who.name} now={p.now} />}
+      {p.link && waits && who.link_until && !mode && <LinkToSend link={p.link} name={who.name} now={p.now} />}
 
       {who.ended_at ? (
         <>
           <div className="actions">
-            <button type="button" className="alt" aria-disabled={busy} onClick={() => void send({ ended: false }, `${who.name} has access again.`)}>
+            <button type="button" className="alt" aria-disabled={busy} onClick={() => void send({ ended: false }, `${who.name} has access again.${!byLink ? "" : waits ? " The link they had stays stopped, so make them a new one." : who.signs_in === "passkey" ? " They sign in again with their passkey." : ""}`)}>
               Give access back
             </button>
           </div>
@@ -775,8 +768,10 @@ function OnePerson(p: {
           </h3>
           <p className="prose">
             {waits
-              ? "The link they have stops working as you make this one."
-              : "For when they have lost the device their passkey is on. That passkey stops opening this workspace as you make the link, and they are signed out of it until they open the link."}{" "}
+              ? "A link they have stops working as you make this one."
+              : who.signs_in !== "passkey"
+                ? "They open it, make a passkey on their own device, and are in."
+                : "For when they have lost the device their passkey is on. That passkey stops opening this workspace as you make the link, and they are signed out of it until they open the link."}{" "}
             What they can do and open stays as it is.
           </p>
           {general}

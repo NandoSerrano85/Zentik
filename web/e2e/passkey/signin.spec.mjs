@@ -110,6 +110,9 @@ test("from an operator's link to signing in again", async () => {
   await page.getByRole("heading", { level: 1, name: /^Join Team/ }).waitFor();
   await page.getByText("You were added as Olive Owner.").waitFor();
   assert.equal(page.url(), `${WEB}/join`, "the link stays in the address bar");
+  const cdp = await context.newCDPSession(page);
+  const back = (await cdp.send("Page.getNavigationHistory")).entries.map((e) => e.url);
+  assert.ok(back.includes(`${WEB}/join`) && back.every((url) => !url.includes("#")), `the link stays in the Back list: ${back}`);
   assert.match(await page.title(), /^Join Team/);
   assert.deepEqual(await violations(page), []);
   await button(page, "Make a passkey").click();
@@ -130,7 +133,9 @@ test("from an operator's link to signing in again", async () => {
   // The session is over at the tracker, not only forgotten by this browser.
   await context.addCookies([kept]);
   await page.goto(WEB);
+  await page.getByText("You are signed out: your session here has ended.").waitFor();
   assert.equal(await page.getByRole("heading", { level: 1 }).innerText().then((t) => /Checkout/.test(t)), false);
+  assert.deepEqual(await violations(page), []);
   await page.goto(`${WEB}/w/${slug}/CHE`);
   await page.waitForURL(`${WEB}/sign-in`);
 
@@ -204,6 +209,11 @@ test("an owner adds somebody by a link, and gives them a new one when the device
   await lost.page.getByRole("alert").getByText("That passkey opens nothing here.").waitFor();
   assert.deepEqual(await violations(lost.page), []);
 
+  // Not with the new link either, which was made because it was lost.
+  await lost.page.goto(second);
+  await button(lost.page, "Use the one I have here").click();
+  await lost.page.getByRole("alert").getByText("Make a new passkey instead.").waitFor();
+
   const found = await newDevice();
   await join(found, second);
   await found.page.waitForURL(`${WEB}/w/${slug}/CHE`);
@@ -216,6 +226,32 @@ test("an owner adds somebody by a link, and gives them a new one when the device
   await page.getByText("Their access has ended.").waitFor();
   await found.page.goto(`${WEB}/w/${slug}/CHE`);
   await found.page.waitForURL(`${WEB}/sign-in`);
+  // Given back, it is for their next sign-in, and not for the session from
+  // before, which the browser still holds.
+  await button(page, "Give access back").click();
+  await page.getByText("They sign in again with their passkey.").first().waitFor();
+  await found.page.goto(`${WEB}/w/${slug}/CHE`);
+  await found.page.waitForURL(`${WEB}/sign-in`);
+  await button(found.page, "Sign in with a passkey").click();
+  await found.page.waitForURL(`${WEB}/w/${slug}/CHE`);
+
+  // A link that was not opened stays stopped when its member's access has
+  // ended, and is offered no more.
+  await page.getByRole("link", { name: "Add somebody" }).click();
+  await page.getByLabel("Name").fill("Cam Diaz");
+  await page.getByRole("radio", { name: /^Viewer/ }).check();
+  await page.getByRole("radio", { name: /^Every project/ }).check();
+  await button(page, "Add them as a viewer").click();
+  const stopped = await page.getByLabel("Sign-in link").inputValue();
+  await button(page, "End access").click();
+  await button(page, "End access").click();
+  await button(page, "Give access back").click();
+  await page.getByText("The link they had stays stopped, so make them a new one.").first().waitFor();
+  await page.getByText("Their link was stopped when their access ended").waitFor();
+  assert.equal(await page.getByLabel("Sign-in link").count(), 0, "a link that does not work is offered to copy");
+  assert.deepEqual(await violations(page), []);
+  await found.page.goto(stopped);
+  await found.page.getByRole("heading", { level: 1, name: "This link leads nowhere" }).waitFor();
   for (const d of [owner, lost, found]) await d.context.close();
 });
 
@@ -254,6 +290,19 @@ test("an owner who is locked out is let back in by whoever runs the server", asy
   await device.page.getByRole("link", { name: /Olive Owner/ }).click();
   await device.page.getByText("Whoever runs this server made you a sign-in link").first().waitFor();
   assert.equal(await button(device.page, "New sign-in link").count(), 0, "an owner is offered a link for themselves");
+  await device.context.close();
+});
+
+test("a link that dies while its page is open says so, and keeps the keyboard", async () => {
+  const { slug, link } = newWorkspace();
+  const device = await newDevice();
+  await device.page.goto(link);
+  await button(device.page, "Make a passkey").waitFor();
+  operator("owner-link", "--workspace", slug, "--owner", "Olive Owner");
+  await button(device.page, "Make a passkey").press("Enter");
+  await device.page.getByRole("heading", { level: 1, name: "This link leads nowhere" }).waitFor();
+  assert.equal(await device.page.evaluate(() => document.activeElement?.textContent?.trim()), "This link leads nowhere");
+  assert.deepEqual(await violations(device.page), []);
   await device.context.close();
 });
 

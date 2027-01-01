@@ -11,6 +11,8 @@ import (
 )
 
 // IdentityVerifier turns a bearer token into who is calling, or refuses it.
+// A refusal is a domain error of the kind Unauthenticated. Any other error
+// says that it could not be told just now, and nobody is signed out for it.
 type IdentityVerifier interface {
 	Verify(ctx context.Context, token string) (domain.Identity, error)
 }
@@ -24,8 +26,10 @@ type Membership struct {
 // Store is the database. Work on a workspace's data happens inside
 // InWorkspace, which is one transaction that can see that workspace only.
 type Store interface {
-	// Memberships lists the workspaces a signed-in subject belongs to.
-	Memberships(ctx context.Context, subject string) ([]Membership, error)
+	// Memberships lists the workspaces that somebody signed in may open. One
+	// where their sign-ins are counted from later than this session is not
+	// among them.
+	Memberships(ctx context.Context, id domain.Identity) ([]Membership, error)
 	// CreateWorkspace stores a new workspace and its first member together,
 	// with whatever also writes, if it is given.
 	CreateWorkspace(ctx context.Context, ws domain.Workspace, first domain.Member, also func(Tx, domain.Member) error) (domain.Member, error)
@@ -53,8 +57,9 @@ type Store interface {
 	// StartSession stores a session and how often the passkey was used. It
 	// refuses a challenge that has started one before.
 	StartSession(ctx context.Context, k domain.Passkey, in domain.Session) error
-	// SessionOf is the account whose session this is, or "".
-	SessionOf(ctx context.Context, tokenHash []byte, now time.Time) (account string, err error)
+	// SessionOf is the account whose session this is, or "", and the
+	// session's number.
+	SessionOf(ctx context.Context, tokenHash []byte, now time.Time) (account string, number int64, err error)
 	EndSession(ctx context.Context, tokenHash []byte, now time.Time) error
 	// Link is the one with this hash and the place it is for, or nil when it
 	// no longer works.
@@ -155,6 +160,9 @@ type Tx interface {
 	// history names them. The projects on each are those the one asking can
 	// open too.
 	Members() ([]domain.Member, error)
+	// LockWorkspace has changes to people's access made one after another.
+	// Call it before anything else is held.
+	LockWorkspace() error
 	// LockMember holds one member's row to change it. It waits for another
 	// change to them, and for whatever an agent is doing at the moment. Call
 	// it before any issue is held.

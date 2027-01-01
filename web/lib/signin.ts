@@ -31,6 +31,8 @@ export function passkeySignIn(): Passkeys {
   if (!publicURL || new URL(publicURL).pathname !== "/") {
     return fault("ZENTIK_PUBLIC_URL must be this app's own address with nothing after it: https, or http://localhost on this machine.");
   }
+  // Read as a URL, a machine's number ends in a part of digits or in a bracket.
+  if (/(^|\.)\d+$|\]$/.test(new URL(publicURL).hostname)) return fault("ZENTIK_PUBLIC_URL must be a name: browsers make no passkeys for a number. On this machine, use http://localhost.");
   if (get("ZENTIK_TRACKER_URL") && tokenSafeURL(get("ZENTIK_TRACKER_URL")) === null) {
     return fault("ZENTIK_TRACKER_URL must be an https address, or http on this machine: it is sent people's sessions.");
   }

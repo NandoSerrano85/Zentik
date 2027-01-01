@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -84,7 +85,25 @@ const (
 type Identity struct {
 	Subject string
 	Name    string
+	// Session is the number of the session that was shown, where sessions
+	// are our own. What a member may not be reached with any more is told by
+	// it. Nobody in particular showed one when it is AnySession.
+	Session int64
 }
+
+// AnySession is for whoever is not held to a session: somebody signing in,
+// whose session is still to begin, and an operator at the server.
+const AnySession = math.MaxInt64
+
+// SignsIn is what somebody signs in with.
+type SignsIn string
+
+const (
+	ByNothing  SignsIn = ""         // they cannot
+	ByProvider SignsIn = "provider" // and an agent, at the MCP server
+	ByLink     SignsIn = "link"     // once they have opened it, and not before
+	ByPasskey  SignsIn = "passkey"
+)
 
 type Workspace struct {
 	ID   string
@@ -114,9 +133,11 @@ type Member struct {
 	SignedIn bool
 	// Version counts the changes to this member's access.
 	Version int
-	// LinkUntil is set while a person waits for a link to be opened, and
-	// cannot sign in until it is. It is when the link stops working, which may
-	// have passed. Only an owner is told.
+	// SignsIn is how they sign in. Only an owner is told.
+	SignsIn SignsIn
+	// LinkUntil is when the link that somebody waits for stops working, which
+	// may have passed. It is not set when the link was stopped before that, by
+	// ending their access. Only an owner is told.
 	LinkUntil *time.Time
 }
 

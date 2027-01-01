@@ -38,8 +38,9 @@ nothing to configure.
 ## Operating Context
 
 - Three core screens: a board, an issue page and an approval inbox.
-- Three pages before sign-in, added by the owner on 30 December 2026: a front
-  page that says what Zentik is, a sign-in page, and a page about accounts.
+- Four pages before sign-in. Three were added by the owner on 30 December 2026:
+  a front page that says what Zentik is, a sign-in page, and a page about
+  accounts. The fourth came with passkeys: the page a sign-in link opens.
 - Nobody can register. Whoever runs Zentik makes a workspace and sends its
   owner a link; the owner adds people and sends each of them one. A link works
   once. People sign in with a passkey on their own device, and there are no

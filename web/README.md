@@ -163,9 +163,11 @@ tracker's threat model.
   for a face, a fingerprint or a PIN.
 - `/join#…` is where a link leads. The secret part is after the `#`, which a
   browser sends to no server, so it is in no log on the way. The page takes
-  it out of the address bar and the browser's history at once, says whom and
-  which workspace it is for, and spends it only when a passkey has been made
-  or shown.
+  it out of the address bar and the Back list at once, says whom and which
+  workspace it is for, and spends it only when a passkey has been made or
+  shown. The browser's own list of pages visited keeps the address as it was
+  opened, and may copy it to the person's other devices: no page can change
+  that. Until the link is used, whoever reads that list can use it.
 - `/sign-in/passkey/…` takes the four questions behind those pages.
 
 | Rule | Held by |
@@ -175,7 +177,10 @@ tracker's threat model.
 | The four questions answer this site's own pages only, judged against `ZENTIK_PUBLIC_URL`, and read 24 KB at most | `e2e/passkey/signin.spec.mjs`, "the four steps answer this site's own pages" |
 | Passkeys beside another way in, an unknown `ZENTIK_AUTH`, or an address no passkey can belong to: nobody signs in, and the log says why | `test/signin.test.ts`, "passkeys beside another way in" |
 | Signing out ends the session at the tracker, not only here. So does signing in again | `e2e/passkey/signin.spec.mjs`, the first check and "somebody who has a passkey here" |
-| A link, once read, is in neither the address bar nor the history | `e2e/passkey/signin.spec.mjs`, the first check |
+| A link, once read, is in neither the address bar nor the Back list | `e2e/passkey/signin.spec.mjs`, the first check |
+| A link that stops working while its page is open says so, and the keyboard is on what is said | `e2e/passkey/signin.spec.mjs`, "a link that dies while its page is open" |
+| Access that ended and was given back is for the next sign-in, and a link stopped with it is offered no more | `e2e/passkey/signin.spec.mjs`, "an owner adds somebody by a link" |
+| An owner reads how each person signs in, and who needs a link | `test/access.test.ts`, "an owner reads how each person signs in" |
 | A device that does not say who is there signs nobody in, and the link still works after | `e2e/passkey/signin.spec.mjs`, "a device that does not say" |
 | What a device or browser says went wrong is never shown; each is a fixed sentence | `test/passkey.test.ts` |
 | Joining and signing in work from the keyboard alone, have controls of 44 px and no WCAG 2.2 AA violation axe-core finds | `e2e/passkey/signin.spec.mjs`, "from the keyboard alone and on a phone" |
