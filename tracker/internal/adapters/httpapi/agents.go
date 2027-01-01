@@ -28,7 +28,7 @@ const (
 	// ApproverHeader carries the approving person's own bearer token.
 	ApproverHeader = "Zentik-Approver"
 
-	maxSubject = 255
+	maxSubject = domain.MaxSubject
 	// MinMCPSecret is the shortest secret the MCP server may present.
 	MinMCPSecret = 32
 )
@@ -122,19 +122,7 @@ func (s *Server) agentMe(w http.ResponseWriter, r *http.Request, a app.AgentActo
 	if err != nil {
 		return err
 	}
-	out := struct {
-		Workspace workspaceJSON `json:"workspace"`
-		Me        memberJSON    `json:"me"`
-		Members   []memberJSON  `json:"members"`
-		Projects  []projectJSON `json:"projects"`
-	}{workspaceJSON{v.Workspace.Slug, v.Workspace.Name}, member(v.Me), []memberJSON{}, []projectJSON{}}
-	for _, m := range v.Members {
-		out.Members = append(out.Members, member(m))
-	}
-	for _, p := range v.Projects {
-		out.Projects = append(out.Projects, projectJSON{p.Key, p.Name})
-	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, workspaceView(v))
 	return nil
 }
 
@@ -161,7 +149,7 @@ func (s *Server) agentReady(w http.ResponseWriter, r *http.Request, a app.AgentA
 	}
 	out := []issueRowJSON{}
 	for _, row := range rows {
-		out = append(out, issueRow(row.Issue, row.BlockedBy, row.ClaimedBy, row.Waiting))
+		out = append(out, issueRow(row.Issue, row.BlockedBy, row.HiddenBlockers, row.ClaimedBy, row.Waiting))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"issues": out})
 	return nil
@@ -182,7 +170,7 @@ func (s *Server) agentSearch(w http.ResponseWriter, r *http.Request, a app.Agent
 	}
 	out := []issueRowJSON{}
 	for _, row := range rows {
-		out = append(out, issueRow(row.Issue, row.BlockedBy, row.ClaimedBy, row.Waiting))
+		out = append(out, issueRow(row.Issue, row.BlockedBy, row.HiddenBlockers, row.ClaimedBy, row.Waiting))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"issues": out})
 	return nil

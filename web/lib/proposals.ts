@@ -166,12 +166,13 @@ export function waitingItems(proposals: Proposal[], rows: IssueRow[], asked: Iss
   return [...changes, ...questions];
 }
 
-// "Needs you" holds only what this person can act on. Anyone on the team can
-// answer a question; only an approver decides a change, so for anybody else
-// the changes are listed apart, as waiting for one.
-export function splitWaiting(items: Waiting[], mayDecide: boolean): { mine: Waiting[]; approvers: Waiting[] } {
+// "Needs you" holds only what this person can act on. Anyone who may edit
+// can answer a question; only an approver decides a change, so for anybody
+// else the changes are listed apart, as waiting for one. A viewer can do
+// neither: a question shows on its own row, and is not said to need them.
+export function splitWaiting(items: Waiting[], mayDecide: boolean, mayEdit = true): { mine: Waiting[]; approvers: Waiting[] } {
   if (mayDecide) return { mine: items, approvers: [] };
-  return { mine: items.filter((w) => w.kind === "question"), approvers: items.filter((w) => w.kind === "change") };
+  return { mine: mayEdit ? items.filter((w) => w.kind === "question") : [], approvers: items.filter((w) => w.kind === "change") };
 }
 
 // Whose it is and what it is, for a button that opens it.

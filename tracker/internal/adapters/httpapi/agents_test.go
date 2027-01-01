@@ -11,6 +11,7 @@ import (
 
 	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/httpapi"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/identity"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/app"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/domain"
 )
 
@@ -301,7 +302,7 @@ func TestRoutesForAgentsStayInTheAgentsWorkspace(t *testing.T) {
 	func() {
 		defer func() { recover() }()
 		actor, _ := h.svc.ActorIn(t.Context(), domain.Identity{Subject: theirs.subject}, theirs.slug)
-		if _, err := h.svc.AddMember(t.Context(), actor, domain.Agent, "copy", agent.subject, false); err == nil {
+		if _, err := h.svc.AddMember(t.Context(), actor, app.NewMember{Kind: domain.Agent, Name: "copy", Subject: agent.subject, AllProjects: true}); err == nil {
 			t.Error("one agent sign-in was added to two workspaces")
 		}
 	}()

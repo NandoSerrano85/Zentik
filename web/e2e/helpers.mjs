@@ -115,16 +115,22 @@ export async function freshTeamAs(page, name, project = "Checkout") {
   return { base, slug: base.split("/")[2], subject: `dev:${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")}` };
 }
 
-// Adds a member the way an operator does until there is a screen for it.
-export function addMember(team, kind, name, subject) {
-  execFileSync(need("ZENTIK_E2E_TRACKER_BIN"), ["add-member", "--workspace", team.slug, "--as", team.subject, "--kind", kind, "--name", name, "--subject", subject], { stdio: "pipe" });
+// Adds a member the way an operator does, which is the only way for an
+// agent. What they may do and open is always said: --projects takes keys, or
+// "all".
+export function addMember(team, kind, name, subject, { role = "member", projects = "all" } = {}) {
+  execFileSync(
+    need("ZENTIK_E2E_TRACKER_BIN"),
+    ["add-member", "--workspace", team.slug, "--as", team.subject, "--kind", kind, "--name", name, "--subject", subject, ...(kind === "person" ? ["--role", role] : []), "--projects", projects],
+    { stdio: "pipe" },
+  );
 }
 
 // Adds an agent to the team and starts its MCP server. Returns a way to
 // call its tools; `ok` fails the test when the server refuses.
-export async function startAgent(team, name) {
+export async function startAgent(team, name, projects = "all") {
   const subject = `agent:${Math.random().toString(36).slice(2, 12)}`;
-  addMember(team, "agent", name, subject);
+  addMember(team, "agent", name, subject, { projects });
   const dir = need("ZENTIK_E2E_MCP_DIR");
   const scopes = path(dir, `scopes-${subject.slice(6)}.toml`);
   write(

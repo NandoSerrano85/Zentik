@@ -150,7 +150,7 @@ func TestAThousandRowJiraExportImports(t *testing.T) {
 	var ana, left, links, unknownPriority int
 	for _, w := range notes(res["warnings"]) {
 		switch {
-		case strings.Contains(w.message, "Someone Who Left is not a member"):
+		case strings.Contains(w.message, "Someone Who Left is not someone here"):
 			left++
 		case strings.Contains(w.message, "link was left out"):
 			links++

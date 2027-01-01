@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,8 +35,10 @@ type Actor struct {
 
 const agentRefusal = "Agents reach Zentik through its MCP server. This API is for people."
 
-// memberships lists a subject's workspaces, and refuses a subject that is an
-// agent anywhere: agents have one way in, and this is not it.
+// memberships lists the workspaces where a subject is a person. A subject
+// that is only an agent is refused: agents have one way in, and this is not
+// it. Where it is both, each workspace is taken for itself: nobody can shut
+// a person out of one by naming them in another.
 func (s *Service) memberships(ctx context.Context, id domain.Identity) ([]ports.Membership, error) {
 	if id.Subject == "" {
 		return nil, &domain.Error{Kind: domain.Unauthenticated, Message: "Sign in first."}
@@ -44,12 +47,11 @@ func (s *Service) memberships(ctx context.Context, id domain.Identity) ([]ports.
 	if err != nil {
 		return nil, err
 	}
-	for _, m := range ms {
-		if m.Member.Kind != domain.Person {
-			return nil, domain.Forbiddenf(agentRefusal)
-		}
+	people := slices.DeleteFunc(slices.Clone(ms), func(m ports.Membership) bool { return m.Member.Kind != domain.Person })
+	if len(people) == 0 && len(ms) > 0 {
+		return nil, domain.Forbiddenf(agentRefusal)
 	}
-	return ms, nil
+	return people, nil
 }
 
 // Me lists the workspaces the caller belongs to.
@@ -57,21 +59,68 @@ func (s *Service) Me(ctx context.Context, id domain.Identity) ([]ports.Membershi
 	return s.memberships(ctx, id)
 }
 
-// ActorIn resolves the caller in the workspace with this slug. A workspace
-// the caller does not belong to is reported exactly like one that does not
-// exist.
+// ActorIn resolves the caller in the workspace with this slug, and records
+// it when it is their first time. A workspace the caller does not belong to
+// is reported exactly like one that does not exist.
 func (s *Service) ActorIn(ctx context.Context, id domain.Identity, slug string) (Actor, error) {
-	ms, err := s.memberships(ctx, id)
+	m, err := s.membershipIn(ctx, id, slug)
 	if err != nil {
 		return Actor{}, err
 	}
+	if err := s.arrive(ctx, &m); err != nil {
+		return Actor{}, err
+	}
+	return Actor{Subject: id.Subject, Workspace: m.Workspace, Member: m.Member}, nil
+}
+
+// ActorNamed is somebody an operator's command acts as. The operator typed
+// who that is and nobody signed in, so it is not recorded as their coming.
+func (s *Service) ActorNamed(ctx context.Context, subject, slug string) (Actor, error) {
+	m, err := s.membershipIn(ctx, domain.Identity{Subject: subject}, slug)
+	return Actor{Subject: subject, Workspace: m.Workspace, Member: m.Member}, err
+}
+
+func (s *Service) membershipIn(ctx context.Context, id domain.Identity, slug string) (ports.Membership, error) {
+	ms, err := s.memberships(ctx, id)
+	if err != nil {
+		return ports.Membership{}, err
+	}
 	for _, m := range ms {
 		if m.Workspace.Slug == slug {
-			return Actor{Subject: id.Subject, Workspace: m.Workspace, Member: m.Member}, nil
+			return m, nil
 		}
 	}
-	return Actor{}, domain.NotFoundf("There is no workspace at this address, or you are not a member of it.")
+	return ports.Membership{}, domain.NotFoundf(noWorkspace)
 }
+
+// arrive records a person's first time in a workspace. From then on the row
+// is theirs for good, so it comes before anything they do.
+func (s *Service) arrive(ctx context.Context, m *ports.Membership) error {
+	if m.Member.SignedIn {
+		return nil
+	}
+	err := s.store.InWorkspace(ctx, m.Workspace.ID, m.Member.Subject, func(tx ports.Tx) error {
+		now, err := tx.SignIn(m.Member, s.now())
+		if err != nil || now {
+			return err
+		}
+		// Another of their own requests was first; or the owner has just
+		// given the row to a different sign-in: then nobody is read here,
+		// since they are not in the workspace.
+		members, err := tx.Members()
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(members, func(x domain.Member) bool { return x.ID == m.Member.ID && x.SignedIn }) {
+			return domain.NotFoundf(noWorkspace)
+		}
+		return nil
+	})
+	m.Member.SignedIn = err == nil
+	return err
+}
+
+const noWorkspace = "There is no workspace at this address, or you are not a member of it."
 
 func (s *Service) in(ctx context.Context, a Actor, fn func(ports.Tx) error) error {
 	return s.store.InWorkspace(ctx, a.Workspace.ID, a.Subject, func(tx ports.Tx) error {
@@ -82,11 +131,41 @@ func (s *Service) in(ctx context.Context, a Actor, fn func(ports.Tx) error) erro
 	})
 }
 
-// endRunOutClaims ends every claim in the workspace whose time has passed
-// and returns each issue to Ready, with a line in its history. It runs at
-// the start of every transaction in a workspace, before anything is read,
-// so nobody, person or agent, is ever shown a claim that has run out, and
-// no agent acts on one.
+const (
+	readsOnly  = "You can read this workspace and not change it. An owner of the workspace can change your role."
+	ownersOnly = "Only an owner of this workspace can do that."
+)
+
+// write is in, for somebody whose role lets them comment and edit. The
+// database asks the same again as each row is written.
+func (s *Service) write(ctx context.Context, a Actor, fn func(ports.Tx) error) error {
+	if !a.Member.Role.Edits() {
+		return domain.Forbiddenf(readsOnly)
+	}
+	return s.in(ctx, a, fn)
+}
+
+// own is in, for an owner.
+func (s *Service) own(ctx context.Context, a Actor, fn func(ports.Tx) error) error {
+	if err := a.MustOwn(); err != nil {
+		return err
+	}
+	return s.in(ctx, a, fn)
+}
+
+// MustOwn refuses anybody but an owner of the workspace.
+func (a Actor) MustOwn() error {
+	if a.Member.Role != domain.RoleOwner {
+		return domain.Forbiddenf(ownersOnly)
+	}
+	return nil
+}
+
+// endRunOutClaims ends every claim whose time has passed, in the projects
+// the one asking can open, and returns each issue to Ready, with a line in
+// its history. It runs at the start of every transaction in a workspace,
+// before anything is read, so nobody, person or agent, is ever shown a
+// claim that has run out, and no agent acts on one.
 //
 // Each issue is locked before its claim is asked about again: an agent that
 // came back in time and renewed is left alone. The claims are taken in a
@@ -98,16 +177,18 @@ func (s *Service) endRunOutClaims(tx ports.Tx) error {
 	if err != nil || len(gone) == 0 {
 		return err
 	}
+	return tx.EndingClaims(now, func() error { return endClaims(tx, gone, now) })
+}
+
+func endClaims(tx ports.Tx, gone []ports.RunOut, now time.Time) error {
 	for _, g := range gone {
 		issue, err := tx.IssueByKey(g.ProjectKey, g.Number, true)
 		if err != nil {
 			return err
 		}
-		ended, err := tx.EndClaimIfRunOut(issue.ID, now)
-		if err != nil {
+		if over, err := tx.LockRunOutClaim(issue.ID, now); err != nil {
 			return err
-		}
-		if !ended {
+		} else if !over {
 			continue
 		}
 		// History says when the claim ran out, not when somebody next looked.
@@ -132,6 +213,11 @@ func (s *Service) endRunOutClaims(tx ports.Tx) error {
 		if err := tx.InsertEvent(domain.Event{IssueID: issue.ID, ActorID: g.Claim.AgentID, Kind: domain.EventExpired, Changes: changes, At: at}); err != nil {
 			return err
 		}
+		// Last: the database allows the two writes above only while there is
+		// a claim here that ran out.
+		if err := tx.DeleteClaim(issue.ID); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -142,7 +228,8 @@ type NewWorkspace struct {
 	MemberName string // optional; the caller's name in the workspace
 }
 
-// CreateWorkspace makes a workspace with the caller as its first member.
+// CreateWorkspace makes a workspace with the caller as its first member and
+// its owner.
 func (s *Service) CreateWorkspace(ctx context.Context, id domain.Identity, in NewWorkspace) (ports.Membership, error) {
 	if _, err := s.memberships(ctx, id); err != nil {
 		return ports.Membership{}, err
@@ -170,7 +257,8 @@ func (s *Service) CreateWorkspace(ctx context.Context, id domain.Identity, in Ne
 		return ports.Membership{}, err
 	}
 	ws := domain.Workspace{ID: newUUID(), Slug: slug, Name: name}
-	first, err := s.store.CreateWorkspace(ctx, ws, domain.Member{WorkspaceID: ws.ID, Kind: domain.Person, Name: memberName, Subject: id.Subject, Approver: true})
+	first, err := s.store.CreateWorkspace(ctx, ws, domain.Member{WorkspaceID: ws.ID, Kind: domain.Person, Name: memberName, Subject: id.Subject,
+		Role: domain.RoleOwner, AllProjects: true, SignedIn: true, AddedAt: s.now()})
 	if err != nil {
 		return ports.Membership{}, err
 	}
@@ -190,35 +278,21 @@ func (s *Service) Workspace(ctx context.Context, a Actor) (WorkspaceView, error)
 		if v.Members, err = tx.Members(); err != nil {
 			return err
 		}
+		v.Me = asListed(v.Members, v.Me)
 		v.Projects, err = tx.Projects()
 		return err
 	})
 	return v, err
 }
 
-// AddMember adds a person or an agent to the actor's workspace. There is no
-// screen for this yet; the command line calls it. approver names a person
-// who may decide on agents' proposals.
-func (s *Service) AddMember(ctx context.Context, a Actor, kind domain.MemberKind, name, subject string, approver bool) (domain.Member, error) {
-	if kind != domain.Person && kind != domain.Agent {
-		return domain.Member{}, domain.Invalidf("kind", "Choose person or agent.")
+// asListed is the member as this transaction reads them, projects included.
+func asListed(members []domain.Member, me domain.Member) domain.Member {
+	for _, m := range members {
+		if m.ID == me.ID {
+			return m
+		}
 	}
-	if approver && kind != domain.Person {
-		return domain.Member{}, domain.Invalidf("approver", "Only a person can approve. An agent never can.")
-	}
-	if kind == domain.Agent && strings.TrimSpace(subject) == "" {
-		return domain.Member{}, domain.Invalidf("subject", "Give the agent's sign-in subject. The MCP server names the agent by it.")
-	}
-	name, err := domain.CleanName("name", "the member", name)
-	if err != nil {
-		return domain.Member{}, err
-	}
-	var out domain.Member
-	err = s.in(ctx, a, func(tx ports.Tx) (err error) {
-		out, err = tx.InsertMember(domain.Member{WorkspaceID: a.Workspace.ID, Kind: kind, Name: name, Subject: strings.TrimSpace(subject), Approver: approver})
-		return err
-	})
-	return out, err
+	return me
 }
 
 func (s *Service) CreateProject(ctx context.Context, a Actor, key, name string) (domain.Project, error) {
@@ -231,7 +305,7 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, key, name string) 
 		return domain.Project{}, err
 	}
 	var out domain.Project
-	err = s.in(ctx, a, func(tx ports.Tx) (err error) {
+	err = s.own(ctx, a, func(tx ports.Tx) (err error) {
 		out, err = tx.InsertProject(domain.Project{WorkspaceID: a.Workspace.ID, Key: key, Name: name})
 		return err
 	})
@@ -332,8 +406,11 @@ type NewIssue struct {
 type IssueView struct {
 	Issue    domain.Issue
 	Blockers []ports.BlockerRef
-	Events   []domain.Event
-	Comments []domain.Comment
+	// HiddenBlockers counts those not Done in projects the reader cannot
+	// open.
+	HiddenBlockers int
+	Events         []domain.Event
+	Comments       []domain.Comment
 	// Claim is the agent holding the issue, or nil.
 	Claim        *domain.Claim
 	PullRequests []domain.PullRequest
@@ -354,7 +431,8 @@ func (v IssueView) Question() (text string, at time.Time) {
 	return "", time.Time{}
 }
 
-// OpenBlockers lists the keys of the blockers that are not Done.
+// OpenBlockers lists the keys of the blockers that are not Done and that the
+// reader can open.
 func (v IssueView) OpenBlockers() []string {
 	keys := []string{}
 	for _, b := range v.Blockers {
@@ -389,12 +467,12 @@ func (s *Service) CreateIssue(ctx context.Context, a Actor, projectKey string, i
 		return IssueView{}, domain.Invalidf("priority", "Choose urgent, high, medium or low, or leave the priority unset.")
 	}
 	var view IssueView
-	err = s.in(ctx, a, func(tx ports.Tx) error {
+	err = s.write(ctx, a, func(tx ports.Tx) error {
 		p, err := tx.ProjectByKey(strings.ToUpper(projectKey))
 		if err != nil {
 			return err
 		}
-		if err := checkAssignee(tx, in.AssigneeID); err != nil {
+		if err := checkAssignee(tx, in.AssigneeID, p.Key); err != nil {
 			return err
 		}
 		n, err := tx.AllocateNumbers(p.ID, 1)
@@ -419,9 +497,10 @@ func (s *Service) CreateIssue(ctx context.Context, a Actor, projectKey string, i
 	return view, err
 }
 
-// checkAssignee makes sure an issue is handed to a person in this workspace.
-// An agent holds an issue by claiming it, never by being assigned.
-func checkAssignee(tx ports.Tx, id string) error {
+// checkAssignee makes sure an issue is handed to a person who can open its
+// project and work on it. An agent holds an issue by claiming it, never by
+// being assigned.
+func checkAssignee(tx ports.Tx, id, projectKey string) error {
 	if id == "" {
 		return nil
 	}
@@ -434,6 +513,9 @@ func checkAssignee(tx ports.Tx, id string) error {
 			if m.Kind != domain.Person {
 				return domain.Invalidf("assignee_id", "An agent takes an issue by claiming it. Choose a person, or nobody.")
 			}
+			if !m.MayHold(projectKey) {
+				return domain.Invalidf("assignee_id", "%s cannot work on issues in %s. Choose someone who can, or nobody.", m.Name, projectKey)
+			}
 			return nil
 		}
 	}
@@ -443,10 +525,13 @@ func checkAssignee(tx ports.Tx, id string) error {
 func loadView(tx ports.Tx, issue domain.Issue) (IssueView, error) {
 	v := IssueView{Issue: issue}
 	var err error
-	if v.Blockers, err = tx.Blockers(issue.ID); err != nil {
+	if v.Blockers, v.HiddenBlockers, err = tx.Blockers(issue.ID); err != nil {
 		return v, err
 	}
 	if v.Events, err = tx.Events(issue.ID); err != nil {
+		return v, err
+	}
+	if err = hideKeys(tx, issue, v.Events); err != nil {
 		return v, err
 	}
 	if v.Comments, err = tx.Comments(issue.ID); err != nil {
@@ -457,6 +542,44 @@ func loadView(tx ports.Tx, issue domain.Issue) (IssueView, error) {
 	}
 	v.PullRequests, err = tx.PullRequests(issue.ID)
 	return v, err
+}
+
+// hideKeys takes out of an issue's history the keys of issues in projects
+// the reader cannot open. History itself is not touched: the next reader who
+// can open them is shown them.
+func hideKeys(tx ports.Tx, issue domain.Issue, events []domain.Event) error {
+	var open map[string]bool // read only if history names another project
+	for _, e := range events {
+		for k := range e.Changes {
+			if e.Changes[k].Field != "blockers" {
+				continue
+			}
+			for _, value := range []*any{&e.Changes[k].Old, &e.Changes[k].New} {
+				if *value == nil {
+					continue
+				}
+				key, _ := (*value).(string)
+				project, _, ok := domain.ParseIssueKey(key)
+				if ok && project == issue.ProjectKey {
+					continue
+				}
+				if open == nil {
+					open = map[string]bool{}
+					projects, err := tx.Projects()
+					if err != nil {
+						return err
+					}
+					for _, p := range projects {
+						open[p.Key] = true
+					}
+				}
+				if !ok || !open[project] {
+					*value = domain.HiddenIssue
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func issueByKey(tx ports.Tx, key string, lock bool) (domain.Issue, error) {
@@ -492,7 +615,7 @@ func (s *Service) GetIssue(ctx context.Context, a Actor, key string) (IssueView,
 // the issue has moved on since, nothing is written.
 func (s *Service) UpdateIssue(ctx context.Context, a Actor, key string, version int, p domain.Patch) (IssueView, error) {
 	var view IssueView
-	err := s.in(ctx, a, func(tx ports.Tx) error {
+	err := s.write(ctx, a, func(tx ports.Tx) error {
 		issue, err := issueByKey(tx, key, true)
 		if err != nil {
 			return err
@@ -501,7 +624,7 @@ func (s *Service) UpdateIssue(ctx context.Context, a Actor, key string, version 
 			return domain.StaleError(issue.Key())
 		}
 		if p.AssigneeID != nil && *p.AssigneeID != issue.AssigneeID {
-			if err := checkAssignee(tx, *p.AssigneeID); err != nil {
+			if err := checkAssignee(tx, *p.AssigneeID, issue.ProjectKey); err != nil {
 				return err
 			}
 		}
@@ -553,7 +676,7 @@ func endClaimIfTaken(tx ports.Tx, issue domain.Issue, changes []domain.Change) (
 // TakeBack ends an agent's claim at once and returns the issue to Ready.
 func (s *Service) TakeBack(ctx context.Context, a Actor, key string) (IssueView, error) {
 	var view IssueView
-	err := s.in(ctx, a, func(tx ports.Tx) error {
+	err := s.write(ctx, a, func(tx ports.Tx) error {
 		issue, err := issueByKey(tx, key, true)
 		if err != nil {
 			return err
@@ -565,28 +688,32 @@ func (s *Service) TakeBack(ctx context.Context, a Actor, key string) (IssueView,
 		if claim == nil {
 			return domain.Conflictf("", "No agent holds %s, so there is nothing to take back.", issue.Key())
 		}
-		now := s.now()
-		changes := []domain.Change{}
-		if issue.Status == domain.InProgress {
-			st := domain.Ready
-			if changes, err = issue.Apply(domain.Patch{Status: &st}, now); err != nil {
-				return err
-			}
-			if err := tx.UpdateIssue(issue); err != nil {
-				return err
-			}
-		}
-		if err := tx.DeleteClaim(issue.ID); err != nil {
-			return err
-		}
-		changes = append(changes, domain.Change{Field: "holder", Old: claim.AgentID, New: nil})
-		if err := tx.InsertEvent(domain.Event{IssueID: issue.ID, ActorID: a.Member.ID, Kind: domain.EventTakenBack, Changes: changes, At: now}); err != nil {
+		if err := takeBack(tx, a, &issue, claim, s.now()); err != nil {
 			return err
 		}
 		view, err = loadView(tx, issue)
 		return err
 	})
 	return view, err
+}
+
+func takeBack(tx ports.Tx, a Actor, issue *domain.Issue, claim *domain.Claim, now time.Time) error {
+	changes := []domain.Change{}
+	if issue.Status == domain.InProgress {
+		var err error
+		st := domain.Ready
+		if changes, err = issue.Apply(domain.Patch{Status: &st}, now); err != nil {
+			return err
+		}
+		if err := tx.UpdateIssue(*issue); err != nil {
+			return err
+		}
+	}
+	if err := tx.DeleteClaim(issue.ID); err != nil {
+		return err
+	}
+	changes = append(changes, domain.Change{Field: "holder", Old: claim.AgentID, New: nil})
+	return tx.InsertEvent(domain.Event{IssueID: issue.ID, ActorID: a.Member.ID, Kind: domain.EventTakenBack, Changes: changes, At: now})
 }
 
 // Answer replies to the question an agent is waiting on, and lets its claim
@@ -597,7 +724,7 @@ func (s *Service) Answer(ctx context.Context, a Actor, key, text string) (IssueV
 		return IssueView{}, err
 	}
 	var view IssueView
-	err = s.in(ctx, a, func(tx ports.Tx) error {
+	err = s.write(ctx, a, func(tx ports.Tx) error {
 		issue, err := issueByKey(tx, key, true)
 		if err != nil {
 			return err
@@ -635,7 +762,7 @@ func (s *Service) RemoveBlocker(ctx context.Context, a Actor, key, blockerKey st
 
 func (s *Service) changeBlocker(ctx context.Context, a Actor, key, blockerKey string, add bool) (IssueView, error) {
 	var view IssueView
-	err := s.in(ctx, a, func(tx ports.Tx) error {
+	err := s.write(ctx, a, func(tx ports.Tx) error {
 		if err := tx.LockBlockers(); err != nil {
 			return err
 		}
@@ -695,7 +822,7 @@ func (s *Service) AddComment(ctx context.Context, a Actor, key, text string) (Is
 		return IssueView{}, err
 	}
 	var view IssueView
-	err = s.in(ctx, a, func(tx ports.Tx) error {
+	err = s.write(ctx, a, func(tx ports.Tx) error {
 		issue, err := issueByKey(tx, key, false)
 		if err != nil {
 			return err

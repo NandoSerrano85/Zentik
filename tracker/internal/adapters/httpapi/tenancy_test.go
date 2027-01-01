@@ -26,12 +26,17 @@ type request struct {
 // cannot ship without being tried from outside its workspace.
 var calls = map[string]request{
 	"GET /v1/workspaces/{workspace}":                                      {path: "{ws}"},
+	"GET /v1/workspaces/{workspace}/people":                               {path: "{ws}/people"},
+	"POST /v1/workspaces/{workspace}/people":                              {path: "{ws}/people", body: map[string]any{"name": "Planted", "sign_in": "planted", "role": "owner", "all_projects": true}},
+	"PATCH /v1/workspaces/{workspace}/people/{member}":                    {path: "{ws}/people/{member}", body: map[string]any{"version": 1, "ended": true}},
+	"GET /v1/workspaces/{workspace}/people/{member}/history":              {path: "{ws}/people/{member}/history"},
 	"POST /v1/workspaces/{workspace}/projects":                            {path: "{ws}/projects", body: map[string]any{"key": "NEW", "name": "Planted"}},
 	"GET /v1/workspaces/{workspace}/projects/{project}/issues":            {path: "{ws}/projects/CHK/issues"},
 	"POST /v1/workspaces/{workspace}/projects/{project}/issues":           {path: "{ws}/projects/CHK/issues", body: map[string]any{"title": "Planted"}},
 	"POST /v1/workspaces/{workspace}/projects/{project}/imports/jira-csv": {path: "{ws}/projects/CHK/imports/jira-csv", csv: "Summary,Issue key,Status\nPlanted,OLD-1,Done\n"},
 	"GET /v1/workspaces/{workspace}/issues/{issue}":                       {path: "{ws}/issues/CHK-1"},
 	"PATCH /v1/workspaces/{workspace}/issues/{issue}":                     {path: "{ws}/issues/CHK-1", body: map[string]any{"version": 1, "title": "Planted", "status": "done"}},
+	"GET /v1/workspaces/{workspace}/proposals/{proposal}":                 {path: "{ws}/proposals/chg_planted"},
 	"PUT /v1/workspaces/{workspace}/issues/{issue}/blockers/{blocker}":    {path: "{ws}/issues/CHK-1/blockers/CHK-3"},
 	"DELETE /v1/workspaces/{workspace}/issues/{issue}/blockers/{blocker}": {path: "{ws}/issues/CHK-2/blockers/CHK-1"},
 	"POST /v1/workspaces/{workspace}/issues/{issue}/comments":             {path: "{ws}/issues/CHK-1/comments", body: map[string]any{"text": "Planted"}},
@@ -41,6 +46,11 @@ var calls = map[string]request{
 
 func (c *client) call(method string, rq request, slug string) reply {
 	path := strings.ReplaceAll(rq.path, "{ws}", "/v1/workspaces/"+slug)
+	member := c.h.colleague[slug]
+	if member == "" {
+		member = "00000000-0000-4000-8000-000000000000"
+	}
+	path = strings.ReplaceAll(path, "{member}", member)
 	if rq.csv != "" {
 		return c.send(method, path, "text/csv", strings.NewReader(rq.csv))
 	}
@@ -57,6 +67,7 @@ func populate(tm *team) {
 	tm.newIssue("Fourth", map[string]any{"status": "ready"})
 	tm.must(http.StatusOK, "PUT", tm.base+"/issues/CHK-2/blockers/CHK-1", nil)
 	tm.must(http.StatusCreated, "POST", tm.base+"/issues/CHK-1/comments", map[string]any{"text": "A private comment."})
+	tm.h.colleague[tm.slug] = tm.addMember(domain.Person, "Colleague", unique("sub")).ID
 	builder := tm.agent("builder-1")
 	builder.must(http.StatusOK, "PUT", "/v1/agent/issues/CHK-4/claim", nil)
 	builder.must(http.StatusOK, "POST", "/v1/agent/issues/CHK-4/question", map[string]any{"question": "A private question?"})
@@ -65,7 +76,7 @@ func populate(tm *team) {
 // snapshot reads everything a workspace's own member can see.
 func snapshot(tm *team) string {
 	var b strings.Builder
-	for _, path := range []string{tm.base, tm.issues, tm.base + "/issues/CHK-1", tm.base + "/issues/CHK-2", tm.base + "/issues/CHK-3", tm.base + "/issues/CHK-4", tm.base + "/issues/CHK-5", tm.base + "/issues/CHK-6"} {
+	for _, path := range []string{tm.base, tm.base + "/people", tm.issues, tm.base + "/issues/CHK-1", tm.base + "/issues/CHK-2", tm.base + "/issues/CHK-3", tm.base + "/issues/CHK-4", tm.base + "/issues/CHK-5", tm.base + "/issues/CHK-6"} {
 		r := tm.do("GET", path, nil)
 		b.WriteString(path + " " + str(r.status) + " " + string(r.body) + "\n")
 	}

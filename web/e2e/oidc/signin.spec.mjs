@@ -297,7 +297,15 @@ test("when the provider gives no name, no workspace is made under the person's i
   const token = (await cookiesOf(context))[SESSION].value;
   const me = await (await fetch(`${TRACKER}/v1/me`, { headers: { authorization: `Bearer ${token}` } })).json();
   assert.deepEqual(me.workspaces, [], "nothing was made");
-  assert.ok(!(await page.content()).includes(who.sub));
+  // Their identifier is shown in one place, the field that says what it is,
+  // whole, as an owner needs it to add them. It is never what they are called:
+  // no text on the page holds it, and no other field.
+  const mine = page.getByLabel("Your sign-in identifier");
+  assert.equal(await mine.inputValue(), me.sign_in);
+  assert.ok(me.sign_in.endsWith(`|${who.sub}`), "the issuer comes with it");
+  assert.ok(!(await page.evaluate(() => document.body.innerText)).includes(who.sub));
+  const fields = await page.locator("input").evaluateAll((all) => all.map((el) => [el.id, el.value]));
+  assert.deepEqual(fields.filter(([, value]) => value.includes(who.sub)).map(([id]) => id), ["mine"]);
   await context.close();
 });
 

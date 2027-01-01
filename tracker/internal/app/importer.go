@@ -53,7 +53,7 @@ type ImportResult struct {
 // stored, or none are.
 func (s *Service) Import(ctx context.Context, a Actor, projectKey string, f ImportFile) (ImportResult, error) {
 	res := ImportResult{TotalRows: f.TotalRows, Skipped: append([]ImportNote{}, f.Skipped...), Warnings: append([]ImportNote{}, f.Warnings...)}
-	err := s.in(ctx, a, func(tx ports.Tx) error {
+	err := s.write(ctx, a, func(tx ports.Tx) error {
 		p, err := tx.ProjectByKey(strings.ToUpper(projectKey))
 		if err != nil {
 			return err
@@ -64,7 +64,7 @@ func (s *Service) Import(ctx context.Context, a Actor, projectKey string, f Impo
 		}
 		people := map[string]string{}
 		for _, m := range members {
-			if m.Kind == domain.Person {
+			if m.MayHold(p.Key) {
 				people[strings.ToLower(m.Name)] = m.ID
 			}
 		}
@@ -116,7 +116,7 @@ func (s *Service) Import(ctx context.Context, a Actor, projectKey string, f Impo
 				if id, ok := people[strings.ToLower(name)]; ok {
 					issue.AssigneeID = id
 				} else {
-					warn("%s is not a member of this workspace, so the issue was left with nobody.", name)
+					warn("%s is not someone here who can work on issues in this project, so the issue was left with nobody.", name)
 				}
 			}
 			keep = append(keep, accepted{row: r, issue: issue})

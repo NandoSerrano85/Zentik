@@ -3,11 +3,15 @@ package domain
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/secure/precis"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Status is one of five, the same for people and agents. They cannot be
@@ -94,10 +98,136 @@ type Member struct {
 	Kind        MemberKind
 	Name        string
 	Subject     string
-	// Approver says this person may decide on an agent's proposal. Always
-	// false for an agent.
-	Approver bool
+	// Role is what a person may do. It is empty for an agent, whose rules
+	// are apart: it works on the issue it holds and proposes the rest.
+	Role Role
+	// AllProjects says this member opens every project, those made later
+	// among them. When it is false, Projects lists the keys they open.
+	AllProjects bool
+	Projects    []string
+	// EndedAt is set once this member's access has ended. History still
+	// names them.
+	EndedAt *time.Time
+	AddedAt time.Time
+	// SignedIn says this person has opened the workspace. From then on what
+	// the sign-in provider calls them cannot be changed.
+	SignedIn bool
+	// Version counts the changes to this member's access.
+	Version int
 }
+
+// Opens reports whether this member's access stands and reaches a project.
+func (m Member) Opens(projectKey string) bool {
+	return m.EndedAt == nil && (m.AllProjects || slices.Contains(m.Projects, projectKey))
+}
+
+// MayHold reports whether an issue of this project can be handed to them:
+// a person who can open the project and move the issue on.
+func (m Member) MayHold(projectKey string) bool {
+	return m.Kind == Person && m.Role.Edits() && m.Opens(projectKey)
+}
+
+func (m Member) opensWhat() string {
+	if m.AllProjects {
+		return EveryProject
+	}
+	return strings.Join(m.Projects, ", ")
+}
+
+// AccessGiven is a member's access as history records it when it is given.
+func (m Member) AccessGiven() []Change { return m.AccessSince(Member{}) }
+
+// AccessSince is what differs between this member's access and an earlier
+// one, old value beside new.
+func (m Member) AccessSince(was Member) []Change {
+	out := []Change{}
+	if was.ID != "" && was.Subject != m.Subject {
+		c := Change{Field: "sign_in", New: m.Subject}
+		if was.Subject != "" {
+			c.Old = was.Subject
+		}
+		out = append(out, c)
+	}
+	add := func(field, before, after string) {
+		if before == after {
+			return
+		}
+		c := Change{Field: field, New: after}
+		if before != "" {
+			c.Old = before
+		}
+		out = append(out, c)
+	}
+	add("role", string(was.Role), string(m.Role))
+	add("projects", was.opensWhat(), m.opensWhat())
+	return out
+}
+
+// Role is what a person may do in a workspace. Each can do all the one
+// before it can.
+type Role string
+
+const (
+	RoleViewer   Role = "viewer"   // sees
+	RoleMember   Role = "member"   // comments and edits
+	RoleApprover Role = "approver" // decides what agents proposed
+	RoleOwner    Role = "owner"    // manages people, projects and GitHub
+)
+
+func ParseRole(s string) (Role, bool) {
+	switch r := Role(s); r {
+	case RoleViewer, RoleMember, RoleApprover, RoleOwner:
+		return r, true
+	}
+	return "", false
+}
+
+func (r Role) Edits() bool    { return r == RoleMember || r.Approves() }
+func (r Role) Approves() bool { return r == RoleApprover || r == RoleOwner }
+
+// CleanSubject checks the identifier the sign-in provider has for someone.
+// It is compared exactly, so one that carries a space or a character nobody
+// can see would never match and is refused.
+func CleanSubject(field, s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if n := utf8.RuneCountInString(s); n > MaxSubject {
+		return "", Invalidf(field, "Shorten the sign-in identifier to %d characters or fewer. It has %d.", MaxSubject, n)
+	}
+	for _, r := range s {
+		if r == utf8.RuneError || !unicode.IsGraphic(r) || unicode.IsSpace(r) || unseen(r) {
+			return "", Invalidf(field, "Copy the identifier exactly as the sign-in provider shows it. It has no spaces.")
+		}
+	}
+	return s, nil
+}
+
+// MaxSubject is the longest sign-in identifier taken: what OpenID Connect
+// allows a provider to use.
+const MaxSubject = 255
+
+// AccessEvent is one change to who may do what: added to, never edited.
+type AccessEvent struct {
+	Number   int // counted from 1 for each member
+	MemberID string
+	ActorID  string
+	Kind     string
+	Changes  []Change
+	At       time.Time
+}
+
+const (
+	AccessAdded    = "added"
+	AccessChanged  = "changed"
+	AccessEnded    = "ended"
+	AccessRestored = "restored"
+)
+
+// EveryProject is how an access event writes "opens every project".
+const EveryProject = "every project"
+
+// HiddenIssue stands in history where the key of an issue would be, when
+// whoever reads cannot open that issue's project.
+const HiddenIssue = "an issue you cannot open"
 
 type Project struct {
 	ID          string
@@ -146,6 +276,11 @@ var (
 	issueKeyRE   = regexp.MustCompile(`^([A-Z][A-Z0-9]{1,9})-([1-9][0-9]{0,8})$`)
 	slugRE       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$`)
 )
+
+var idRE = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+// ValidID reports whether s can be the id of something stored.
+func ValidID(s string) bool { return idRE.MatchString(s) }
 
 // ParseIssueKey splits "CHK-146" into "CHK" and 146. Lower case is accepted.
 func ParseIssueKey(s string) (projectKey string, number int, ok bool) {
@@ -226,15 +361,80 @@ func CleanComment(s string) (string, error) {
 	return s, nil
 }
 
+// CleanName takes the name of a person, an agent, a project or a workspace.
+// People choose by a name whom to trust with what, so two names that look
+// the same must be the same: accents are stored one way, and a character
+// that shows nothing is refused.
 func CleanName(field, what, s string) (string, error) {
-	s = strings.Join(strings.Fields(s), " ")
+	s = norm.NFC.String(strings.Join(strings.Fields(s), " "))
 	if s == "" {
 		return "", Invalidf(field, "Give %s a name.", what)
+	}
+	runes := []rune(s)
+	shows := false // an accent or a joiner needs something to stand on
+	for i, r := range runes {
+		if r == utf8.RuneError || !unicode.IsGraphic(r) && !joins(runes, i) || unseen(r) {
+			return "", Invalidf(field, "The name has a character in it that nobody can see. Type it rather than paste it.")
+		}
+		shows = shows || unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S)
+	}
+	if !shows {
+		return "", Invalidf(field, "Nobody could read that name. Give %s one with letters in it.", what)
 	}
 	if n := utf8.RuneCountInString(s); n > MaxName {
 		return "", Invalidf(field, "Shorten the name to %d characters or fewer. It has %d.", MaxName, n)
 	}
 	return s, nil
+}
+
+// unseen reports characters that count as letters or symbols and yet show
+// nothing. Control and format characters are not here: they are not graphic.
+func unseen(r rune) bool {
+	switch r {
+	case 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0, 0x13441, 0x13442, 0x1D159:
+		return true
+	}
+	return unicode.Is(unicode.Variation_Selector, r)
+}
+
+const (
+	nonJoiner = 0x200C
+	joiner    = 0x200D
+)
+
+var (
+	joined   = []*unicode.RangeTable{unicode.Arabic, unicode.Syriac, unicode.Devanagari, unicode.Bengali, unicode.Gurmukhi, unicode.Gujarati, unicode.Oriya, unicode.Tamil, unicode.Telugu, unicode.Kannada, unicode.Malayalam, unicode.Sinhala}
+	freeform = precis.NewFreeform()
+)
+
+// joins reports a joiner that is part of how a word is written, as in
+// Persian and the scripts of India. It stands between two letters of one
+// such script, and where the rules for names (RFC 5892, appendix A) say that
+// it changes how they are drawn. Anywhere else it shows nothing.
+func joins(name []rune, i int) bool {
+	isJoiner := func(r rune) bool { return r == nonJoiner || r == joiner }
+	if !isJoiner(name[i]) || i == 0 || i == len(name)-1 {
+		return false
+	}
+	// Bengali writes ra before ya with one that those rules leave out.
+	if name[i] == joiner && name[i-1] == 'র' && name[i+1] == '্' {
+		return true
+	}
+	from := i
+	for from > 0 && name[from-1] != ' ' && !isJoiner(name[from-1]) {
+		from--
+	}
+	before := i - 1
+	for before > from && unicode.IsMark(name[before]) {
+		before--
+	}
+	if !slices.ContainsFunc(joined, func(script *unicode.RangeTable) bool {
+		return unicode.IsLetter(name[before]) && unicode.Is(script, name[before]) && unicode.IsLetter(name[i+1]) && unicode.Is(script, name[i+1])
+	}) {
+		return false
+	}
+	_, err := freeform.String(string(name[from : i+2]))
+	return err == nil
 }
 
 func CleanProjectKey(s string) (string, error) {

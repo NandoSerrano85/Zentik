@@ -36,8 +36,8 @@ test("days read as a teammate would say them", () => {
 test("a row's last column: blocked wins, then what the status means", () => {
   const now = new Date(2026, 11, 25, 15, 0);
   const at = new Date(2026, 11, 21, 9, 0).toISOString();
-  const ana = { id: "a", name: "Ana R.", kind: "person" as const };
-  const base = { assignee_id: null, blocked_by: [] as string[], status_changed_at: at };
+  const ana = { id: "a", name: "Ana R.", kind: "person" as const, role: "member" as const, projects: ["CHK"] };
+  const base = { key: "CHK-1", assignee_id: null, blocked_by: [] as string[], status_changed_at: at };
   const ctx = { holder: undefined, hasAgents: false, now };
 
   assert.deepEqual(rowState({ ...base, status: "in_progress", blocked_by: ["CHK-139", "CHK-2"] }, ctx), { text: "Blocked by CHK-139 and 1 more", tone: "blocked" });
@@ -45,6 +45,7 @@ test("a row's last column: blocked wins, then what the status means", () => {
   assert.equal(rowState({ ...base, status: "ready" }, ctx).text, "Open");
   assert.equal(rowState({ ...base, status: "ready" }, { ...ctx, hasAgents: true }).text, "Open to agents");
   assert.equal(rowState({ ...base, status: "ready" }, { ...ctx, holder: ana }).text, "Next for Ana");
+  for (const lost of [{ role: "viewer" as const }, { projects: ["PAY"] }]) assert.equal(rowState({ ...base, status: "ready" }, { ...ctx, holder: { ...ana, ...lost } }).text, "Held by Ana, who cannot work on it");
   assert.equal(rowState({ ...base, status: "in_progress" }, ctx).text, "Started Monday");
   assert.equal(rowState({ ...base, status: "backlog" }, ctx).text, "");
   // Before the page knows the reader's clock, it shows no date at all.

@@ -3,16 +3,16 @@
 The service that owns issues: workspaces, projects, issues with criteria and
 blockers, comments, history, and Jira CSV import. Go, PostgreSQL 16 or newer; CI and the deployment run 18.
 
-This is phase 1 of [the design doc](../docs/design-doc.md). Claims,
-proposals and GitHub are later phases; their tables exist and nothing writes
-to them yet.
+It follows [the design doc](../docs/design-doc.md). Agents work through it by
+way of the MCP server, which holds what they propose; GitHub's deliveries
+move issues.
 
 ## Layout
 
 Hexagonal. Dependencies point inward only.
 
 ```
-cmd/tracker/                 the program: migrate, serve, add-member, seed-sample
+cmd/tracker/                 the program: migrate, serve, add-member, set-access, seed-sample
 internal/domain/             issues, statuses, changes and their rules. No I/O
 internal/app/                what a signed-in person can do. One transaction each
 internal/ports/              what the application needs: a store, a token verifier
@@ -54,8 +54,10 @@ the tracker starts, so a wrong value stops it there.
   web app, so the tracker refuses it.
 - **A person's sign-in subject is the issuer, a bar, and the provider's own
   identifier for them**: `https://id.example.com/realms/zentik|d158cfef-938c-…`.
-  That whole text is what `add-member --subject` takes. The identifier is
-  shown beside each person in the provider's list of users.
+  That whole text is what the People page and `add-member --subject` take.
+  Somebody with a login and no workspace is shown theirs on Zentik's first
+  screen, to send to an owner; the last part is also beside each person in
+  the provider's list of users.
 
 - **A token may live 12 hours at most**, from when it was issued to when it
   expires. A token cannot be taken back, so a copy of one works until it
@@ -191,6 +193,71 @@ history table refuses updates and deletes from anyone.
 Agents' sign-ins are refused on every route. Agents reach the tracker only
 through the MCP server; see [Agents](#agents).
 
+## Who may do and open what
+
+A person has one role: `viewer` reads, `member` also writes, `approver` also
+decides what agents propose, `owner` also manages people, projects and
+GitHub. Each can do all the one before it can. An agent has no role; what it
+may do is in [Agents](#agents). A person or an agent opens every project of
+the workspace, or the ones listed for them. An owner opens every one.
+
+| Rule | Where it is held | Proof |
+| --- | --- | --- |
+| A project somebody cannot open is not there for them: its issues, comments, history, blockers, claims and pull requests, its name, and any answer that would give it away | The database alone, by a restrictive policy on each of those tables. The program has no second check | `postgres/access_test.go`: `TestAProjectIsHiddenFromWhoeverCannotOpenIt`, table by table; `httpapi/access_test.go`: `TestAHiddenProjectAnswersLikeOneThatIsNotThere`, `TestNothingReadNamesAHiddenProject` |
+| A role writes what it may and no more | The program, per route, and the database by triggers on every table | `TestEveryRouteAnswersToTheRolesItIsFor` fails if a route names no least role; `TestEachRoleWritesWhatItMayAndNoMore` goes past the program |
+| Only somebody here, in a role that approves, who opens every project a change touches can be its approver | The program and the database | `TestAnApproverDecidesOnlyWhereTheyCanLook`, `TestAnApprovalNeedsSomebodyWhoOpensTheProject` |
+| Ended access opens nothing, from the next request | The program and the database | `TestEndedAccessOpensNothing` |
+| A workspace keeps an owner who has signed in, also when two step down at once | The database, under a lock on the workspace | `TestAWorkspaceKeepsAnOwner`, `TestTheLastOwnerStays` |
+| A member's row stays one person's: once it was signed in with, its identifier never changes, and only that person's own request says that it was. A command an operator runs in their name does not. Anything written in their name settles it too, since the tracker from before roles let people in and did not record it | The database; the program for commands | `TestASignInCanBePutRightUntilItIsUsed`, `TestASignInIsNotPutRightOnceTheyHaveWritten`, `TestAMemberCannotBeMadeIntoAnother`, `TestASignInInUseIsNotPutRight`, `TestAddMemberAndSetAccess` |
+| Who is in a workspace, and its name, are read only from inside it; what GitHub delivered, by a delivery alone | The database, by restrictive policies on `members`, `workspaces` and `github_deliveries` | `TestOnlySomebodyInsideReadsWhoIsHere` |
+| What an owner of one workspace writes changes nothing about a person's others | A person's sign-in is looked up among people, an agent's among agents; the People page adds only people | `TestOneWorkspaceDoesNotDecideAnothersSignIn` |
+| Every change of access an owner makes is recorded, and cannot be edited | The database refuses to change `member_events` | `TestAnOwnerManagesWhoIsHere`, `rls_test.go` |
+| Two requests that meet leave what one after the other would | Row locks, and the version in the write itself | `turns_test.go`: an agent taking an issue as it loses the project, two owners and one person, a sign-in put right as it is used |
+| An owner who ends an agent's access is not kept waiting by it | An agent's requests that write take its row one at a time, in line with the owner; those that read take nothing | `TestABusyAgentDoesNotKeepAnOwnerWaiting` |
+| How long an answer takes does not tell a hidden issue from a missing one | The project is looked for first, among those the asker opens, and without it no issue is looked at | `TestAHiddenIssueIsMissedWithoutALookAtIssues` |
+| Work done in nobody's name writes only its own | The database: a delivery writes no access and no claim, the end of a claim removes only one that ran out, moves its issue and writes the line that says so only while that claim is there, and a question between tables writes nothing | `TestTheDatabaseLimitsWhatADeliveryFromGitHubWrites`, `TestTheEndOfAClaimWritesNothingElse`, `TestAskingWritesNothing` |
+| The server's role makes no tables, temporary ones included, so none can stand in for one these rules ask | The database | `TestNothingRunsAroundTheServersRole` |
+| Names and identifiers hold only what can be seen | The program | `TestCleanNameTakesOnlyWhatCanBeSeen`, `TestCleanSubjectCountsCharacters`, `TestWhatIsSaidOfAPersonIsLimited` |
+
+An issue that waits on one in a hidden project says how many such blockers it
+has (`hidden_blockers`) and nothing about them; in history the other issue is
+"an issue you cannot open". It counts as blocked for everybody, or an agent
+would start work that is not ready. Two database functions look across
+projects for this, and give back a number and a yes or no, and only about
+an issue the asker can open.
+
+What this does not do:
+
+- It does not hide people from each other. Whoever is in a workspace sees
+  the name and role of everybody in it, and of what somebody else opens only
+  the projects they open too.
+- It does not take back what somebody has read.
+- Free text can still name a hidden project: a person or an agent that opens
+  both can write one's name in the other.
+- One pull request belongs to one issue. Linking one that an issue in a hidden
+  project already has is refused as "already linked to another issue", which
+  says that there is one and not which.
+- It does not tell letters of two alphabets apart. A name in Cyrillic can
+  look like one in Latin; the identifier on the People page tells them
+  apart.
+- It does not keep an agent's login out of every workspace. If an owner
+  somewhere adds an agent's identifier as a person, that sign-in is a person
+  there, and may make a workspace of its own. It opens nothing of the agent's
+  team by that. The other way round is worse: if an agent's row anywhere
+  refused a sign-in, a stranger could shut a person out.
+- Two requests that both end run-out claims and then take another issue can
+  each hold what the other wants. PostgreSQL ends one of them; the caller is
+  told that the workspace is busy, and nothing is written.
+- The database takes the time a claim is judged by from the program
+  (`app.now`), so that one clock decides. Somebody who can run statements as
+  the server could end an unpaused claim early.
+- Whom the migration made an owner is printed when it runs and is not in the
+  history of access.
+
+What an agent read is the reason to limit it. Text hidden in an issue can
+have an agent repeat, in a comment on its own issue, what it can read
+elsewhere, so give an agent the projects its work needs and no more.
+
 ## The API
 
 All bodies are JSON. Errors are `{"error": {"code", "field", "message"}}`,
@@ -199,22 +266,28 @@ and the message is written to be shown to a person.
 | Route | What it does |
 | --- | --- |
 | `GET /healthz` | Says the service is up |
-| `GET /v1/me` | Who you are and the workspaces you are in |
-| `POST /v1/workspaces` | Creates a workspace with you as its first member |
-| `GET /v1/workspaces/{workspace}` | Its members and projects |
-| `POST /v1/workspaces/{workspace}/projects` | Creates a project |
+| `GET /v1/me` | Who you are, what the sign-in provider calls you (`sign_in`), and the workspaces you are in |
+| `POST /v1/workspaces` | Creates a workspace with you as its owner |
+| `GET /v1/workspaces/{workspace}` | Its members, and the projects you can open |
+| `POST /v1/workspaces/{workspace}/projects` | Creates a project. Owners |
+| `GET /v1/workspaces/{workspace}/people` | Everybody, with role, projects, sign-in and whether they have used it (`signed_in`). Owners |
+| `GET /v1/workspaces/{workspace}/people/{member}/history` | Changes to one person's access, newest first, 50 at a time; `before` takes the last number of the page before. Owners |
+| `POST /v1/workspaces/{workspace}/people` | Adds a person, with a role and projects. An agent is added by a command. Owners |
+| `PATCH /v1/workspaces/{workspace}/people/{member}` | Changes a role or projects, puts right a `sign_in` nobody has used yet, or ends access (`ended`) and gives it back. Needs the `version` you read. Owners |
 | `GET /v1/workspaces/{workspace}/projects/{project}/issues` | The list, by status. `q` finds, `status`, `offset` and `limit` page |
 | `POST /v1/workspaces/{workspace}/projects/{project}/issues` | Writes an issue |
 | `POST /v1/workspaces/{workspace}/projects/{project}/imports/jira-csv` | Imports a Jira CSV export, sent as the body |
 | `GET /v1/workspaces/{workspace}/issues/{issue}` | One issue with its blockers and history |
 | `PATCH /v1/workspaces/{workspace}/issues/{issue}` | Changes fields. Needs the `version` you read; a stale one gets 409 |
+| `GET /v1/workspaces/{workspace}/proposals/{proposal}` | Whether an agent's proposal was `written`, and then in which `issue` and by whose approval. It writes nothing. One in a project you cannot open reads as not written. Approvers |
 | `PUT`, `DELETE /v1/workspaces/{workspace}/issues/{issue}/blockers/{blocker}` | Adds or removes a blocker. A loop is refused |
 | `POST /v1/workspaces/{workspace}/issues/{issue}/comments` | Adds a comment |
 | `DELETE /v1/workspaces/{workspace}/issues/{issue}/claim` | Takes an issue back from the agent holding it, at once |
 | `POST /v1/workspaces/{workspace}/issues/{issue}/answer` | Answers the question an agent is waiting on; its claim runs again |
 | `POST /v1/github/{workspace id}` | Takes one delivery from GitHub. See "GitHub" below |
 
-There is no route that deletes an issue.
+Unless the table says otherwise, reading takes any role and writing takes
+Member. There is no route that deletes an issue or a member.
 
 ### Agents
 
@@ -263,8 +336,13 @@ ZENTIK_MCP_TOKEN_SHA256="$(tracker hash-secret < mcp-secret)" tracker serve
 ```
 
 ```bash
-tracker add-member --workspace checkout-team --as <your subject> --kind agent --name builder-1 --subject <the agent's subject>
+tracker add-member --workspace checkout-team --as <your subject> --kind agent --name builder-1 --subject <the agent's subject> --projects CHK
 ```
+
+`--projects` takes the keys of the projects the agent can open, or `all`;
+without it nothing is added. `tracker set-access` changes them later, ends
+its access (`--end`) or gives it back (`--restore`), as an owner can on the
+People page. `--as` must be an owner's subject.
 
 The secret must be 32 characters or more, and only its SHA-256 is given to
 the tracker. Without `ZENTIK_MCP_TOKEN_SHA256` the routes for agents refuse
@@ -287,8 +365,7 @@ chosen:
 The secret is compared in constant time, as its SHA-256.
 
 The same subject and secret go in the MCP server's settings; its README
-says how, under "In front of the Zentik tracker". Approvers are named with
-`add-member --approver`; whoever makes a workspace is one.
+says how, under "In front of the Zentik tracker".
 
 The list of a project's issues (`GET .../projects/{project}/issues`) returns
 `waiting` beside its sections: every issue whose agent waits on a person's
@@ -310,8 +387,9 @@ that agent holds and no other. A person's answer to its question starts them
 again too. While a question is open the claim is paused and cannot run out;
 `claim.expires_at` is null then.
 
-A claim that ran out is ended the next time anyone, person or agent, makes a
-request in that workspace: the issue returns to Ready, and history gains an
+A claim that ran out is ended the next time anyone who can open its project,
+person or agent, makes a request in that workspace: the issue returns to
+Ready, and history gains an
 `expired` entry in the agent's name, dated when the time ran out. There is
 no background job. A workspace nobody is using has nobody waiting on its
 queue either, and a job that reads every workspace would need a database
@@ -539,6 +617,10 @@ The tests that matter most:
   gone from the connection afterwards, that nothing in the schema runs with
   its owner's rights, and that the server's role cannot switch any of this
   off.
+- `internal/adapters/postgres/access_test.go` and
+  `internal/adapters/httpapi/access_test.go`: roles and projects, first
+  straight against the database and then on every route. See "Who may do and
+  open what".
 - `internal/adapters/httpapi/contract_test.go`: the routes and field names
   other programs read.
 - `internal/adapters/httpapi/agents_test.go`: the routes for agents answer

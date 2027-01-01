@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -117,7 +118,7 @@ func (s *Store) scope(ctx context.Context, tx pgx.Tx, workspaceID, subject strin
 	// app.via is always set, to nothing: only InWorkspaceFromGitHub names a
 	// source, and nothing a pooled connection carried is read.
 	_, err := tx.Exec(ctx, `SELECT set_config('app.workspace_id', $1, true), set_config('app.subject', $2, true),
-		set_config('lock_timeout', $3, true), set_config('statement_timeout', $4, true), set_config('app.via', '', true)`,
+		set_config('lock_timeout', $3, true), set_config('statement_timeout', $4, true), set_config('app.via', '', true), set_config('app.now', '', true)`,
 		workspaceID, subject, ms(s.LockWait, defaultLockWait), ms(s.StatementTime, defaultStatementTime))
 	return err
 }
@@ -129,9 +130,9 @@ func (s *Store) Memberships(ctx context.Context, subject string) ([]ports.Member
 			return err
 		}
 		rows, err := tx.Query(ctx, `
-			SELECT w.id, w.slug, w.name, m.id, m.kind, m.name, m.approver
+			SELECT w.id, w.slug, w.name, m.id, m.kind, m.name, coalesce(m.role, ''), m.all_projects, m.signed_in_at IS NOT NULL
 			FROM members m JOIN workspaces w ON w.id = m.workspace_id
-			WHERE m.subject = $1
+			WHERE m.subject = $1 AND m.ended_at IS NULL
 			ORDER BY w.created_at, w.slug`, subject)
 		if err != nil {
 			return err
@@ -139,7 +140,7 @@ func (s *Store) Memberships(ctx context.Context, subject string) ([]ports.Member
 		defer rows.Close()
 		for rows.Next() {
 			var m ports.Membership
-			if err := rows.Scan(&m.Workspace.ID, &m.Workspace.Slug, &m.Workspace.Name, &m.Member.ID, &m.Member.Kind, &m.Member.Name, &m.Member.Approver); err != nil {
+			if err := rows.Scan(&m.Workspace.ID, &m.Workspace.Slug, &m.Workspace.Name, &m.Member.ID, &m.Member.Kind, &m.Member.Name, &m.Member.Role, &m.Member.AllProjects, &m.Member.SignedIn); err != nil {
 				return err
 			}
 			m.Member.WorkspaceID, m.Member.Subject = m.Workspace.ID, subject
@@ -163,8 +164,10 @@ func (s *Store) CreateWorkspace(ctx context.Context, ws domain.Workspace, first 
 		}
 		t := &txStore{ctx: ctx, tx: tx, ws: ws.ID}
 		var err error
-		first, err = t.InsertMember(first)
-		return err
+		if first, err = t.InsertMember(first); err != nil {
+			return err
+		}
+		return t.InsertAccessEvent(domain.AccessEvent{MemberID: first.ID, ActorID: first.ID, Kind: domain.AccessAdded, Changes: first.AccessGiven(), At: first.AddedAt})
 	})
 	return first, err
 }
@@ -205,9 +208,10 @@ func (s *Store) InWorkspaceFromGitHub(ctx context.Context, workspaceID string, f
 	})
 }
 
-// translate turns the database's own refusal of an agent's unapproved
-// change into one the API can report. It should never be reached: the
-// application checks first. If it is, the write still did not happen.
+// translate turns the database's own refusals into ones the API can report.
+// Those about permission are reached only when somebody's access changed
+// between the check the application makes and the write. The write did not
+// happen.
 func translate(err error) error {
 	var pg *pgconn.PgError
 	// 55P03: waited too long for a lock. 57014: ran too long. 40P01: chosen
@@ -217,6 +221,17 @@ func translate(err error) error {
 	}
 	if errors.As(err, &pg) && pg.Code == "42501" && strings.Contains(pg.Message, "approver") {
 		return domain.Forbiddenf("That change needs a person's approval, and none is on record. Nothing was written.")
+	}
+	if errors.As(err, &pg) && pg.Code == "42501" && strings.HasPrefix(pg.Message, "a member cannot be made") {
+		return domain.Conflictf("sign_in", "They have signed in meanwhile, so their sign-in identifier can no longer be changed. Nothing was written.")
+	}
+	// The second is what a row outside somebody's projects is refused with.
+	if errors.As(err, &pg) && pg.Code == "42501" &&
+		(strings.HasPrefix(pg.Message, "only ") || strings.Contains(pg.Message, "row-level security policy")) {
+		return domain.Forbiddenf("Your access does not allow that. Nothing was written.")
+	}
+	if errors.As(err, &pg) && pg.Code == "23001" && strings.Contains(pg.Message, "owner") {
+		return domain.Conflictf("role", "A workspace keeps at least one owner who has signed in. Make somebody else an owner, and have them open Zentik once, first.")
 	}
 	return err
 }
@@ -235,7 +250,11 @@ func isUnique(err error) bool {
 }
 
 func (t *txStore) Members() ([]domain.Member, error) {
-	rows, err := t.tx.Query(t.ctx, `SELECT id, kind, name, coalesce(subject, ''), approver FROM members WHERE workspace_id = $1 ORDER BY kind DESC, lower(name)`, t.ws)
+	rows, err := t.tx.Query(t.ctx, `
+		SELECT m.id, m.kind, m.name, coalesce(m.subject, ''), coalesce(m.role, ''), m.all_projects, m.ended_at, m.created_at, m.version, m.signed_in_at IS NOT NULL,
+		       coalesce((SELECT array_agg(p.key ORDER BY p.key) FROM project_access a JOIN projects p ON p.id = a.project_id
+		                 WHERE a.workspace_id = $1 AND a.member_id = m.id), '{}')
+		FROM members m WHERE m.workspace_id = $1 ORDER BY m.kind DESC, lower(m.name)`, t.ws)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +262,7 @@ func (t *txStore) Members() ([]domain.Member, error) {
 	out := []domain.Member{}
 	for rows.Next() {
 		m := domain.Member{WorkspaceID: t.ws}
-		if err := rows.Scan(&m.ID, &m.Kind, &m.Name, &m.Subject, &m.Approver); err != nil {
+		if err := rows.Scan(&m.ID, &m.Kind, &m.Name, &m.Subject, &m.Role, &m.AllProjects, &m.EndedAt, &m.AddedAt, &m.Version, &m.SignedIn, &m.Projects); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -256,13 +275,132 @@ func (t *txStore) InsertMember(m domain.Member) (domain.Member, error) {
 	if m.Subject != "" {
 		subject = m.Subject
 	}
-	err := t.tx.QueryRow(t.ctx, `INSERT INTO members (workspace_id, kind, name, subject, approver) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-		t.ws, m.Kind, m.Name, subject, m.Approver).Scan(&m.ID)
-	if isUnique(err) {
-		return m, domain.Conflictf("name", "Someone in this workspace already has that name or sign-in. Choose another.")
+	err := t.tx.QueryRow(t.ctx, `INSERT INTO members (workspace_id, kind, name, subject, role, all_projects, created_at, signed_in_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $8 THEN $7::timestamptz END) RETURNING id, version`,
+		t.ws, m.Kind, m.Name, subject, nullable(string(m.Role)), m.AllProjects, m.AddedAt, m.SignedIn).Scan(&m.ID, &m.Version)
+	if err != nil {
+		return m, memberTaken(err)
 	}
 	m.WorkspaceID = t.ws
-	return m, err
+	return m, t.setProjects(m)
+}
+
+// memberTaken says which of a member's two names somebody already has.
+func memberTaken(err error) error {
+	if !isUnique(err) {
+		return err
+	}
+	var pg *pgconn.PgError
+	errors.As(err, &pg)
+	switch pg.ConstraintName {
+	case "members_name_once":
+		return domain.Conflictf("name", "Someone in this workspace already has that name. Choose another, or give them their access back if it ended.")
+	case "agents_in_one_workspace":
+		return domain.Conflictf("sign_in", "An agent already has that sign-in, and an agent works in one workspace. Give this agent a sign-in of its own.")
+	}
+	return domain.Conflictf("sign_in", "Someone in this workspace already has that sign-in identifier. Check it, or give them their access back if it ended.")
+}
+
+// setProjects makes the stored projects of a member the ones on m.
+func (t *txStore) setProjects(m domain.Member) error {
+	keys := m.Projects
+	if m.AllProjects || keys == nil {
+		keys = []string{}
+	}
+	if _, err := t.tx.Exec(t.ctx, `
+		DELETE FROM project_access a USING projects p
+		WHERE a.workspace_id = $1 AND a.member_id = $2 AND p.id = a.project_id AND p.key <> ALL ($3)`, t.ws, m.ID, keys); err != nil {
+		return err
+	}
+	_, err := t.tx.Exec(t.ctx, `
+		INSERT INTO project_access (workspace_id, member_id, project_id)
+		SELECT $1, $2, id FROM projects WHERE workspace_id = $1 AND key = ANY ($3) ON CONFLICT DO NOTHING`, t.ws, m.ID, keys)
+	return err
+}
+
+func (t *txStore) LockMember(id string) error {
+	_, err := t.tx.Exec(t.ctx, `SELECT 1 FROM members WHERE workspace_id = $1 AND id = $2 FOR NO KEY UPDATE`, t.ws, id)
+	return translate(err)
+}
+
+const standing = `SELECT 1 FROM members WHERE workspace_id = $1 AND id = $2 AND ended_at IS NULL`
+
+func (t *txStore) IsHere(id string) (bool, error) {
+	tag, err := t.tx.Exec(t.ctx, standing, t.ws, id)
+	return err == nil && tag.RowsAffected() == 1, translate(err)
+}
+
+// StandsStill takes the lock an owner takes, not a shared one. Shared locks
+// let each other past somebody who waits, so that an agent with requests
+// always under way could hold off the owner who is ending its access.
+func (t *txStore) StandsStill(id string) (bool, error) {
+	tag, err := t.tx.Exec(t.ctx, standing+` FOR NO KEY UPDATE`, t.ws, id)
+	return err == nil && tag.RowsAffected() == 1, translate(err)
+}
+
+func (t *txStore) HasWritten(id string) (bool, error) {
+	var found bool
+	err := t.tx.QueryRow(t.ctx, `SELECT has_written($1)`, id).Scan(&found)
+	return found, translate(err)
+}
+
+func (t *txStore) SignIn(m domain.Member, now time.Time) (bool, error) {
+	tag, err := t.tx.Exec(t.ctx, `UPDATE members SET signed_in_at = $4 WHERE workspace_id = $1 AND id = $2 AND subject = $3 AND ended_at IS NULL AND signed_in_at IS NULL`,
+		t.ws, m.ID, m.Subject, now)
+	return err == nil && tag.RowsAffected() == 1, translate(err)
+}
+
+// UpdateAccess writes the member's own row last: an owner may be giving up
+// that role with it, and the database lets only an owner write the rest.
+func (t *txStore) UpdateAccess(m domain.Member) error {
+	if err := t.setProjects(m); err != nil {
+		return err
+	}
+	tag, err := t.tx.Exec(t.ctx, `UPDATE members SET role = $3, all_projects = $4, ended_at = $5, version = $6, subject = $7 WHERE workspace_id = $1 AND id = $2 AND version = $6 - 1`,
+		t.ws, m.ID, nullable(string(m.Role)), m.AllProjects, m.EndedAt, m.Version, nullable(m.Subject))
+	if err != nil {
+		return memberTaken(err)
+	}
+	if tag.RowsAffected() != 1 {
+		return &domain.Error{Kind: domain.Stale, Message: m.Name + "'s access changed at the same moment. Nothing was saved. Check it as it is now and try again."}
+	}
+	return nil
+}
+
+func (t *txStore) InsertAccessEvent(e domain.AccessEvent) error {
+	changes, err := json.Marshal(e.Changes)
+	if err != nil {
+		return err
+	}
+	_, err = t.tx.Exec(t.ctx, `INSERT INTO member_events (workspace_id, member_id, actor_id, kind, changes, created_at) VALUES ($1, $2, $3, $4, $5, $6)`,
+		t.ws, e.MemberID, e.ActorID, e.Kind, changes, e.At)
+	return err
+}
+
+// AccessEvents numbers a member's own changes from 1. The table's ids are
+// counted over every workspace, and would tell how busy the others are.
+func (t *txStore) AccessEvents(memberID string, before, limit int) ([]domain.AccessEvent, error) {
+	rows, err := t.tx.Query(t.ctx, `
+		SELECT n, member_id, actor_id, kind, changes, created_at
+		FROM (SELECT *, row_number() OVER (ORDER BY id) AS n FROM member_events WHERE workspace_id = $1 AND member_id = $2) e
+		WHERE $3 = 0 OR n < $3 ORDER BY n DESC LIMIT $4`, t.ws, memberID, before, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.AccessEvent{}
+	for rows.Next() {
+		var e domain.AccessEvent
+		var changes []byte
+		if err := rows.Scan(&e.Number, &e.MemberID, &e.ActorID, &e.Kind, &changes, &e.At); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(changes, &e.Changes); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 func (t *txStore) Projects() ([]domain.Project, error) {
@@ -317,6 +455,9 @@ func (t *txStore) AllocateNumbers(projectID string, n int) (int, error) {
 	var first int
 	err := t.tx.QueryRow(t.ctx, `UPDATE projects SET next_number = next_number + $3 WHERE workspace_id = $1 AND id = $2 RETURNING next_number - $3`,
 		t.ws, projectID, n).Scan(&first)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, domain.NotFoundf("That project is not here, or you can no longer open it. Nothing was written.")
+	}
 	return first, err
 }
 
@@ -349,23 +490,47 @@ func orEmpty(c []domain.Criterion) []domain.Criterion {
 	return c
 }
 
-func (t *txStore) IssueByKey(projectKey string, number int, lock bool) (domain.Issue, error) {
-	q := `
+const issueColumns = `
 		SELECT i.id, i.project_id, p.key, i.number, i.title, i.description, i.criteria, i.status, coalesce(i.priority, ''),
 		       coalesce(i.assignee_id::text, ''), i.version, coalesce(i.imported_from, ''), i.created_at, i.updated_at, i.status_changed_at
 		FROM issues i JOIN projects p ON p.id = i.project_id
-		WHERE i.workspace_id = $1 AND p.workspace_id = $1 AND p.key = $2 AND i.number = $3`
-	if lock {
-		// The issue's id never changes, so inserts that point at it (a
-		// comment, an event, a blocker) need not wait for this lock.
-		q += ` FOR NO KEY UPDATE OF i`
+		WHERE i.workspace_id = $1 AND p.workspace_id = $1`
+
+// The issue's id never changes, so inserts that point at it (a comment, an
+// event, a blocker) need not wait for this lock.
+const lockIssue = ` FOR NO KEY UPDATE OF i`
+
+// IssueByKey looks for the project first, among all the asker can open, and
+// goes no further without it. An issue in a project they cannot open then
+// takes as long to miss as one that was never there.
+func (t *txStore) IssueByKey(projectKey string, number int, lock bool) (domain.Issue, error) {
+	projects, err := t.Projects()
+	if err != nil {
+		return domain.Issue{}, translate(err)
 	}
+	if !slices.ContainsFunc(projects, func(p domain.Project) bool { return p.Key == projectKey }) {
+		return domain.Issue{}, noIssue(domain.IssueKey(projectKey, number))
+	}
+	q := issueColumns + ` AND p.key = $2 AND i.number = $3`
+	if lock {
+		q += lockIssue
+	}
+	return t.issue(domain.IssueKey(projectKey, number), q, t.ws, projectKey, number)
+}
+
+func (t *txStore) IssueByID(id string) (domain.Issue, error) {
+	return t.issue("with that id", issueColumns+` AND i.id = $2`+lockIssue, t.ws, id)
+}
+
+func noIssue(called string) error { return domain.NotFoundf("There is no issue %s.", called) }
+
+func (t *txStore) issue(called, sql string, args ...any) (domain.Issue, error) {
 	i := domain.Issue{WorkspaceID: t.ws}
 	var criteria []byte
-	err := t.tx.QueryRow(t.ctx, q, t.ws, projectKey, number).Scan(&i.ID, &i.ProjectID, &i.ProjectKey, &i.Number, &i.Title, &i.Description, &criteria,
+	err := t.tx.QueryRow(t.ctx, sql, args...).Scan(&i.ID, &i.ProjectID, &i.ProjectKey, &i.Number, &i.Title, &i.Description, &criteria,
 		&i.Status, &i.Priority, &i.AssigneeID, &i.Version, &i.ImportedFrom, &i.CreatedAt, &i.UpdatedAt, &i.StatusChangedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return i, domain.NotFoundf("There is no issue %s.", domain.IssueKey(projectKey, number))
+		return i, noIssue(called)
 	}
 	if err != nil {
 		return i, err
@@ -415,13 +580,8 @@ func (t *txStore) ListIssues(projectID string, f ports.ListFilter) ([]ports.Issu
 	if f.Status == domain.Done {
 		order = `i.status_changed_at DESC, i.number DESC`
 	}
-	rows, err := t.tx.Query(t.ctx, `
-		SELECT i.id, p.key, i.number, i.title, i.status, coalesce(i.priority, ''), coalesce(i.assignee_id::text, ''),
-		       i.version, i.created_at, i.updated_at, i.status_changed_at,
-		       coalesce((SELECT array_agg(bp.key || '-' || b.number ORDER BY bp.key, b.number)
-		                 FROM blockers bl JOIN issues b ON b.id = bl.blocked_by_id JOIN projects bp ON bp.id = b.project_id
-		                 WHERE bl.workspace_id = $1 AND bl.issue_id = i.id AND b.status <> 'done'), '{}'),
-		       coalesce(c.agent_id::text, ''), coalesce(c.paused, false)
+	return t.rows(`
+		SELECT`+rowColumns+`
 		FROM issues i JOIN projects p ON p.id = i.project_id
 		     LEFT JOIN claims c ON c.issue_id = i.id AND c.workspace_id = $1
 		     LEFT JOIN members m ON m.id = coalesce(i.assignee_id, c.agent_id)
@@ -429,21 +589,6 @@ func (t *txStore) ListIssues(projectID string, f ports.ListFilter) ([]ports.Issu
 		  AND CASE WHEN $7 THEN coalesce(c.paused, false) ELSE i.status = $4 END AND`+searchClause+`
 		ORDER BY `+order+` LIMIT $5 OFFSET $6`,
 		t.ws, projectID, likeEscape(f.Query), f.Status, f.Limit, f.Offset, f.Asked)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []ports.IssueRow{}
-	for rows.Next() {
-		r := ports.IssueRow{Issue: domain.Issue{WorkspaceID: t.ws, ProjectID: projectID}}
-		i := &r.Issue
-		if err := rows.Scan(&i.ID, &i.ProjectKey, &i.Number, &i.Title, &i.Status, &i.Priority, &i.AssigneeID,
-			&i.Version, &i.CreatedAt, &i.UpdatedAt, &i.StatusChangedAt, &r.BlockedBy, &r.ClaimedBy, &r.Waiting); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
 }
 
 func (t *txStore) CountIssues(projectID, query string) (map[domain.Status]int, error) {
@@ -488,25 +633,34 @@ func (t *txStore) ImportedIssues(projectID string) (map[string]int, error) {
 	return out, rows.Err()
 }
 
-func (t *txStore) Blockers(issueID string) ([]ports.BlockerRef, error) {
+func (t *txStore) Blockers(issueID string) ([]ports.BlockerRef, int, error) {
 	rows, err := t.tx.Query(t.ctx, `
 		SELECT b.id, p.key || '-' || b.number, b.title, b.status
 		FROM blockers bl JOIN issues b ON b.id = bl.blocked_by_id JOIN projects p ON p.id = b.project_id
 		WHERE bl.workspace_id = $1 AND bl.issue_id = $2
 		ORDER BY p.key, b.number`, t.ws, issueID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	out := []ports.BlockerRef{}
+	seen := 0
 	for rows.Next() {
 		var b ports.BlockerRef
 		if err := rows.Scan(&b.ID, &b.Key, &b.Title, &b.Status); err != nil {
-			return nil, err
+			return nil, 0, err
+		}
+		if b.Status != domain.Done {
+			seen++
 		}
 		out = append(out, b)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	var open int
+	err = t.tx.QueryRow(t.ctx, `SELECT coalesce(open_blockers($1), 0)`, issueID).Scan(&open)
+	return out, max(open-seen, 0), err
 }
 
 func (t *txStore) AddBlocker(issueID, blockedByID string) (bool, error) {
@@ -528,13 +682,7 @@ func (t *txStore) LockBlockers() error {
 
 func (t *txStore) WaitsOn(issueID, otherID string) (bool, error) {
 	var found bool
-	err := t.tx.QueryRow(t.ctx, `
-		WITH RECURSIVE chain (id) AS (
-			SELECT blocked_by_id FROM blockers WHERE workspace_id = $1 AND issue_id = $2
-			UNION
-			SELECT b.blocked_by_id FROM blockers b JOIN chain c ON b.issue_id = c.id WHERE b.workspace_id = $1
-		)
-		SELECT EXISTS (SELECT 1 FROM chain WHERE id = $3)`, t.ws, issueID, otherID).Scan(&found)
+	err := t.tx.QueryRow(t.ctx, `SELECT coalesce(issue_waits_on($1, $2), false)`, issueID, otherID).Scan(&found)
 	return found, err
 }
 

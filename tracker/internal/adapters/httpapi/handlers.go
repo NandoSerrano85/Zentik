@@ -15,6 +15,46 @@ type memberJSON struct {
 	Name     string `json:"name"`
 	Kind     string `json:"kind"`
 	Approver bool   `json:"approver"`
+	// Role is what a person may do; null for an agent.
+	Role *string `json:"role"`
+}
+
+// teammateJSON is a member as everybody in the workspace may see them. It
+// says nothing of projects the reader cannot open.
+type teammateJSON struct {
+	memberJSON
+	// Ended says their access is over. They are listed because history
+	// names them.
+	Ended bool `json:"ended"`
+	// Projects lists the projects both they and the reader can open.
+	Projects []string `json:"projects"`
+}
+
+type workspaceViewJSON struct {
+	Workspace workspaceJSON  `json:"workspace"`
+	Me        teammateJSON   `json:"me"`
+	Members   []teammateJSON `json:"members"`
+	Projects  []projectJSON  `json:"projects"`
+}
+
+func workspaceView(v app.WorkspaceView) workspaceViewJSON {
+	teammate := func(m domain.Member) teammateJSON {
+		t := teammateJSON{memberJSON: member(m), Ended: m.EndedAt != nil, Projects: []string{}}
+		for _, p := range v.Projects {
+			if m.Opens(p.Key) {
+				t.Projects = append(t.Projects, p.Key)
+			}
+		}
+		return t
+	}
+	out := workspaceViewJSON{workspaceJSON{v.Workspace.Slug, v.Workspace.Name}, teammate(v.Me), []teammateJSON{}, []projectJSON{}}
+	for _, m := range v.Members {
+		out.Members = append(out.Members, teammate(m))
+	}
+	for _, p := range v.Projects {
+		out.Projects = append(out.Projects, projectJSON{p.Key, p.Name})
+	}
+	return out
 }
 
 type workspaceJSON struct {
@@ -35,6 +75,9 @@ type issueRowJSON struct {
 	Priority   *string  `json:"priority"`
 	AssigneeID *string  `json:"assignee_id"`
 	BlockedBy  []string `json:"blocked_by"`
+	// HiddenBlockers counts the open blockers in projects the reader cannot
+	// open. The issue waits on them like on any other.
+	HiddenBlockers int `json:"hidden_blockers"`
 	// ClaimedBy is the agent holding the issue. Waiting is true while that
 	// agent waits for a person to answer its question.
 	ClaimedBy       *string   `json:"claimed_by"`
@@ -97,7 +140,7 @@ type issueJSON struct {
 }
 
 func member(m domain.Member) memberJSON {
-	return memberJSON{ID: m.ID, Name: m.Name, Kind: string(m.Kind), Approver: m.Approver}
+	return memberJSON{ID: m.ID, Name: m.Name, Kind: string(m.Kind), Approver: m.Role.Approves(), Role: ptr(string(m.Role))}
 }
 
 func ptr(s string) *string {
@@ -107,13 +150,13 @@ func ptr(s string) *string {
 	return &s
 }
 
-func issueRow(i domain.Issue, blockedBy []string, claimedBy string, waiting bool) issueRowJSON {
+func issueRow(i domain.Issue, blockedBy []string, hidden int, claimedBy string, waiting bool) issueRowJSON {
 	if blockedBy == nil {
 		blockedBy = []string{}
 	}
 	return issueRowJSON{
 		Key: i.Key(), Number: i.Number, Title: i.Title, Status: string(i.Status), Priority: ptr(string(i.Priority)),
-		AssigneeID: ptr(i.AssigneeID), BlockedBy: blockedBy, ClaimedBy: ptr(claimedBy), Waiting: waiting, Version: i.Version,
+		AssigneeID: ptr(i.AssigneeID), BlockedBy: blockedBy, HiddenBlockers: hidden, ClaimedBy: ptr(claimedBy), Waiting: waiting, Version: i.Version,
 		CreatedAt: i.CreatedAt, UpdatedAt: i.UpdatedAt, StatusChangedAt: i.StatusChangedAt,
 	}
 }
@@ -126,7 +169,7 @@ func issue(v app.IssueView) issueJSON {
 		claimedBy, waiting = v.Claim.AgentID, v.Claim.Paused
 	}
 	out := issueJSON{
-		issueRowJSON: issueRow(v.Issue, v.OpenBlockers(), claimedBy, waiting),
+		issueRowJSON: issueRow(v.Issue, v.OpenBlockers(), v.HiddenBlockers, claimedBy, waiting),
 		Description:  v.Issue.Description,
 		Criteria:     v.Issue.Criteria,
 		Blockers:     []blockerJSON{},
@@ -153,10 +196,13 @@ func issue(v app.IssueView) issueJSON {
 	for _, b := range v.Blockers {
 		out.Blockers = append(out.Blockers, blockerJSON{Key: b.Key, Title: b.Title, Status: string(b.Status)})
 	}
-	e, c := v.Events, v.Comments
+	// An entry is numbered within its issue. The table's own ids are counted
+	// over every workspace, and would tell how busy the others are.
+	e, c, n := v.Events, v.Comments, 0
 	for len(e) > 0 || len(c) > 0 {
 		if len(c) == 0 || (len(e) > 0 && !e[0].At.After(c[0].At)) {
-			out.History = append(out.History, historyJSON{Type: "event", ID: "e" + strconv.FormatInt(e[0].ID, 10), ActorID: ptr(e[0].ActorID), GitHubLogin: e[0].GitHubLogin, Kind: e[0].Kind, Changes: e[0].Changes, At: e[0].At,
+			n++
+			out.History = append(out.History, historyJSON{Type: "event", ID: "e" + strconv.Itoa(n), ActorID: ptr(e[0].ActorID), GitHubLogin: e[0].GitHubLogin, Kind: e[0].Kind, Changes: e[0].Changes, At: e[0].At,
 				ApproverID: e[0].ApproverID, ProposalID: e[0].ProposalID})
 			e = e[1:]
 		} else {
@@ -177,9 +223,12 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request, id domain.Identity) 
 		Member    memberJSON    `json:"member"`
 	}
 	out := struct {
-		Name       string  `json:"name"`
+		Name string `json:"name"`
+		// SignIn is what their owner needs to add them to a workspace. It is
+		// told to nobody but them, and to owners who already have it.
+		SignIn     string  `json:"sign_in"`
 		Workspaces []entry `json:"workspaces"`
-	}{Name: id.Name, Workspaces: []entry{}}
+	}{Name: id.Name, SignIn: id.Subject, Workspaces: []entry{}}
 	for _, m := range ms {
 		out.Workspaces = append(out.Workspaces, entry{workspaceJSON{m.Workspace.Slug, m.Workspace.Name}, member(m.Member)})
 	}
@@ -209,19 +258,7 @@ func (s *Server) workspace(w http.ResponseWriter, r *http.Request, a app.Actor) 
 	if err != nil {
 		return err
 	}
-	out := struct {
-		Workspace workspaceJSON `json:"workspace"`
-		Me        memberJSON    `json:"me"`
-		Members   []memberJSON  `json:"members"`
-		Projects  []projectJSON `json:"projects"`
-	}{workspaceJSON{v.Workspace.Slug, v.Workspace.Name}, member(v.Me), []memberJSON{}, []projectJSON{}}
-	for _, m := range v.Members {
-		out.Members = append(out.Members, member(m))
-	}
-	for _, p := range v.Projects {
-		out.Projects = append(out.Projects, projectJSON{p.Key, p.Name})
-	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, workspaceView(v))
 	return nil
 }
 
@@ -272,14 +309,14 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request, a app.Actor)
 	for _, sec := range sections {
 		sj := sectionJSON{Status: string(sec.Status), Total: sec.Total, Issues: []issueRowJSON{}}
 		for _, row := range sec.Issues {
-			sj.Issues = append(sj.Issues, issueRow(row.Issue, row.BlockedBy, row.ClaimedBy, row.Waiting))
+			sj.Issues = append(sj.Issues, issueRow(row.Issue, row.BlockedBy, row.HiddenBlockers, row.ClaimedBy, row.Waiting))
 		}
 		out = append(out, sj)
 	}
 	// Every issue whose agent waits on an answer, whatever page it is on.
 	waiting := []issueRowJSON{}
 	for _, row := range asked {
-		waiting = append(waiting, issueRow(row.Issue, row.BlockedBy, row.ClaimedBy, row.Waiting))
+		waiting = append(waiting, issueRow(row.Issue, row.BlockedBy, row.HiddenBlockers, row.ClaimedBy, row.Waiting))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sections": out, "waiting": waiting})
 	return nil
@@ -318,6 +355,21 @@ func (s *Server) getIssue(w http.ResponseWriter, r *http.Request, a app.Actor) e
 		return err
 	}
 	writeJSON(w, http.StatusOK, issue(v))
+	return nil
+}
+
+// proposalWritten says whether an agent's proposal was written, for an
+// approver whose approval was cut off before the answer arrived.
+func (s *Server) proposalWritten(w http.ResponseWriter, r *http.Request, a app.Actor) error {
+	applied, err := s.Service.ProposalWritten(r.Context(), a, r.PathValue("proposal"))
+	if err != nil {
+		return err
+	}
+	out := map[string]any{"written": applied != nil}
+	if applied != nil {
+		out["issue"], out["approved_by"] = applied.Issue, applied.By
+	}
+	writeJSON(w, http.StatusOK, out)
 	return nil
 }
 

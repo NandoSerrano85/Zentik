@@ -7,7 +7,7 @@ import type { Tellers } from "@/lib/history";
 import { expiryPhrase, proposalAction, proposalHead, proposalLines, unfinishedHint, verdictWords } from "@/lib/proposals";
 import type { Issue, Proposal, Verdict } from "@/lib/types";
 
-import { ChangeLine, StopIcon } from "./bits";
+import { ChangeLine, StopIcon, begun } from "./bits";
 
 interface Props {
   proposal: Proposal | null; // null once it is no longer waiting and was not decided here
@@ -115,6 +115,8 @@ export function ChangePane(p: Props) {
   };
 
   const half = unfinishedHint(proposal);
+  // The approval service's own words: it is the one that would refuse.
+  const out = proposal.cannot_be_written ?? "";
   const told = p.decided ? verdictWords(proposal, p.decided, p.tellers) : null;
   const applied = p.decided?.status === "applied";
   let lines = proposalLines(proposal, p.tellers);
@@ -145,7 +147,7 @@ export function ChangePane(p: Props) {
       {!p.decided && mode !== "rejecting" && p.mayDecide && (
         <>
           <div className="actions">
-            {proposal.unfinished !== "rejection" && (
+            {proposal.unfinished !== "rejection" && !out && (
               <button type="button" className="go" disabled={mode === "sending"} onClick={() => void send("approve")}>
                 {proposalAction(proposal, p.tellers)}
               </button>
@@ -156,13 +158,13 @@ export function ChangePane(p: Props) {
               </button>
             )}
           </div>
-          <p className="hint">{mode === "sending" ? "Sending your decision." : half || `If you reject, nothing changes and ${agent} gets your note.`}</p>
+          <p className="hint">{mode === "sending" ? "Sending your decision." : out || half || `If you reject, nothing changes and ${agent} gets your note.`}</p>
         </>
       )}
       {!p.decided && !p.mayDecide && <p className="hint">An approver on this team decides this. You can read it, and nothing here changes it.</p>}
 
       {!p.decided && mode === "rejecting" && (
-        <form onSubmit={reject} noValidate>
+        <form onSubmit={reject} noValidate data-begun={begun(note)}>
           <div className="field">
             <label htmlFor="note">What should {agent} do instead?</label>
             <textarea
@@ -178,6 +180,7 @@ export function ChangePane(p: Props) {
             />
             {err && (
               <p id="note-err" className="err" role="alert">
+                <StopIcon />
                 {err}
               </p>
             )}

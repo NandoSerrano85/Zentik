@@ -1,5 +1,6 @@
 // Words and dates, as the Review design writes them. No I/O, no React.
 
+import { mayHold, projectOf } from "./access.ts";
 import type { IssueRow, Member, Priority, Status } from "./types.ts";
 
 export const STATUSES: Status[] = ["backlog", "ready", "in_progress", "in_review", "done"];
@@ -109,11 +110,13 @@ export interface RowState {
 // The last column of a list row: the one thing worth knowing about the
 // issue right now. Blocked wins over everything else.
 export function rowState(
-  row: Pick<IssueRow, "status" | "assignee_id" | "blocked_by" | "status_changed_at" | "waiting">,
+  row: Pick<IssueRow, "key" | "status" | "assignee_id" | "blocked_by" | "hidden_blockers" | "status_changed_at" | "waiting">,
   ctx: { holder: Member | undefined; hasAgents: boolean; now: Date | null },
 ): RowState {
+  const hidden = row.hidden_blockers ?? 0;
+  if (row.blocked_by.length === 0 && hidden > 0 && row.status !== "done") return { text: "Blocked by work you cannot open", tone: "blocked" };
   if (row.blocked_by.length > 0 && row.status !== "done") {
-    const more = row.blocked_by.length - 1;
+    const more = row.blocked_by.length - 1 + hidden;
     return { text: `Blocked by ${row.blocked_by[0]}${more > 0 ? ` and ${more} more` : ""}`, tone: "blocked" };
   }
   const since = ctx.now ? dayPhrase(new Date(row.status_changed_at), ctx.now) : "";
@@ -121,6 +124,7 @@ export function rowState(
     case "backlog":
       return { text: "", tone: "quiet" };
     case "ready":
+      if (ctx.holder?.kind === "person" && !mayHold(ctx.holder, projectOf(row.key))) return { text: `Held by ${firstName(ctx.holder.name)}, who cannot work on it`, tone: "quiet" };
       if (ctx.holder) return { text: `Next for ${firstName(ctx.holder.name)}`, tone: "quiet" };
       return { text: ctx.hasAgents ? "Open to agents" : "Open", tone: "quiet" };
     case "in_progress":
@@ -135,8 +139,10 @@ export function rowState(
 
 // How a holder reads in the fields block: "Ana R.", "builder-2, agent",
 // "Nobody".
-export function holderPhrase(holder: Member | undefined, status: Status, hasAgents: boolean): string {
+export function holderPhrase(holder: Member | undefined, status: Status, hasAgents: boolean, project: string): string {
   if (!holder) return status === "ready" && hasAgents ? "Nobody, open to agents" : "Nobody";
+  if (holder.ended) return `${holder.name}, whose access has ended`;
+  if (holder.kind === "person" && !mayHold(holder, project)) return `${holder.name}, who can no longer work on it`;
   return holder.kind === "agent" ? `${holder.name}, agent` : holder.name;
 }
 

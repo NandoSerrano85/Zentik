@@ -163,10 +163,37 @@ The list reads top to bottom: Needs you, Waiting for an approver, In review, In
 progress, Ready, then Backlog and Done folded. Any section but the first two folds. The
 open item's text is capped at 64ch and its blocks at 640px.
 
-"Needs you" holds only what this person can act on: questions for everyone, and changes
-for an approver. Someone who is not an approver finds the changes under "Waiting for an
+"Needs you" holds only what this person can act on: questions for anyone who may edit,
+and changes for an approver. Nothing is ever said to need a viewer. Someone who is not an
+approver finds the changes under "Waiting for an
 approver", with a plain count; an approver never sees that section. A proposed value and
 a row's chip stay amber there, because the change does wait on a person.
+
+### People
+
+The same two sheets: a list of who is here, and the open person beside it. Rows are mark,
+name, role, projects, in three groups: People, Agents, Access ended. The open person is a
+field block like an issue's, their history of access is the change block, and changing
+their role or projects is one form of plain radio buttons and checkboxes. Nothing is
+chosen in advance when somebody is added. Ending access asks once more and says what it
+does. It is never red: red means blocked. A change of access shows only when the server
+has made it, so nobody reads that somebody is out while they are still in. The sign-in
+identifier is a field in the same form until the person first opens the workspace. When
+somebody else changed the person meanwhile, the form shows what is there now and nothing is
+saved. History comes 50 changes at a time. Escape goes back to the list, but not out of a
+form that holds something, and somebody being added is still there after a look at
+somebody else.
+
+A person who can no longer work on an issue they hold is named as its holder with those
+words, in the quiet tone: nothing is wrong yet, and somebody has to hand it on.
+
+When an owner takes away the role, the project or the access that somebody is writing
+with, their form stays. A box over it, with the stop sign, says what changed and that the
+text cannot be saved, and the keyboard goes to it. "Go on without it" then shows what is
+left to them. With nothing typed, that happens by itself.
+
+What a role may not do is not drawn, rather than drawn and disabled. A viewer's own line
+at the foot of the list says that they can read the project and not change it.
 
 ### Pages before sign-in
 
@@ -229,7 +256,9 @@ Paper fill, control-rule border, 3px corners, 44px tall. An error is a red sente
 beneath that says what to do ("Write a note first, so planner knows what to do instead.").
 
 ### Navigation
-A header with the project name and a Find field. Section heads are buttons with a
+A header with the project name and a Find field. With more than one project open to the
+person, the name is a button with a chevron that shows their projects beneath it, each
+with its key; an owner also finds "Add a project" there. With one, it is plain text. Section heads are buttons with a
 chevron that fold and unfold their rows.
 
 ### Change block (signature)

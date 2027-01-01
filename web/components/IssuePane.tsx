@@ -2,12 +2,13 @@
 
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
-import { PRIORITIES, STATUSES, STATUS_LABEL, claimLeft, holderPhrase, parseCriteria, priorityAction, priorityLabel, pullRequestPhrase, statusAction, whenPhrase } from "@/lib/format";
+import { projectOf } from "@/lib/access";
+import { PRIORITIES, STATUSES, STATUS_LABEL, claimLeft, holderPhrase, parseCriteria, plural, priorityAction, priorityLabel, pullRequestPhrase, statusAction, whenPhrase } from "@/lib/format";
 import { type Line, tell } from "@/lib/history";
 import { proposalLines } from "@/lib/proposals";
 import type { Criterion, Issue, IssueRow, Member, Priority, Proposal, Status } from "@/lib/types";
 
-import { ChangeLine, Mark, StopIcon } from "./bits";
+import { ChangeLine, Mark, StopIcon, begun } from "./bits";
 
 export type Patch = Partial<Pick<Issue, "title" | "description" | "criteria" | "status" | "priority" | "assignee_id">>;
 
@@ -18,14 +19,16 @@ interface Props {
   gone: boolean;
   me: Member;
   members: Map<string, Member>;
+  edits: boolean; // this person may change issues, not only read them
+  people: Member[]; // whom this issue can be given to
   hasAgents: boolean;
   now: Date | null;
   fault: string;
   onOpen: (key: string) => void;
-  onPatch: (patch: Patch, said: string) => void;
+  onPatch: (patch: Patch, said: string, whenRefused?: () => void) => void;
   onBlock: (key: string) => Promise<string | null>;
   onUnblock: (key: string) => Promise<string | null>;
-  onComment: (text: string) => void;
+  onComment: (text: string, whenRefused: () => void) => void;
   pending: Proposal[]; // changes agents proposed to this issue, not yet decided
   onReview: (id: string) => void;
   onTakeBack: () => void;
@@ -59,6 +62,11 @@ export function IssuePane(p: Props) {
   // tracker has recorded the answer. The typed text is kept until then.
   const [answered, setAnswered] = useState<"" | "sending" | "done">("");
   const [draft, setDraft] = useState("");
+  // A title, description and criteria that were not taken: they come back
+  // with the form, as an answer does.
+  const [unsaved, setUnsaved] = useState<Patch | null>(null);
+  const shownKey = useRef(p.issueKey);
+  shownKey.current = p.issueKey;
   const refocus = useRef("");
   const result = useRef<HTMLParagraphElement>(null);
 
@@ -68,6 +76,7 @@ export function IssuePane(p: Props) {
     setLanded("");
     setAnswered("");
     setDraft("");
+    setUnsaved(null);
   }, [p.issueKey]);
 
   // After an answer, the keyboard is on the result, with the next item one Tab away.
@@ -95,7 +104,7 @@ export function IssuePane(p: Props) {
         <h2 id="pane-head" className="head" tabIndex={-1}>
           There is no issue {p.issueKey}
         </h2>
-        <p className="sub">The key may be mistyped, or the issue may belong to another project.</p>
+        <p className="sub">The key may be mistyped, or the issue may be in a project you cannot open.</p>
       </>
     );
   }
@@ -116,7 +125,7 @@ export function IssuePane(p: Props) {
   // An agent holds an issue by claiming it; a person by being assigned.
   const agent = base.claimed_by ? p.members.get(base.claimed_by) : undefined;
   const holder = agent ?? (base.assignee_id ? p.members.get(base.assignee_id) : undefined);
-  const step = base.claimed_by ? null : nextStep(base, p.me, p.hasAgents);
+  const step = base.claimed_by || !p.edits ? null : nextStep(base, p.me, p.hasAgents);
   const question = full?.claim?.question ?? null;
   const tellers = { me: p.me.id, members: p.members };
   // Each waiting proposal's lines, under the field they would change.
@@ -137,13 +146,17 @@ export function IssuePane(p: Props) {
     setLanded(field);
     close(field);
   };
-  const change = (field: Exclude<Editing, null>, what: string) => (
+  const change = (field: Exclude<Editing, null>, what: string) => !p.edits ? <span /> : (
     <button type="button" id={`chg-${field}`} className="lnk chg" aria-expanded={editing === field} onClick={() => setEditing(editing === field ? null : field)}>
       Change<span className="sr"> {what}</span>
     </button>
   );
 
-  const people = Array.from(p.members.values()).filter((m) => m.kind === "person");
+  // Whoever holds it now stays in the list, even if it could not be given to
+  // them today: leaving it as it is has to stay possible.
+  const held = base.assignee_id ? p.members.get(base.assignee_id) : undefined;
+  const people = held && !p.people.some((m) => m.id === held.id) ? [held, ...p.people] : p.people;
+  const hiddenBlockers = base.hidden_blockers ?? 0;
 
   return (
     <>
@@ -188,7 +201,7 @@ export function IssuePane(p: Props) {
           <span className="g" aria-hidden="true" />
           <span className="lb">Held by</span>
           <span className="val">
-            {holderPhrase(holder, base.status, p.hasAgents)}
+            {holderPhrase(holder, base.status, p.hasAgents, projectOf(p.issueKey))}
             {agent && full?.claim?.expires_at && <ClaimMeter expiresAt={full.claim.expires_at} />}
           </span>
           {change("holder", "who holds it")}
@@ -240,14 +253,14 @@ export function IssuePane(p: Props) {
           </div>
         )}
 
-        <div className={open.length > 0 ? "ln blocked" : "ln"}>
+        <div className={open.length + hiddenBlockers > 0 ? "ln blocked" : "ln"}>
           <span className="g" aria-hidden="true" />
           <span className="lb">Blocked by</span>
           <span className="val">
             {!full ? (
-              base.blocked_by.length > 0 ? base.blocked_by.join(", ") : "Nothing"
+              base.blocked_by.length > 0 ? base.blocked_by.join(", ") : hiddenBlockers > 0 ? "" : "Nothing"
             ) : open.length === 0 ? (
-              "Nothing"
+              hiddenBlockers > 0 ? "" : "Nothing"
             ) : (
               open.map((b, k) => (
                 <span key={b.key} style={{ display: "block" }}>
@@ -255,6 +268,12 @@ export function IssuePane(p: Props) {
                   <span className="key">{b.key}</span>, {b.title}
                 </span>
               ))
+            )}
+            {hiddenBlockers > 0 && (
+              <span style={{ display: "block" }}>
+                {open.length === 0 && <StopIcon />}
+                {plural(hiddenBlockers, "issue", "issues")} in a project you cannot open
+              </span>
             )}
           </span>
           {full ? change("blockers", "what blocks it") : <span />}
@@ -278,7 +297,13 @@ export function IssuePane(p: Props) {
         </button>
       ))}
 
-      {question && agent && (
+      {question && agent && !p.edits && (
+        <p className="ask">
+          <span className="nl">{agent.name} asks, and its work is paused until someone answers</span>
+          {question}
+        </p>
+      )}
+      {question && agent && p.edits && (
         <AnswerForm
           agent={agent.name}
           question={question}
@@ -311,7 +336,7 @@ export function IssuePane(p: Props) {
           )}
         </>
       )}
-      {agent && (
+      {agent && p.edits && (
         <div className="take">
           <button type="button" className="alt" onClick={p.onTakeBack}>
             Take it back
@@ -344,8 +369,22 @@ export function IssuePane(p: Props) {
       ) : editing === "text" ? (
         <TextEditor
           issue={full}
-          onSave={(patch) => apply("text", patch, "Text saved.")}
-          onBack={() => close("text")}
+          draft={unsaved}
+          onSave={(patch) => {
+            const key = p.issueKey;
+            p.onPatch(patch, "Text saved.", () => {
+              if (shownKey.current !== key) return;
+              setUnsaved(patch);
+              setEditing("text");
+            });
+            setUnsaved(null);
+            setLanded("text");
+            close("text");
+          }}
+          onBack={() => {
+            setUnsaved(null);
+            close("text");
+          }}
         />
       ) : (
         <>
@@ -361,6 +400,7 @@ export function IssuePane(p: Props) {
               <input
                 type="checkbox"
                 checked={c.done}
+                disabled={!p.edits}
                 onChange={() =>
                   p.onPatch({ criteria: full.criteria.map((x, j): Criterion => (j === k ? { ...x, done: !x.done } : x)) }, c.done ? "Marked not met." : "Marked met.")
                 }
@@ -368,18 +408,20 @@ export function IssuePane(p: Props) {
               <span>{c.text}</span>
             </label>
           ))}
-          <button type="button" id="edit-text" className="lnk" onClick={() => setEditing("text")}>
-            Edit the title, description and criteria
-          </button>
+          {p.edits && (
+            <button type="button" id="edit-text" className="lnk" onClick={() => setEditing("text")}>
+              Edit the title, description and criteria
+            </button>
+          )}
 
           <h3 className="sect" style={{ marginBottom: 0 }}>
             History
           </h3>
-          <CommentForm onComment={p.onComment} />
+          {p.edits && <CommentForm onComment={p.onComment} />}
           {[...full.history].reverse().map((e) => {
             const told = tell(e, tellers);
             // What GitHub reported has no member behind it, and so no mark of one.
-            const actor = e.actor_id ? p.members.get(e.actor_id) ?? { id: "", name: "?", kind: "person" as const } : undefined;
+            const actor = e.actor_id ? p.members.get(e.actor_id) ?? { name: "?", kind: "person" as const } : undefined;
             return (
               <div key={e.id} className="entry">
                 <div className="by">
@@ -436,6 +478,7 @@ function AnswerForm({ agent, question, draft, onAnswer }: { agent: string; quest
   return (
     <form
       noValidate
+      data-begun={begun(text)}
       onSubmit={(e) => {
         e.preventDefault();
         if (!text.trim()) {
@@ -455,6 +498,7 @@ function AnswerForm({ agent, question, draft, onAnswer }: { agent: string; quest
         <textarea ref={field} id="answer" className="textarea" rows={3} maxLength={2000} value={text} onChange={(e) => (setText(e.target.value), setErr(""))} aria-invalid={err ? true : undefined} aria-describedby={err ? "answer-err" : undefined} />
         {err && (
           <p id="answer-err" className="err" role="alert">
+            <StopIcon />
             {err}
           </p>
         )}
@@ -488,7 +532,7 @@ function HolderEditor(p: { current: string | null; me: Member; people: Member[];
           <option value="">Nobody</option>
           {p.people.map((m) => (
             <option key={m.id} value={m.id}>
-              {m.id === p.me.id ? `${m.name} (you)` : m.name}
+              {m.id === p.me.id ? `${m.name} (you)` : m.ended ? `${m.name} (access ended)` : m.name}
             </option>
           ))}
         </select>
@@ -541,7 +585,7 @@ function BlockerEditor(p: { issue: Issue; onBlock: Props["onBlock"]; onUnblock: 
           ))}
         </ul>
       )}
-      <form className="inline" onSubmit={add} noValidate>
+      <form className="inline" onSubmit={add} noValidate data-begun={begun(key)}>
         <div className="grow">
           <label htmlFor="blocker">This issue waits on</label>
           <input
@@ -569,6 +613,7 @@ function BlockerEditor(p: { issue: Issue; onBlock: Props["onBlock"]; onUnblock: 
       </form>
       {err && (
         <p id="blocker-err" className="err" role="alert">
+          <StopIcon />
           {err}
         </p>
       )}
@@ -576,10 +621,11 @@ function BlockerEditor(p: { issue: Issue; onBlock: Props["onBlock"]; onUnblock: 
   );
 }
 
-function TextEditor(p: { issue: Issue; onSave: (patch: Patch) => void; onBack: () => void }) {
-  const [title, setTitle] = useState(p.issue.title);
-  const [description, setDescription] = useState(p.issue.description);
-  const [criteria, setCriteria] = useState(p.issue.criteria.map((c) => c.text).join("\n"));
+function TextEditor(p: { issue: Issue; draft: Patch | null; onSave: (patch: Patch) => void; onBack: () => void }) {
+  const stored = { title: p.issue.title, description: p.issue.description, criteria: p.issue.criteria.map((c) => c.text).join("\n") };
+  const [title, setTitle] = useState(p.draft?.title ?? stored.title);
+  const [description, setDescription] = useState(p.draft?.description ?? stored.description);
+  const [criteria, setCriteria] = useState(p.draft?.criteria?.map((c) => c.text).join("\n") ?? stored.criteria);
   const [err, setErr] = useState("");
   const first = useRef<HTMLInputElement>(null);
   useEffect(() => first.current?.focus(), []);
@@ -594,12 +640,13 @@ function TextEditor(p: { issue: Issue; onSave: (patch: Patch) => void; onBack: (
     p.onSave({ title, description, criteria: parseCriteria(criteria, p.issue.criteria) });
   };
   return (
-    <form onSubmit={save} noValidate>
+    <form onSubmit={save} noValidate data-begun={begun(p.draft || title !== stored.title || description !== stored.description || criteria !== stored.criteria)}>
       <div className="field">
         <label htmlFor="e-title">Title</label>
         <input ref={first} id="e-title" className="input" value={title} onChange={(e) => (setTitle(e.target.value), setErr(""))} maxLength={255} aria-invalid={err ? true : undefined} aria-describedby={err ? "e-title-err" : undefined} />
         {err && (
           <p id="e-title-err" className="err" role="alert">
+            <StopIcon />
             {err}
           </p>
         )}
@@ -627,19 +674,21 @@ function TextEditor(p: { issue: Issue; onSave: (patch: Patch) => void; onBack: (
   );
 }
 
-function CommentForm({ onComment }: { onComment: (text: string) => void }) {
+function CommentForm({ onComment }: { onComment: (text: string, whenRefused: () => void) => void }) {
   const [text, setText] = useState("");
   const [err, setErr] = useState("");
   return (
     <form
       noValidate
+      data-begun={begun(text)}
       onSubmit={(e) => {
         e.preventDefault();
         if (!text.trim()) {
           setErr("Write a comment first.");
           return;
         }
-        onComment(text);
+        // Refused, it comes back, unless something else is typed by then.
+        onComment(text, () => setText((now) => now || text));
         setText("");
       }}
     >
@@ -648,6 +697,7 @@ function CommentForm({ onComment }: { onComment: (text: string) => void }) {
         <textarea id="comment" className="textarea" rows={2} value={text} onChange={(e) => (setText(e.target.value), setErr(""))} aria-invalid={err ? true : undefined} aria-describedby={err ? "comment-err" : undefined} />
         {err && (
           <p id="comment-err" className="err" role="alert">
+            <StopIcon />
             {err}
           </p>
         )}

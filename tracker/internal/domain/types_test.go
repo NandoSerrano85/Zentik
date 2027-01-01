@@ -132,3 +132,47 @@ func TestApplyRefusesAStatusOutsideTheFive(t *testing.T) {
 		t.Fatalf("the issue changed anyway: %+v", i)
 	}
 }
+
+// People choose by a name whom to trust, so one that looks like another must
+// be that other, and one that shows nothing is refused.
+func TestCleanNameTakesOnlyWhatCanBeSeen(t *testing.T) {
+	for in, want := range map[string]string{
+		"  Ana \t Ruiz\n":      "Ana Ruiz",
+		"Ana\u00a0Ruiz":        "Ana Ruiz",
+		"Jose\u0301":           "José", // one letter and an accent, as one
+		"José":                 "José",
+		"李雷":                   "李雷",
+		"O’Neil-Šmíd (QA)":     "O’Neil-Šmíd (QA)",
+		"علی‌رضا":              "علی‌رضا", // a joiner that is part of the name
+		"क्‍ष":                 "क्‍ष",
+		"র\u200d্যাচেল":        "র\u200d্যাচেল", // the one that Bengali writes between ra and ya
+		"builder-1 \U0001F527": "builder-1 \U0001F527",
+	} {
+		if got, err := CleanName("name", "them", in); err != nil || got != want {
+			t.Errorf("CleanName(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for what, in := range map[string]string{
+		"nothing": " \n ", "a null": "a\x00b", "an escape": "\x1b[2Jbuilder", "a bell": "a\ab", "a byte that is no letter": "a\xffb",
+		"a space of no width": "A\u200bna", "a turn of direction": "\u202eanA", "a filler": "\u3164", "a blank pattern": "\u2800",
+		"a joiner between Latin letters": "A\u200dna", "a joiner at the end": "علی\u200c", "the other at the end": "राम\u200d",
+		"a joiner before a space": "علی\u200c رضا", "a joiner between two scripts": "علی\u200cna", "a joiner after a letter that never joins": "داد\u200cرس",
+		"a joiner that changes nothing": "علی\u200dرضا", "a joiner before another script": "क्\u200dna", "a joiner before a space in Hindi": "राम्\u200d क",
+		"a joiner twice": "علی\u200c\u200cرضا", "only an accent": "\u0301", "a note with no head": "\U0001D159", "a blank hieroglyph": "\U00013441",
+		"a joiner at the start": "\u200cAna", "a grapheme joiner": "A\u034fna",
+		"a mark for the byte order": "\ufeffAna", "a soft hyphen": "A\u00adna", "a tag": "Ana\U000E0041", "a selector": "A\ufe0fna", "too much": strings.Repeat("a", MaxName+1),
+	} {
+		if got, err := CleanName("name", "them", in); err == nil {
+			t.Errorf("a name with %s was taken: %q", what, got)
+		}
+	}
+}
+
+func TestCleanSubjectCountsCharacters(t *testing.T) {
+	if _, err := CleanSubject("sign_in", strings.Repeat("é", MaxSubject)); err != nil {
+		t.Errorf("an identifier of exactly %d characters was refused: %v", MaxSubject, err)
+	}
+	if _, err := CleanSubject("sign_in", strings.Repeat("é", MaxSubject+1)); err == nil {
+		t.Error("an identifier one character too long was taken")
+	}
+}

@@ -81,20 +81,42 @@ func (t *txStore) RunOutClaims(now time.Time) ([]ports.RunOut, error) {
 	return out, rows.Err()
 }
 
-// EndClaimIfRunOut asks again as it deletes: a claim renewed since it was
+func (t *txStore) EndingClaims(now time.Time, fn func() error) error {
+	via := func(source, at string) error {
+		_, err := t.tx.Exec(t.ctx, `SELECT set_config('app.via', $1, true), set_config('app.now', $2, true)`, source, at)
+		return err
+	}
+	if err := via("expiry", now.UTC().Format(time.RFC3339Nano)); err != nil {
+		return err
+	}
+	// When fn fails, the transaction ends with it, and app.via with that.
+	if err := fn(); err != nil {
+		return err
+	}
+	return via("", "")
+}
+
+// LockRunOutClaim asks again as it locks: a claim renewed since it was
 // listed has a later end, and stays.
-func (t *txStore) EndClaimIfRunOut(issueID string, now time.Time) (bool, error) {
-	tag, err := t.tx.Exec(t.ctx, `DELETE FROM claims WHERE workspace_id = $1 AND issue_id = $2 AND NOT paused AND expires_at <= $3`, t.ws, issueID, now)
+func (t *txStore) LockRunOutClaim(issueID string, now time.Time) (bool, error) {
+	tag, err := t.tx.Exec(t.ctx, `SELECT 1 FROM claims WHERE workspace_id = $1 AND issue_id = $2 AND NOT paused AND expires_at <= $3 FOR UPDATE`, t.ws, issueID, now)
 	return err == nil && tag.RowsAffected() == 1, translate(err)
 }
 
+// LinkPullRequest may meet a pull request linked to an issue the one asking
+// cannot open. That row is not theirs to see, and the answer is the same as
+// for any other issue: linked elsewhere.
 func (t *txStore) LinkPullRequest(issueID string, pr domain.PullRequest, seen time.Time) (bool, error) {
-	var linked string
-	err := t.tx.QueryRow(t.ctx, `
+	tag, err := t.tx.Exec(t.ctx, `
 		INSERT INTO pull_requests (workspace_id, issue_id, repository, number, state, github_updated_at) VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (workspace_id, repository, number) DO UPDATE SET updated_at = pull_requests.updated_at
-		RETURNING issue_id::text`, t.ws, issueID, pr.Repository, pr.Number, pr.State, timeOrNull(seen)).Scan(&linked)
-	return err == nil && linked == issueID, translate(err)
+		ON CONFLICT (workspace_id, repository, number) DO NOTHING`, t.ws, issueID, pr.Repository, pr.Number, pr.State, timeOrNull(seen))
+	if err != nil || tag.RowsAffected() == 1 {
+		return err == nil, translate(err)
+	}
+	var here bool
+	err = t.tx.QueryRow(t.ctx, `SELECT EXISTS (SELECT 1 FROM pull_requests WHERE workspace_id = $1 AND repository = $2 AND number = $3 AND issue_id = $4)`,
+		t.ws, pr.Repository, pr.Number, issueID).Scan(&here)
+	return here, translate(err)
 }
 
 func (t *txStore) PullRequestLink(repository string, number int) (*ports.PullLink, error) {
@@ -167,6 +189,7 @@ const rowColumns = `
 	coalesce((SELECT array_agg(bp.key || '-' || b.number ORDER BY bp.key, b.number)
 	          FROM blockers bl JOIN issues b ON b.id = bl.blocked_by_id JOIN projects bp ON bp.id = b.project_id
 	          WHERE bl.workspace_id = $1 AND bl.issue_id = i.id AND b.status <> 'done'), '{}'),
+	CASE WHEN EXISTS (SELECT 1 FROM blockers bl WHERE bl.workspace_id = $1 AND bl.issue_id = i.id) THEN open_blockers(i.id) ELSE 0 END,
 	coalesce(c.agent_id::text, ''), coalesce(c.paused, false)`
 
 const priorityOrder = `CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END`
@@ -181,10 +204,12 @@ func (t *txStore) rows(sql string, args ...any) ([]ports.IssueRow, error) {
 	for rows.Next() {
 		r := ports.IssueRow{Issue: domain.Issue{WorkspaceID: t.ws}}
 		i := &r.Issue
+		var open int // every blocker not Done, those this asker cannot open too
 		if err := rows.Scan(&i.ID, &i.ProjectID, &i.ProjectKey, &i.Number, &i.Title, &i.Status, &i.Priority, &i.AssigneeID,
-			&i.Version, &i.CreatedAt, &i.UpdatedAt, &i.StatusChangedAt, &r.BlockedBy, &r.ClaimedBy, &r.Waiting); err != nil {
+			&i.Version, &i.CreatedAt, &i.UpdatedAt, &i.StatusChangedAt, &r.BlockedBy, &open, &r.ClaimedBy, &r.Waiting); err != nil {
 			return nil, err
 		}
+		r.HiddenBlockers = max(open-len(r.BlockedBy), 0)
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -197,8 +222,7 @@ func (t *txStore) ReadyForAgents(projectID string, limit int) ([]ports.IssueRow,
 		     LEFT JOIN claims c ON c.issue_id = i.id AND c.workspace_id = $1
 		WHERE i.workspace_id = $1 AND p.workspace_id = $1 AND ($2 = '' OR i.project_id::text = $2)
 		  AND i.status = 'ready' AND i.assignee_id IS NULL AND c.issue_id IS NULL
-		  AND NOT EXISTS (SELECT 1 FROM blockers bl JOIN issues b ON b.id = bl.blocked_by_id
-		                  WHERE bl.workspace_id = $1 AND bl.issue_id = i.id AND b.status <> 'done')
+		  AND (NOT EXISTS (SELECT 1 FROM blockers bl WHERE bl.workspace_id = $1 AND bl.issue_id = i.id) OR open_blockers(i.id) = 0)
 		ORDER BY `+priorityOrder+`, p.key, i.number LIMIT $3`, t.ws, projectID, limit)
 }
 
@@ -258,7 +282,16 @@ func (t *txStore) GateReport() (ports.GateReport, error) {
 		SELECT count(*) FILTER (WHERE NOT bad), coalesce(array_agg(line ORDER BY id) FILTER (WHERE bad), '{}')
 		FROM (
 		  SELECT e.id, p.key || '-' || i.number || ': ' || e.kind || ' by ' || m.name || ' at ' || to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS line,
-		         (e.approver_id IS NULL OR a.id IS NULL OR a.kind <> 'person' OR NOT a.approver) AS bad
+		         (e.approver_id IS NULL OR a.id IS NULL OR a.kind <> 'person'
+		          -- The role they had then. It is the one last written by that
+		          -- time, or the one the next change replaced.
+		          OR coalesce((SELECT c->>'new' FROM member_events r, jsonb_array_elements(r.changes) c
+		                       WHERE r.workspace_id = $1 AND r.member_id = a.id AND c->>'field' = 'role' AND r.created_at <= e.created_at
+		                       ORDER BY r.id DESC LIMIT 1),
+		                      (SELECT c->>'old' FROM member_events r, jsonb_array_elements(r.changes) c
+		                       WHERE r.workspace_id = $1 AND r.member_id = a.id AND c->>'field' = 'role' AND r.created_at > e.created_at
+		                       ORDER BY r.id LIMIT 1),
+		                      a.role) NOT IN ('approver', 'owner')) AS bad
 		  FROM events e
 		  JOIN members m ON m.id = e.actor_id AND m.workspace_id = e.workspace_id
 		  JOIN issues i ON i.id = e.issue_id AND i.workspace_id = e.workspace_id

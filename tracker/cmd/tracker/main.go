@@ -36,7 +36,8 @@ const usage = `Usage: tracker <command>
                migrate, then make sure the login serve connects with (zentik_login)
                exists, has the password given, and has no rights of its own.
   serve        Serve the API.
-  add-member   Add a person or an agent to a workspace.
+  add-member   Add a person or an agent to a workspace, with what they may do and open.
+  set-access   Change what somebody may do and open, end their access or give it back.
   gate-report  Say what a workspace's history shows for the phase 3 gate: the issues
                agents took from Ready to Done, and any change by an agent that
                needed an approver and has none. Exits 1 if there is such a change.
@@ -96,6 +97,8 @@ func main() {
 		err = webhookSecret(ctx, os.Args[2:])
 	case "add-member":
 		err = addMember(ctx, os.Args[2:])
+	case "set-access":
+		err = setAccess(ctx, os.Args[2:])
 	case "seed-sample":
 		err = seedSample(ctx)
 	case "hash-secret":
@@ -128,7 +131,7 @@ func migrate(ctx context.Context) error {
 			return err
 		}
 	}
-	applied, err := postgres.Migrate(ctx, u)
+	applied, err := postgres.Migrate(ctx, u, func(said string) { fmt.Println(said) })
 	for _, name := range applied {
 		fmt.Println("applied", name)
 	}
@@ -156,7 +159,7 @@ func prepare(ctx context.Context, out io.Writer) error {
 	if err := postgres.CheckLoginPassword(password); err != nil {
 		return fmt.Errorf("ZENTIK_LOGIN_PASSWORD: %w", err)
 	}
-	applied, err := postgres.Migrate(ctx, u)
+	applied, err := postgres.Migrate(ctx, u, func(said string) { fmt.Fprintln(out, said) })
 	for _, name := range applied {
 		fmt.Fprintln(out, "applied", name)
 	}
@@ -354,21 +357,25 @@ func serve(ctx context.Context) error {
 	return srv.Shutdown(shutdown)
 }
 
-// addMember is how people and agents join a workspace until there is a
-// screen for it. It acts as an existing member, named by --as.
+// addMember adds a person or an agent, as the People page does for people.
+// It acts as an owner of the workspace, named by --as.
 func addMember(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("add-member", flag.ContinueOnError)
 	workspace := fs.String("workspace", "", "the workspace's address, such as checkout-team")
-	as := fs.String("as", "", "the sign-in subject of a person already in the workspace")
+	as := fs.String("as", "", "the sign-in subject of an owner of the workspace")
 	name := fs.String("name", "", "the new member's name")
 	kind := fs.String("kind", "person", "person or agent")
 	subject := fs.String("subject", "", "the new member's sign-in subject (optional for a person)")
-	approver := fs.Bool("approver", false, "this person may approve or reject what agents propose")
-	if err := fs.Parse(args); err != nil {
+	role := fs.String("role", "", "for a person: viewer, member, approver or owner")
+	projects := fs.String("projects", "", projectsHelp)
+	if err := parse(fs, args); err != nil {
 		return err
 	}
-	if *workspace == "" || *as == "" || *name == "" {
-		return errors.New("give --workspace, --as and --name")
+	if *workspace == "" || *as == "" || *name == "" || *projects == "" {
+		return errors.New("give --workspace, --as, --name and --projects")
+	}
+	if *kind == string(domain.Person) && *role == "" {
+		return errors.New("give --role: viewer, member, approver or owner")
 	}
 	store, err := openStore(ctx)
 	if err != nil {
@@ -376,16 +383,113 @@ func addMember(ctx context.Context, args []string) error {
 	}
 	defer store.Close()
 	svc := app.New(store, nil)
-	actor, err := svc.ActorIn(ctx, domain.Identity{Subject: *as}, *workspace)
+	actor, err := svc.ActorNamed(ctx, *as, *workspace)
 	if err != nil {
 		return err
 	}
-	m, err := svc.AddMember(ctx, actor, domain.MemberKind(*kind), *name, *subject, *approver)
+	in := app.NewMember{Kind: domain.MemberKind(*kind), Name: *name, Subject: *subject, Role: domain.Role(*role)}
+	in.AllProjects, in.Projects = projectList(*projects)
+	m, err := svc.AddMember(ctx, actor, in)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("added %s %s to %s\n", m.Kind, m.Name, actor.Workspace.Slug)
+	fmt.Printf("added %s %s to %s: %s\n", m.Kind, m.Name, actor.Workspace.Slug, access(m))
 	return nil
+}
+
+const projectsHelp = "the keys of the projects they can open, such as CHK,PAY, or all"
+
+// parse reads a command's options and refuses anything left over: a value
+// with a space in it and no quotes would otherwise be cut short in silence.
+func parse(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("%q belongs to no option; put quotes around a value that has a space in it", fs.Arg(0))
+	}
+	return nil
+}
+
+func projectList(s string) (all bool, keys []string) {
+	if strings.EqualFold(strings.TrimSpace(s), "all") {
+		return true, nil
+	}
+	return false, strings.Split(s, ",")
+}
+
+func access(m domain.Member) string {
+	what := string(m.Role)
+	if m.Kind == domain.Agent {
+		what = "an agent"
+	}
+	if m.EndedAt != nil {
+		return "access ended"
+	}
+	if m.AllProjects {
+		return what + ", opens every project"
+	}
+	return what + ", opens " + strings.Join(m.Projects, ", ")
+}
+
+// setAccess changes what a member may do and open. For people the People
+// page does the same.
+func setAccess(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("set-access", flag.ContinueOnError)
+	workspace := fs.String("workspace", "", "the workspace's address, such as checkout-team")
+	as := fs.String("as", "", "the sign-in subject of an owner of the workspace")
+	name := fs.String("name", "", "the name of the person or agent to change")
+	role := fs.String("role", "", "for a person: viewer, member, approver or owner")
+	projects := fs.String("projects", "", projectsHelp)
+	end := fs.Bool("end", false, "end their access; their name stays in history")
+	restore := fs.Bool("restore", false, "give back access that was ended, as it was")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if *workspace == "" || *as == "" || *name == "" {
+		return errors.New("give --workspace, --as and --name")
+	}
+	var c app.AccessChange
+	switch {
+	case *end && *restore, (*end || *restore) && (*role != "" || *projects != ""):
+		return errors.New("give --end or --restore alone, or --role and --projects")
+	case *end || *restore:
+		c.Ended = end
+	case *role == "" && *projects == "":
+		return errors.New("give --role, --projects, --end or --restore")
+	}
+	if *role != "" {
+		c.Role = (*domain.Role)(role)
+	}
+	if *projects != "" {
+		all, keys := projectList(*projects)
+		c.AllProjects, c.Projects = &all, keys
+	}
+	store, err := openStore(ctx)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	svc := app.New(store, nil)
+	actor, err := svc.ActorNamed(ctx, *as, *workspace)
+	if err != nil {
+		return err
+	}
+	people, err := svc.People(ctx, actor)
+	if err != nil {
+		return err
+	}
+	for _, p := range people {
+		if strings.EqualFold(p.Name, *name) {
+			m, err := svc.ChangeAccess(ctx, actor, p.ID, p.Version, c)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("%s in %s: %s\n", m.Name, actor.Workspace.Slug, access(m))
+			return nil
+		}
+	}
+	return fmt.Errorf("nobody in %s is called %q", actor.Workspace.Slug, *name)
 }
 
 // githubSecret reads the secret GitHub signs with from a file, so that it is
@@ -428,15 +532,15 @@ func githubSecret(path string) ([]byte, error) {
 }
 
 // linkRepository names the repository whose pull requests count for a
-// project, until there is a screen for it. It acts as an existing member,
+// project, until there is a screen for it. It acts as an owner,
 // named by --as, and prints the address to give GitHub.
 func linkRepository(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("link-repository", flag.ContinueOnError)
 	workspace := fs.String("workspace", "", "the workspace's address, such as checkout-team")
-	as := fs.String("as", "", "the sign-in subject of a person already in the workspace")
+	as := fs.String("as", "", "the sign-in subject of an owner of the workspace")
 	project := fs.String("project", "", "the project's key, such as CHK")
 	repository := fs.String("repository", "", "the repository as owner/name; leave empty to unlink")
-	if err := fs.Parse(args); err != nil {
+	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if *workspace == "" || *as == "" || *project == "" {
@@ -448,7 +552,7 @@ func linkRepository(ctx context.Context, args []string) error {
 	}
 	defer store.Close()
 	svc := app.New(store, nil)
-	actor, err := svc.ActorIn(ctx, domain.Identity{Subject: *as}, *workspace)
+	actor, err := svc.ActorNamed(ctx, *as, *workspace)
 	if err != nil {
 		return err
 	}
@@ -476,8 +580,8 @@ func linkRepository(ctx context.Context, args []string) error {
 func webhookSecret(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("webhook-secret", flag.ContinueOnError)
 	workspace := fs.String("workspace", "", "the workspace's address, such as checkout-team")
-	as := fs.String("as", "", "the sign-in subject of a person in the workspace")
-	if err := fs.Parse(args); err != nil {
+	as := fs.String("as", "", "the sign-in subject of an owner of the workspace")
+	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if *workspace == "" || *as == "" {
@@ -495,8 +599,11 @@ func webhookSecret(ctx context.Context, args []string) error {
 		return err
 	}
 	defer store.Close()
-	actor, err := app.New(store, nil).ActorIn(ctx, domain.Identity{Subject: *as}, *workspace)
+	actor, err := app.New(store, nil).ActorNamed(ctx, *as, *workspace)
 	if err != nil {
+		return err
+	}
+	if err := actor.MustOwn(); err != nil {
 		return err
 	}
 	fmt.Printf("%s\n", github.WorkspaceSecret(server, actor.Workspace.ID))
@@ -508,8 +615,8 @@ func webhookSecret(ctx context.Context, args []string) error {
 func gateReport(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("gate-report", flag.ContinueOnError)
 	workspace := fs.String("workspace", "", "the workspace's address, such as checkout-team")
-	as := fs.String("as", "", "the sign-in subject of a person in the workspace")
-	if err := fs.Parse(args); err != nil {
+	as := fs.String("as", "", "the sign-in subject of an owner of the workspace")
+	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if *workspace == "" || *as == "" {
@@ -521,7 +628,7 @@ func gateReport(ctx context.Context, args []string) error {
 	}
 	defer store.Close()
 	svc := app.New(store, nil)
-	actor, err := svc.ActorIn(ctx, domain.Identity{Subject: *as}, *workspace)
+	actor, err := svc.ActorNamed(ctx, *as, *workspace)
 	if err != nil {
 		return err
 	}

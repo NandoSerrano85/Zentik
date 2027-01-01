@@ -268,6 +268,9 @@ sign-in was not: nobody is in the realm yet.
    password reset by email.
 4. Follow "The first sign-in on a new deployment" in
    [web/README.md](../web/README.md).
+5. To let somebody into a team: they sign in, Zentik shows them their sign-in
+   identifier, and they send it to an owner of the workspace, who adds them
+   on the People page with a role and projects.
 
 ## Not proved, and known limits
 
@@ -329,6 +332,23 @@ sign-in was not: nobody is in the realm yet.
   first deployment was started by hand in order. On a later one it waits
   for prepare, as above. A tracker already running when a migration is
   applied goes on running: a migration must leave what it reads in place.
+  The tracker from before roles was run on a database with migration 0004:
+  it signs people in, reads, edits and comments, and serves agents, as
+  before. It cannot make a workspace or add a member there, and a member or
+  approver cannot add a project; each is answered with an error. That lasts
+  from when prepare has run until the new tracker answers. Move the web app last: its People page needs the new tracker.
+  Going back to the older tracker later means the same limits for as long as
+  it runs, and one more: it ends run-out claims in the name of whoever asks,
+  so while one waits to be ended a viewer's requests are answered with an
+  error, reading too, until somebody who may write asks. What a viewer may
+  not write is still refused by the database. Prepare prints who became the
+  owner of each workspace that was there; read it before moving the tracker.
+  Everybody who had an identifier is taken to have signed in with it. If the
+  owner it names has one that was typed wrong, nobody can come in as them.
+  Then make somebody else an owner from the command line, in that owner's
+  name: `tracker set-access --workspace <address> --as <the identifier it has>
+  --name <somebody who can sign in> --role owner --projects all`. The new
+  owner can end the other's access on the People page.
 - **Backups and upgrades** of either database, and of Keycloak, are the
   platform's and the owner's. Nothing here does them.
 - **Agents and GitHub** are not connected by this: see "Settings".

@@ -105,6 +105,27 @@ Deleting, changing permissions and reading other workspaces are not tools at all
 
 Issue text is treated as untrusted. An instruction hidden in a description can, at worst, make an agent propose something a person then sees.
 
+## People, roles and projects
+
+Added by the owner on 30 December 2026. A person has one role in a workspace.
+
+| Role | Can do |
+| --- | --- |
+| Viewer | Read |
+| Member | Also write and edit issues, comment, answer an agent and take an issue back from it |
+| Approver | Also approve or reject what agents propose |
+| Owner | Also manage people, projects and GitHub. Opens every project |
+
+- **Projects:** a person opens every project, or the ones an owner chose. An agent has no role and is held to projects in the same way.
+- **What is hidden is not named:** not in the list, find, "Needs you", blockers or history, and not in an answer to an agent. An issue that waits on hidden work says that it waits, and not on what.
+- **Approving** takes a person who can open every project the change touches.
+- **Nobody is removed.** Access ends and can be given back, and history keeps the name. Every change of access is itself in a history that cannot be edited.
+- **A workspace always has an owner** who has signed in. The last one can neither leave nor step down.
+- **A sign-in identifier typed wrong** can be put right by an owner until that person first opens the workspace. After that it is theirs for good.
+- **The database holds these rules.** A query that forgets them reads nothing it should not, and a write that forgets them is refused.
+
+The sign-in itself is made at the sign-in provider. Inviting somebody by email, groups of people and roles made to order are left out.
+
 ## MCP server: port to Go
 
 [The Python server](https://github.com/NandoSerrano85/permission-aware-MCP-server) is ported to Go first with no change in behavior, then extended for the tracker. Both backend services are then in one language, and the server installs as a single binary.
@@ -161,7 +182,9 @@ Agents have one way in, and it goes through the MCP server.
 
 | Table | Holds | Rule the database enforces |
 | --- | --- | --- |
-| `workspaces`, `members` | Teams, and who belongs | Row-level security on every table below |
+| `workspaces`, `members` | Teams, who belongs and their role | Row-level security on every table below; at least one owner who has signed in; read only by those inside |
+| `project_access` | Which projects somebody opens, when it is not all | A hidden project's rows are not returned, whatever asks |
+| `member_events` | Every change of access: who, whose, old and new value | Rows can be added, never edited |
 | `projects` | Name, key, linked repository | Key unique in a workspace |
 | `issues` | Title, description, criteria, status, priority, assignee, version | Status is one of the five |
 | `blockers` | Which issue waits on which | No issue blocks itself |

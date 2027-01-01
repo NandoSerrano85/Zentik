@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
+import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 
 import { initials } from "@/lib/format";
 import type { Line } from "@/lib/history";
@@ -8,7 +9,7 @@ import type { Member } from "@/lib/types";
 
 // People are round outlines, agents are filled squares, and work nobody
 // holds is a dashed empty square. They can be told apart in black and white.
-export function Mark({ member }: { member: Member | undefined }) {
+export function Mark({ member }: { member: Pick<Member, "name" | "kind"> | undefined }) {
   if (!member) return <span className="mk open" aria-hidden="true" />;
   return (
     <span className={`mk ${member.kind}`} aria-hidden="true">
@@ -80,4 +81,57 @@ export function useNow(): Date | null {
     return () => clearInterval(tick);
   }, []);
   return now;
+}
+
+// What a form carries while it holds something somebody typed, and whether
+// one on the screen does. Nothing takes such a form away by itself.
+export const begun = (yes: unknown) => (yes ? "" : undefined);
+export const holdsText = () => document.querySelector(".detail [data-begun]") !== null;
+
+// Moving between panes. The address changes at once, nothing is fetched
+// before the pane shows, and the keyboard follows once the pane asked for is
+// the one on screen. Any other change of address leaves the request waiting.
+export function useGo(): (path: string, focus: string) => void {
+  const pathname = usePathname();
+  const focusOn = (what: string) => (document.querySelector<HTMLElement>(what) ?? document.querySelector<HTMLElement>(".list .row"))?.focus();
+  const focusAfter = useRef<{ path: string; focus: string } | null>(null);
+  useEffect(() => {
+    const want = focusAfter.current;
+    if (!want || want.path !== pathname) return;
+    focusAfter.current = null;
+    focusOn(want.focus);
+  }, [pathname]);
+  // A page answers presses a moment before the router watches the address. An
+  // address changed in between is one nothing follows: it would read right and
+  // show the wrong pane. So the first change waits until the router is there,
+  // which is once every effect of the first paint has run.
+  const ready = useRef(false);
+  const held = useRef("");
+  useEffect(() => {
+    const t = setTimeout(() => {
+      ready.current = true;
+      if (held.current) window.history.pushState(null, "", held.current);
+      held.current = "";
+    });
+    return () => clearTimeout(t);
+  }, []);
+  return useCallback((path: string, focus: string) => {
+    // Already there: the address will not change, and nothing would follow.
+    if (!held.current && window.location.pathname === path) return focusOn(focus);
+    focusAfter.current = { path, focus };
+    if (ready.current) window.history.pushState(null, "", path);
+    else held.current = path;
+  }, []);
+}
+
+// Arrow keys walk the rows of a list; Home and End jump.
+export function walkRows(e: KeyboardEvent<HTMLElement>) {
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) || e.altKey || e.ctrlKey || e.metaKey) return;
+  const stops = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(".row"));
+  const at = stops.indexOf(document.activeElement as HTMLElement);
+  if (at < 0) return;
+  const to = e.key === "Home" ? 0 : e.key === "End" ? stops.length - 1 : at + (e.key === "ArrowDown" ? 1 : -1);
+  if (to < 0 || to >= stops.length) return;
+  e.preventDefault();
+  stops[to]!.focus();
 }

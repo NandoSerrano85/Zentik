@@ -6,7 +6,7 @@ import { api, messageOf } from "@/lib/client";
 import { plural } from "@/lib/format";
 import type { ImportNote, ImportResult } from "@/lib/types";
 
-import { StopIcon } from "./bits";
+import { StopIcon, begun } from "./bits";
 
 const MAX_BYTES = 20 * 1024 * 1024;
 
@@ -15,26 +15,27 @@ const MAX_BYTES = 20 * 1024 * 1024;
 export function ImportPane(p: { apiPath: string; projectName: string; onImported: () => void; onOpen: (key: string) => void; onBack: () => void }) {
   const file = useRef<HTMLInputElement>(null);
   const [err, setErr] = useState("");
+  const [chosen, setChosen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ImportResult | null>(null);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
-    const chosen = file.current?.files?.[0];
-    if (!chosen) {
+    const csv = file.current?.files?.[0];
+    if (!csv) {
       setErr("Choose the CSV file you exported from Jira.");
       file.current?.focus();
       return;
     }
-    if (chosen.size > MAX_BYTES) {
+    if (csv.size > MAX_BYTES) {
       setErr("That file is larger than 20 MB. Export fewer issues at a time.");
       return;
     }
     setBusy(true);
     setErr("");
     try {
-      const done = await api<ImportResult>("POST", p.apiPath, await chosen.text(), "text/csv");
+      const done = await api<ImportResult>("POST", p.apiPath, await csv.text(), "text/csv");
       setResult(done);
       p.onImported();
       requestAnimationFrame(() => document.getElementById("import-result")?.focus());
@@ -57,7 +58,7 @@ export function ImportPane(p: { apiPath: string; projectName: string; onImported
         Statuses and priorities are matched to Zentik&rsquo;s. Dates, labels, comments and sprints are not brought over. A file imported twice adds nothing the second time.
       </p>
 
-      <form onSubmit={submit} noValidate>
+      <form onSubmit={submit} noValidate data-begun={begun(chosen || result)}>
         <div className="field">
           <label htmlFor="csv">CSV file</label>
           <input
@@ -67,7 +68,7 @@ export function ImportPane(p: { apiPath: string; projectName: string; onImported
             accept=".csv,text/csv"
             className="input"
             style={{ paddingTop: 9, height: "auto", minHeight: 44 }}
-            onChange={() => setErr("")}
+            onChange={(e) => (setChosen(!!e.target.files?.length), setErr(""))}
             aria-invalid={err ? true : undefined}
             aria-describedby={err ? "csv-err" : undefined}
           />

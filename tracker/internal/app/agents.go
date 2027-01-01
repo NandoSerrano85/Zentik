@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,9 +30,10 @@ func (s *Service) AgentBySubject(ctx context.Context, subject string) (AgentActo
 	if err != nil {
 		return AgentActor{}, err
 	}
-	// The database allows an agent's subject in one workspace only. More
-	// than one row means it is a person's, or the rule was lifted.
-	if len(ms) != 1 || ms[0].Member.Kind != domain.Agent {
+	// The database allows an agent's subject in one workspace only. That
+	// somebody named it as a person in another changes nothing here.
+	ms = slices.DeleteFunc(ms, func(m ports.Membership) bool { return m.Member.Kind != domain.Agent })
+	if len(ms) != 1 {
 		return AgentActor{}, domain.NotFoundf(unknownAgent)
 	}
 	return AgentActor{Workspace: ms[0].Workspace, Member: ms[0].Member}, nil
@@ -48,8 +50,29 @@ func (s *Service) AgentBySubject(ctx context.Context, subject string) (AgentActo
 // claim. Renewing locks the claim; done first, it would hold the claim
 // while the request went on to lock the issue, the other way round, and
 // the two would deadlock. Done last, nothing is asked for after it.
+//
+// This is for what only reads. agentWrites holds the agent's row besides.
 func (s *Service) inAgent(ctx context.Context, a AgentActor, fn func(ports.Tx) error) error {
+	return s.asAgent(ctx, a, ports.Tx.IsHere, fn)
+}
+
+// agentWrites is inAgent for something an agent changes. The agent's own row
+// comes before all else. While it is held nobody can end the agent's access
+// or take a project from it, so what it could open when the request began,
+// it can open when the request writes. One request holds it at a time: an
+// owner who wants it stands in the same line, and a busy agent cannot keep
+// them waiting.
+func (s *Service) agentWrites(ctx context.Context, a AgentActor, fn func(ports.Tx) error) error {
+	return s.asAgent(ctx, a, ports.Tx.StandsStill, fn)
+}
+
+func (s *Service) asAgent(ctx context.Context, a AgentActor, here func(ports.Tx, string) (bool, error), fn func(ports.Tx) error) error {
 	return s.store.InWorkspace(ctx, a.Workspace.ID, a.Member.Subject, func(tx ports.Tx) error {
+		if stands, err := here(tx, a.Member.ID); err != nil {
+			return err
+		} else if !stands {
+			return domain.NotFoundf(unknownAgent)
+		}
 		if err := s.endRunOutClaims(tx); err != nil {
 			return err
 		}
@@ -68,6 +91,7 @@ func (s *Service) AgentWorkspace(ctx context.Context, a AgentActor) (WorkspaceVi
 		if v.Members, err = tx.Members(); err != nil {
 			return err
 		}
+		v.Me = asListed(v.Members, v.Me)
 		v.Projects, err = tx.Projects()
 		return err
 	})
@@ -148,7 +172,7 @@ func (s *Service) IssueForAgent(ctx context.Context, a AgentActor, key string) (
 // a time and only the first finds it Ready.
 func (s *Service) Claim(ctx context.Context, a AgentActor, key string) (IssueView, error) {
 	var view IssueView
-	err := s.inAgent(ctx, a, func(tx ports.Tx) error {
+	err := s.agentWrites(ctx, a, func(tx ports.Tx) error {
 		issue, err := issueByKey(tx, key, true)
 		if err != nil {
 			return err
@@ -167,11 +191,14 @@ func (s *Service) Claim(ctx context.Context, a AgentActor, key string) (IssueVie
 		if err != nil {
 			return err
 		}
-		blockers, err := tx.Blockers(issue.ID)
+		blockers, hidden, err := tx.Blockers(issue.ID)
 		if err != nil {
 			return err
 		}
 		open := IssueView{Blockers: blockers}.OpenBlockers()
+		if hidden > 0 {
+			open = append(open, "work in a project you cannot open")
+		}
 		switch {
 		case existing != nil:
 			return domain.Conflictf("", "Another agent already holds %s. Choose another issue.", issue.Key())
@@ -210,9 +237,9 @@ func (s *Service) Claim(ctx context.Context, a AgentActor, key string) (IssueVie
 	return view, err
 }
 
-// own loads and locks an issue this agent holds. An issue it does not hold
+// held loads and locks an issue this agent holds. An issue it does not hold
 // is refused: an agent acts on its own issue only.
-func own(tx ports.Tx, a AgentActor, key string) (domain.Issue, *domain.Claim, error) {
+func held(tx ports.Tx, a AgentActor, key string) (domain.Issue, *domain.Claim, error) {
 	issue, err := issueByKey(tx, key, true)
 	if err != nil {
 		return issue, nil, err
@@ -230,8 +257,8 @@ func own(tx ports.Tx, a AgentActor, key string) (domain.Issue, *domain.Claim, er
 // Release gives an agent's issue back to the queue.
 func (s *Service) Release(ctx context.Context, a AgentActor, key string) (IssueView, error) {
 	var view IssueView
-	err := s.inAgent(ctx, a, func(tx ports.Tx) error {
-		issue, _, err := own(tx, a, key)
+	err := s.agentWrites(ctx, a, func(tx ports.Tx) error {
+		issue, _, err := held(tx, a, key)
 		if err != nil {
 			return err
 		}
@@ -266,8 +293,8 @@ func (s *Service) CommentAsAgent(ctx context.Context, a AgentActor, key, text st
 		return IssueView{}, err
 	}
 	var view IssueView
-	err = s.inAgent(ctx, a, func(tx ports.Tx) error {
-		issue, _, err := own(tx, a, key)
+	err = s.agentWrites(ctx, a, func(tx ports.Tx) error {
+		issue, _, err := held(tx, a, key)
 		if err != nil {
 			return err
 		}
@@ -289,8 +316,8 @@ func (s *Service) SubmitForReview(ctx context.Context, a AgentActor, key, pullRe
 		return IssueView{}, err
 	}
 	var view IssueView
-	err = s.inAgent(ctx, a, func(tx ports.Tx) error {
-		issue, claim, err := own(tx, a, key)
+	err = s.agentWrites(ctx, a, func(tx ports.Tx) error {
+		issue, claim, err := held(tx, a, key)
 		if err != nil {
 			return err
 		}
@@ -348,8 +375,8 @@ func (s *Service) Ask(ctx context.Context, a AgentActor, key, question string) (
 		return IssueView{}, err
 	}
 	var view IssueView
-	err = s.inAgent(ctx, a, func(tx ports.Tx) error {
-		issue, claim, err := own(tx, a, key)
+	err = s.agentWrites(ctx, a, func(tx ports.Tx) error {
+		issue, claim, err := held(tx, a, key)
 		if err != nil {
 			return err
 		}
@@ -390,12 +417,24 @@ func (s *Service) ApplyApproved(ctx context.Context, a AgentActor, approver doma
 	}
 	var by *domain.Member
 	for _, m := range ms {
-		if m.Workspace.ID == a.Workspace.ID && m.Member.Kind == domain.Person && m.Member.Approver {
+		if m.Workspace.ID == a.Workspace.ID && m.Member.Kind == domain.Person && m.Member.Role.Approves() {
 			by = &m.Member
 		}
 	}
 	if by == nil {
 		return IssueView{}, domain.Forbiddenf(noApprover)
+	}
+	if err := s.arrive(ctx, &ports.Membership{Workspace: a.Workspace, Member: *by}); err != nil {
+		return IssueView{}, err
+	}
+	// One that was written is found also after the agent lost the project:
+	// it is looked for as the approver, to whom the database shows it if they
+	// can open the issue. Otherwise an approval whose answer was lost would
+	// read as refused.
+	if err := s.store.InWorkspace(ctx, a.Workspace.ID, approver.Subject, func(tx ports.Tx) error {
+		return alreadyApplied(tx, p.ProposalID)
+	}); err != nil {
+		return IssueView{}, err
 	}
 	var view IssueView
 	err = s.store.InWorkspaceApproved(ctx, a.Workspace.ID, a.Member.Subject, by.ID, func(tx ports.Tx) error {
@@ -404,19 +443,20 @@ func (s *Service) ApplyApproved(ctx context.Context, a AgentActor, approver doma
 		if err := s.endRunOutClaims(tx); err != nil {
 			return err
 		}
-		// Asked first: a proposal sent twice must hear "already applied", not
+		// An approver decides only where they can look. Said before anything
+		// about the proposal is, because what is said names an issue.
+		if err := opensAll(tx, by.ID, p); err != nil {
+			return err
+		}
+		// Asked next: a proposal sent twice must hear "already applied", not
 		// "void" because the fields now read as it left them. The lock makes
 		// that true when the two arrive together: the second waits here for
 		// the first to finish, and then finds its event.
 		if err := tx.LockProposal(p.ProposalID); err != nil {
 			return err
 		}
-		if applied, err := tx.ProposalApplied(p.ProposalID); err != nil {
+		if err := alreadyApplied(tx, p.ProposalID); err != nil {
 			return err
-		} else if applied != nil {
-			refused := domain.Conflictf("proposal_id", "That proposal has already been applied. Nothing was written this time.")
-			refused.Applied = applied
-			return refused
 		}
 		if err := p.OnlyWhatItsKindTakes(); err != nil {
 			return err
@@ -445,6 +485,64 @@ func (s *Service) ApplyApproved(ctx context.Context, a AgentActor, approver doma
 		return err
 	})
 	return view, err
+}
+
+const approversOnly = "Only an approver decides what agents propose. An owner of the workspace can change your role."
+
+// ProposalWritten finds what a proposal wrote, or nil. It is asked as the
+// approver, in nobody else's name, so it works also when the agent that
+// proposed has lost its access. One written in a project they cannot open
+// reads as not written.
+func (s *Service) ProposalWritten(ctx context.Context, a Actor, proposalID string) (applied *domain.Applied, err error) {
+	if !a.Member.Role.Approves() {
+		return nil, domain.Forbiddenf(approversOnly)
+	}
+	if !domain.ValidProposalID(proposalID) {
+		return nil, domain.Invalidf("proposal_id", "Name the proposal this change comes from.")
+	}
+	err = s.in(ctx, a, func(tx ports.Tx) error {
+		applied, err = tx.ProposalApplied(proposalID)
+		return err
+	})
+	return applied, err
+}
+
+// alreadyApplied refuses a proposal that was written, and says by whose
+// approval.
+func alreadyApplied(tx ports.Tx, proposalID string) error {
+	applied, err := tx.ProposalApplied(proposalID)
+	if err != nil || applied == nil {
+		return err
+	}
+	refused := domain.Conflictf("proposal_id", "That proposal has already been applied. Nothing was written this time.")
+	refused.Applied = applied
+	return refused
+}
+
+// opensAll refuses an approver who cannot open every project the change is
+// in. A link between two issues may be in two.
+func opensAll(tx ports.Tx, approverID string, p domain.Proposed) error {
+	projects := []string{strings.ToUpper(strings.TrimSpace(p.Project))}
+	for _, key := range []string{p.Issue, p.Blocker} {
+		project, _, _ := domain.ParseIssueKey(key)
+		projects = append(projects, project)
+	}
+	members, err := tx.Members()
+	if err != nil {
+		return err
+	}
+	for _, m := range members {
+		if m.ID != approverID {
+			continue
+		}
+		for _, project := range projects {
+			if project != "" && !m.Opens(project) {
+				return domain.Forbiddenf(noApprover)
+			}
+		}
+		return nil
+	}
+	return domain.Forbiddenf(noApprover)
 }
 
 func (s *Service) applyCreate(tx ports.Tx, a AgentActor, p domain.Proposed, event *domain.Event) (domain.Issue, error) {
@@ -527,7 +625,7 @@ func (s *Service) applyFields(tx ports.Tx, p domain.Proposed, event *domain.Even
 			if e.AssigneeID == nil || *e.AssigneeID != issue.AssigneeID {
 				return issue, domain.VoidError("assignee")
 			}
-			if err := checkAssignee(tx, *p.AssigneeID); err != nil {
+			if err := checkAssignee(tx, *p.AssigneeID, issue.ProjectKey); err != nil {
 				return issue, err
 			}
 			patch.AssigneeID = p.AssigneeID

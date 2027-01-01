@@ -73,6 +73,9 @@ type PullLink struct {
 type IssueRow struct {
 	Issue     domain.Issue // Description and Criteria are left empty
 	BlockedBy []string     // keys of blockers that are not Done
+	// HiddenBlockers counts the blockers that are not Done and are in a
+	// project the one asking cannot open. Nothing else is said of them.
+	HiddenBlockers int
 	// ClaimedBy is the agent holding the issue, or "". Waiting is set while
 	// that agent waits for a person to answer its question.
 	ClaimedBy string
@@ -106,8 +109,38 @@ type ListFilter struct {
 }
 
 type Tx interface {
+	// Members lists everybody, those whose access ended among them, because
+	// history names them. The projects on each are those the one asking can
+	// open too.
 	Members() ([]domain.Member, error)
+	// LockMember holds one member's row to change it. It waits for another
+	// change to them, and for whatever an agent is doing at the moment. Call
+	// it before any issue is held.
+	LockMember(id string) error
+	// IsHere reports whether a member's access stands at this moment.
+	IsHere(id string) (bool, error)
+	// StandsStill is IsHere, and keeps it so until the transaction ends. One
+	// transaction at a time has a member stand still, and those who want the
+	// same row have it in the order they came. Call it before any issue is
+	// held.
+	StandsStill(id string) (bool, error)
+	// HasWritten reports whether anything in the workspace carries a member's
+	// name as the one who wrote or approved it.
+	HasWritten(id string) (bool, error)
+	// SignIn records that a member opened the workspace for the first time.
+	// It reports false when there was nothing to record.
+	SignIn(m domain.Member, now time.Time) (bool, error)
+	// InsertMember stores a member and the projects they open.
 	InsertMember(m domain.Member) (domain.Member, error)
+	// UpdateAccess stores a member's sign-in, role, projects and whether
+	// their access has ended. m.Version is one more than what was read, and
+	// nothing is stored when the member has changed since.
+	UpdateAccess(m domain.Member) error
+	InsertAccessEvent(e domain.AccessEvent) error
+	// AccessEvents lists the changes to one member's access, newest first:
+	// at most limit of them, from before the one numbered before, or from the
+	// newest when that is 0.
+	AccessEvents(memberID string, before, limit int) ([]domain.AccessEvent, error)
 
 	Projects() ([]domain.Project, error)
 	ProjectByKey(key string) (domain.Project, error)
@@ -119,12 +152,16 @@ type Tx interface {
 	// IssueByKey loads one issue. With lock set, the row is held until the
 	// transaction ends, so a check and the write after it cannot be split.
 	IssueByKey(projectKey string, number int, lock bool) (domain.Issue, error)
+	// IssueByID is IssueByKey for a caller that has the id, with the lock.
+	IssueByID(id string) (domain.Issue, error)
 	UpdateIssue(i domain.Issue) error
 	ListIssues(projectID string, f ListFilter) ([]IssueRow, error)
 	CountIssues(projectID, query string) (map[domain.Status]int, error)
 	ImportedIssues(projectID string) (map[string]int, error)
 
-	Blockers(issueID string) ([]BlockerRef, error)
+	// Blockers lists the blockers the one asking can open, and counts the
+	// others that are not Done.
+	Blockers(issueID string) (seen []BlockerRef, hidden int, err error)
 	AddBlocker(issueID, blockedByID string) (added bool, err error)
 	RemoveBlocker(issueID, blockedByID string) (removed bool, err error)
 	// LockBlockers holds the workspace's blocker links until the transaction
@@ -157,10 +194,16 @@ type Tx interface {
 	// out is not undone by coming back.
 	RenewClaim(agentID string, now, until time.Time) error
 	// RunOutClaims lists the claims whose time has passed, in a fixed order.
+	// Only issues the one asking can open are among them.
 	RunOutClaims(now time.Time) ([]RunOut, error)
-	// EndClaimIfRunOut removes the claim on an issue if its time has still
+	// EndingClaims runs fn as the end of claims that ran out, and as nobody's
+	// doing: the one whose request noticed may be somebody who only reads.
+	// The database lets fn end a claim that is over by now, return its issue to Ready and say so
+	// in history, and refuses anything else it tries to write.
+	EndingClaims(now time.Time, fn func() error) error
+	// LockRunOutClaim holds the claim on an issue if its time has still
 	// passed, and reports whether it did. Call it with the issue locked.
-	EndClaimIfRunOut(issueID string, now time.Time) (bool, error)
+	LockRunOutClaim(issueID string, now time.Time) (bool, error)
 
 	// LockProposal makes this transaction the only one applying this
 	// proposal until it ends. Taken before anything is read, so that the same

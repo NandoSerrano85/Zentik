@@ -2,19 +2,22 @@
 
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { signOut } from "@/app/actions";
+import { anyOf, holdersFor, mayEdit, mayOwn, owners, projectOf, roleOf } from "@/lib/access";
 import { ApiError, api, call, messageOf } from "@/lib/client";
 import { placeRow, rowOf } from "@/lib/list";
 import { type Waiting, inboxFault, nextLabel, splitWaiting, waitingItems, waitingPrompt } from "@/lib/proposals";
 import type { Boot, Inbox, Issue, IssueRow, Project, Proposal, Section, Status, Verdict } from "@/lib/types";
 
-import { BackIcon, useNow } from "./bits";
+import { BackIcon, StopIcon, holdsText, useGo, useNow } from "./bits";
 import { ChangePane } from "./ChangePane";
 import { ImportPane } from "./ImportPane";
 import { IssueList } from "./IssueList";
 import { IssuePane, type Patch } from "./IssuePane";
 import { NewIssuePane } from "./NewIssuePane";
+import { ProjectSwitcher } from "./ProjectSwitcher";
 import { WaitingPane } from "./WaitingPane";
 
 type Pane = { kind: "none" } | { kind: "issue"; key: string } | { kind: "change"; id: string } | { kind: "new" } | { kind: "import" };
@@ -26,6 +29,13 @@ function paneOf(pathname: string, base: string): Pane {
   if (/^change\/chg_[A-Za-z0-9_-]{8,40}$/.test(rest)) return { kind: "change", id: rest.slice(7) };
   if (/^[A-Za-z][A-Za-z0-9]{1,9}-[1-9][0-9]{0,8}$/.test(rest)) return { kind: "issue", key: rest.toUpperCase() };
   return { kind: "none" };
+}
+
+// What was taken from the reader while they were writing, and what to do
+// about it once they have read that.
+interface Lost {
+  why: string;
+  goOn: () => void;
 }
 
 interface Props {
@@ -40,7 +50,8 @@ interface Props {
 
 // The whole working surface: a list of work and the open item beside it.
 // Under 760px wide there is one pane at a time.
-export function Workbench({ boot, project, sections: firstSections, asked: firstAsked, issue: firstIssue, missing, inbox: firstInbox }: Props) {
+export function Workbench({ boot: firstBoot, project, sections: firstSections, asked: firstAsked, issue: firstIssue, missing, inbox: firstInbox }: Props) {
+  const [boot, setBoot] = useState(firstBoot);
   const slug = boot.workspace.slug;
   const base = `/w/${slug}/${project.key}`;
   const apiWs = `/workspaces/${encodeURIComponent(slug)}`;
@@ -60,13 +71,17 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
   const [listFault, setListFault] = useState("");
   const [unfold, setUnfold] = useState<Partial<Record<Status, boolean>>>({});
   const [said, setSaid] = useState("");
+  const [lost, setLost] = useState<Lost | null>(null);
   const [inbox, setInbox] = useState(firstInbox);
   const [inboxLoaded, setInboxLoaded] = useState(true);
   // Changes decided on this screen stay readable after they leave the inbox.
   const [decided, setDecided] = useState<Record<string, { proposal: Proposal; verdict: Verdict }>>({});
 
   const members = useMemo(() => new Map(boot.members.map((m) => [m.id, m])), [boot.members]);
-  const hasAgents = boot.members.some((m) => m.kind === "agent");
+  // Agents that are here and can open this project.
+  const hasAgents = boot.members.some((m) => m.kind === "agent" && !m.ended && (m.projects ?? []).includes(project.key));
+  const edits = mayEdit(boot.me);
+  const askAnOwner = `${anyOf(owners(boot.members)) || "An owner"} can change your role.`;
 
   // What the server last told us about each issue, apart from anything the
   // screen is showing ahead of it.
@@ -116,6 +131,42 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
     [apiIssues],
   );
 
+  // lose is for what takes a form away: a role that no longer writes, a
+  // project that closed, a sign-in that ended. If a form holds something, it
+  // stays, with why it cannot be saved over it, until its writer goes on.
+  const lose = useCallback((why: string, goOn: () => void) => {
+    if (holdsText()) setLost((was) => (was?.why === why ? { ...was, goOn } : { why, goOn }));
+    else goOn();
+  }, []);
+  const signedOut = useCallback(() => lose("You are signed out", () => window.location.assign("/sign-in")), [lose]);
+
+  // Who is here and what the reader may do. An owner may have changed either
+  // since the page was opened. Somebody who can no longer open this project
+  // is taken to what they can.
+  const bootSeq = useRef(0);
+  const bootShown = useRef(boot);
+  bootShown.current = boot;
+  const loadBoot = useCallback(async () => {
+    const seq = ++bootSeq.current;
+    const home = () => window.location.assign("/");
+    try {
+      const got = await api<Boot>("GET", apiWs);
+      if (seq !== bootSeq.current) return;
+      if (!got.projects.some((x) => x.key === project.key)) return lose("You can no longer open this project", home);
+      const take = () => {
+        setLost(null);
+        setBoot((was) => (JSON.stringify(was) === JSON.stringify(got) ? was : got));
+      };
+      if (mayEdit(bootShown.current.me) && !mayEdit(got.me)) return lose(`Your role is now ${roleOf(got.me)}`, take);
+      take();
+    } catch (e) {
+      if (seq !== bootSeq.current) return;
+      if (e instanceof ApiError && e.status === 401) signedOut();
+      else if (e instanceof ApiError && (e.status === 403 || e.status === 404)) lose("Your access to this workspace has ended", home);
+      // Otherwise what is shown stays. The list says when nothing answers.
+    }
+  }, [apiWs, lose, project.key, signedOut]);
+
   // What agents proposed. A failure is said in the list; it never reads as
   // "nothing needs you".
   const loadInbox = useCallback(async () => {
@@ -125,12 +176,12 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
       // was last read stays on the screen, under the reason it is not fresh.
       setInbox((was) => (got.fault ? { ...was, fault: got.fault } : got));
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) return window.location.assign("/sign-in");
+      if (e instanceof ApiError && e.status === 401) return signedOut();
       setInbox((was) => ({ ...was, fault: messageOf(e) }));
     } finally {
       setInboxLoaded(true);
     }
-  }, [apiInbox]);
+  }, [apiInbox, signedOut]);
 
   const loadIssue = useCallback(
     async (key: string) => {
@@ -145,12 +196,14 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
           return rest;
         });
       } catch (e) {
-        if (e instanceof ApiError && e.status === 404) setGone((g) => ({ ...g, [key]: true }));
-        else if (e instanceof ApiError && e.status === 401) window.location.assign("/sign-in");
+        // It was here and somebody is writing on it: loadBoot says why.
+        if (e instanceof ApiError && e.status === 404 && saved.current[key] && holdsText()) void loadBoot();
+        else if (e instanceof ApiError && e.status === 404) setGone((g) => ({ ...g, [key]: true }));
+        else if (e instanceof ApiError && e.status === 401) signedOut();
         else setFault({ key, message: messageOf(e) });
       }
     },
-    [apiWs, show],
+    [apiWs, loadBoot, show, signedOut],
   );
 
   // Open issue: fetch it when the address changes, except on first paint,
@@ -188,6 +241,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
   useEffect(() => {
     const refresh = () => {
       if (document.visibilityState !== "visible") return;
+      void loadBoot();
       void loadList(queryRef.current);
       void loadInbox();
       const open = paneOf(window.location.pathname, base);
@@ -199,30 +253,15 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
       clearInterval(tick);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [base, loadInbox, loadIssue, loadList]);
+  }, [base, loadBoot, loadInbox, loadIssue, loadList]);
 
-  // Moving between panes. The address changes at once; nothing is fetched
-  // before the pane shows.
-  const focusAfter = useRef<{ path: string; focus: string } | null>(null);
-  const go = useCallback((path: string, focus: string) => {
-    focusAfter.current = { path, focus };
-    window.history.pushState(null, "", path);
-  }, []);
+  const go = useGo();
   const openIssue = useCallback((key: string) => go(`${base}/${key}`, "#pane-head"), [base, go]);
   const openChange = useCallback((id: string) => go(`${base}/change/${id}`, "#pane-head"), [base, go]);
   const backToList = useCallback(() => {
     const open = paneOf(window.location.pathname, base);
     go(base, open.kind === "issue" ? `[data-key="${open.key}"]` : open.kind === "change" ? `[data-item="${open.id}"]` : ".list .row");
   }, [base, go]);
-
-  // The keyboard follows the pane, once the pane asked for is the one on
-  // screen. Any other change of address leaves the request waiting.
-  useEffect(() => {
-    const want = focusAfter.current;
-    if (!want || want.path !== pathname) return;
-    focusAfter.current = null;
-    (document.querySelector<HTMLElement>(want.focus) ?? document.querySelector<HTMLElement>(".list .row"))?.focus();
-  }, [pathname]);
 
   const open = pane.kind === "issue" ? issues[pane.key] : undefined;
   useEffect(() => {
@@ -233,7 +272,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
   // change shows the result at once, then saves it. Changes to one issue are
   // sent one after another, each built on the version the last one returned.
   const change = useCallback(
-    (key: string, ahead: (i: Issue) => Issue, send: (latest: Issue) => Promise<Issue>, words: string, whenSaved?: (failed: string | null) => void) => {
+    (key: string, ahead: (i: Issue) => Issue, send: (latest: Issue) => Promise<Issue>, words: string, whenSaved?: (failed: string | null) => void, whenRefused?: () => void) => {
       const current = shown.current[key];
       if (!current) return whenSaved?.("This issue is not loaded yet. Try again in a moment.");
       show(ahead(current));
@@ -250,7 +289,12 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
             whenSaved(null);
           }
         } catch (e) {
-          if (e instanceof ApiError && e.status === 401) return window.location.assign("/sign-in");
+          // What was typed is given back first, so that nothing below takes
+          // the page away from under it.
+          if (whenRefused) flushSync(whenRefused);
+          if (e instanceof ApiError && e.status === 401) return signedOut();
+          // Refused for what they may do, or can see: read again what that is.
+          if (e instanceof ApiError && (e.status === 403 || e.status === 404)) void loadBoot();
           setFault({ key, message: messageOf(e) });
           setSaid("");
           whenSaved?.(messageOf(e));
@@ -267,23 +311,27 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
         }
       });
     },
-    [apiWs, loadList, show],
+    [apiWs, loadBoot, loadList, show, signedOut],
   );
 
-  const patch = (key: string) => (fields: Patch, words: string) =>
+  const patch = (key: string) => (fields: Patch, words: string, whenRefused?: () => void) =>
     change(
       key,
       (i) => ({ ...i, ...fields, status_changed_at: fields.status && fields.status !== i.status ? new Date().toISOString() : i.status_changed_at }),
       (latest) => api<Issue>("PATCH", `${apiWs}/issues/${key}`, { version: latest.version, ...fields }),
       words,
+      undefined,
+      whenRefused,
     );
 
-  const comment = (key: string) => (text: string) =>
+  const comment = (key: string) => (text: string, whenRefused: () => void) =>
     change(
       key,
       (i) => ({ ...i, history: [...i.history, { type: "comment", id: `pending-${i.history.length}`, actor_id: boot.me.id, text: text.trim(), at: new Date().toISOString() }] }),
       () => api<Issue>("POST", `${apiWs}/issues/${key}/comments`, { text }),
       "Comment added.",
+      undefined,
+      whenRefused,
     );
 
   // Blockers need the server's answer (it knows the other issue's title and
@@ -298,7 +346,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
         setSaid(method === "PUT" ? `Now blocked by ${other}.` : `No longer waiting on ${other}.`);
         return null;
       } catch (e) {
-        if (e instanceof ApiError && e.status === 404) return `There is no issue ${other} in this workspace. Check the key.`;
+        if (e instanceof ApiError && e.status === 404) return `There is no issue ${other} that you can open. Check the key.`;
         return messageOf(e);
       } finally {
         waiting.current[key] = (waiting.current[key] ?? 1) - 1;
@@ -353,8 +401,8 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
 
   const tellers = useMemo(() => ({ me: boot.me.id, members }), [boot.me.id, members]);
   const { mine: waitingNow, approvers: forApprover } = useMemo(
-    () => splitWaiting(waitingItems(inbox.proposals, sections.flatMap((s) => s.issues), asked), inbox.may_decide),
-    [inbox.proposals, inbox.may_decide, sections, asked],
+    () => splitWaiting(waitingItems(inbox.proposals, sections.flatMap((s) => s.issues), asked), inbox.may_decide, edits),
+    [inbox.proposals, inbox.may_decide, sections, asked, edits],
   );
   const pending = useMemo(() => {
     const by = new Map<string, Proposal[]>();
@@ -377,6 +425,13 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
     void loadList(queryRef.current);
   };
 
+  // The keyboard goes to the reason, once. Leaving the form for something
+  // else is going on.
+  useEffect(() => {
+    if (lost?.why) document.getElementById("lost")?.focus();
+  }, [lost?.why]);
+  useEffect(() => lost?.goOn(), [paneId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const total = sections.reduce((n, s) => n + s.total, 0);
   const selected = pane.kind === "issue" ? pane.key : null;
   const row: IssueRow | null = selected ? sections.flatMap((s) => s.issues).find((i) => i.key === selected) ?? null : null;
@@ -395,19 +450,21 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
         <button type="button" className="back" aria-label="Back to the list" onClick={backToList}>
           <BackIcon />
         </button>
-        <h1>{project.name}</h1>
+        <ProjectSwitcher slug={slug} current={project} projects={boot.projects} mayAdd={mayOwn(boot.me)} />
         <div className="tools">
-          <a
-            className="alt small"
-            href={`${base}/new`}
-            onClick={(e) => {
-              if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-              e.preventDefault();
-              go(`${base}/new`, "#n-title");
-            }}
-          >
-            Write an issue
-          </a>
+          {edits && !lost && (
+            <a
+              className="alt small"
+              href={`${base}/new`}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                e.preventDefault();
+                go(`${base}/new`, "#n-title");
+              }}
+            >
+              Write an issue
+            </a>
+          )}
           <label className="find">
             Find
             <input type="search" name="find" autoComplete="off" spellCheck={false} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="refund, 146, Ana…" />
@@ -426,6 +483,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
           now={now}
           waiting={waitingNow}
           forApprover={forApprover}
+          someoneAsked={!edits && [...asked, ...sections.flatMap((s) => s.issues)].some((r) => r.waiting)}
           inboxFault={inboxFault(inbox, hasAgents)}
           pending={pending}
           tellers={tellers}
@@ -438,18 +496,27 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
           fault={listFault}
           foot={
             <div className="list-foot">
-              <a
-                className="lnk"
-                href={`${base}/import`}
-                onClick={(e) => {
-                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-                  e.preventDefault();
-                  go(`${base}/import`, "#pane-head");
-                }}
-              >
-                Import from Jira
-              </a>
-              <span>Signed in as {boot.me.name.replace(/\.$/, "")}.</span>
+              {edits && !lost && (
+                <a
+                  className="lnk"
+                  href={`${base}/import`}
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                    e.preventDefault();
+                    go(`${base}/import`, "#pane-head");
+                  }}
+                >
+                  Import from Jira
+                </a>
+              )}
+              {mayOwn(boot.me) && (
+                <a className="lnk" href={`/w/${slug}/people?from=${project.key}`}>
+                  People
+                </a>
+              )}
+              <span>
+                Signed in as {boot.me.name.replace(/\.$/, "")}.{!edits && " You can read this project and not change it."}
+              </span>
               <form action={signOut}>
                 <button type="submit" className="lnk">
                   Sign out
@@ -460,6 +527,27 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
         />
 
         <main className="detail" aria-labelledby="pane-head">
+          {lost && (
+            <section className="lost" aria-labelledby="lost">
+              <h2 id="lost" className="sect" tabIndex={-1}>
+                <StopIcon />
+                {lost.why}
+              </h2>
+              <p className="prose">So this cannot be saved. What you wrote is still here. Copy it if you want to keep it, then go on.</p>
+              <div className="actions">
+                <button
+                  type="button"
+                  className="go"
+                  onClick={() => {
+                    lost.goOn();
+                    requestAnimationFrame(() => document.getElementById("pane-head")?.focus());
+                  }}
+                >
+                  Go on without it
+                </button>
+              </div>
+            </section>
+          )}
           {pane.kind === "issue" && (
             <IssuePane
               issue={issues[pane.key] ?? null}
@@ -468,6 +556,8 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
               gone={!!gone[pane.key]}
               me={boot.me}
               members={members}
+              edits={edits}
+              people={holdersFor(boot.members, projectOf(pane.key))}
               hasAgents={hasAgents}
               now={now}
               fault={fault?.key === pane.key ? fault.message : ""}
@@ -497,6 +587,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
               next={nextAfter(pane.id)}
               onDecided={onDecided}
               onRefused={() => {
+                void loadBoot();
                 void loadInbox();
                 void loadList(queryRef.current);
               }}
@@ -504,7 +595,20 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
               onBack={backToList}
             />
           )}
-          {pane.kind === "new" && (
+          {(pane.kind === "new" || pane.kind === "import") && !edits && (
+            <>
+              <h2 id="pane-head" className="head" tabIndex={-1}>
+                You can read this project and not change it
+              </h2>
+              <p className="sub">{pane.kind === "new" ? "Writing an issue" : "Importing issues"} takes the Member role. {askAnOwner}</p>
+              <div className="actions">
+                <button type="button" className="alt" onClick={backToList}>
+                  Back to the list
+                </button>
+              </div>
+            </>
+          )}
+          {pane.kind === "new" && edits && (
             <NewIssuePane
               apiPath={apiIssues}
               hasAgents={hasAgents}
@@ -517,7 +621,7 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
               }}
             />
           )}
-          {pane.kind === "import" && (
+          {pane.kind === "import" && edits && (
             <ImportPane apiPath={`${apiWs}/projects/${project.key}/imports/jira-csv`} projectName={project.name} onImported={() => void loadList(queryRef.current)} onOpen={openIssue} onBack={backToList} />
           )}
           {pane.kind === "none" &&
@@ -528,15 +632,17 @@ export function Workbench({ boot, project, sections: firstSections, asked: first
                 <h2 id="pane-head" className="head" tabIndex={-1}>
                   No issues yet
                 </h2>
-                <p className="sub">Write the first one, or bring your issues over from Jira.</p>
-                <div className="actions">
-                  <button type="button" className="go" onClick={() => go(`${base}/new`, "#n-title")}>
-                    Write an issue
-                  </button>
-                  <button type="button" className="lnk" onClick={() => go(`${base}/import`, "#pane-head")}>
-                    Import from Jira
-                  </button>
-                </div>
+                <p className="sub">{edits ? "Write the first one, or bring your issues over from Jira." : "The ones your team writes will be listed here."}</p>
+                {edits && (
+                  <div className="actions">
+                    <button type="button" className="go" onClick={() => go(`${base}/new`, "#n-title")}>
+                      Write an issue
+                    </button>
+                    <button type="button" className="lnk" onClick={() => go(`${base}/import`, "#pane-head")}>
+                      Import from Jira
+                    </button>
+                  </div>
+                )}
               </>
             ) : (
               <>

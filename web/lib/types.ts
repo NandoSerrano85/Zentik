@@ -3,11 +3,45 @@
 export type Status = "backlog" | "ready" | "in_progress" | "in_review" | "done";
 export type Priority = "urgent" | "high" | "medium" | "low";
 
+export type Role = "viewer" | "member" | "approver" | "owner";
+
 export interface Member {
   id: string;
   name: string;
   kind: "person" | "agent";
   approver?: boolean; // a person who may approve or reject what agents propose
+  role?: Role | null; // null for an agent
+  ended?: boolean; // their access is over; history still names them
+  projects?: string[]; // keys of the projects both they and the reader open
+}
+
+// A change to what somebody may do and open.
+export interface AccessEvent {
+  number: number; // counted from 1 for each person
+  actor_id: string;
+  kind: "added" | "changed" | "ended" | "restored";
+  changes: Change[];
+  at: string;
+}
+
+// A member as an owner sees them. The tracker sends this to owners only.
+export interface Person {
+  id: string;
+  name: string;
+  kind: "person" | "agent";
+  role: Role | null;
+  sign_in: string | null; // what the sign-in provider calls them
+  signed_in: boolean; // they have opened the workspace, so sign_in stays as it is
+  all_projects: boolean;
+  projects: string[]; // the ones they open, when it is not all
+  ended_at: string | null;
+  version: number;
+}
+
+// Changes to one person's access, newest first, a page at a time.
+export interface AccessPage {
+  history: AccessEvent[];
+  more: boolean;
 }
 
 export interface Criterion {
@@ -23,6 +57,7 @@ export interface IssueRow {
   priority: Priority | null;
   assignee_id: string | null;
   blocked_by: string[];
+  hidden_blockers?: number; // open issues it waits on that the reader cannot open
   claimed_by?: string | null; // the agent holding the issue
   waiting?: boolean; // that agent waits for a person to answer its question
   version: number;
@@ -136,6 +171,9 @@ export interface Proposal {
   // A decision that was taken and never settled, because the tracker could
   // not be reached. Only the same decision can be made again.
   unfinished?: "approval" | "rejection";
+  // Why it can no longer be approved, when somebody's access changed while it
+  // waited. It can still be rejected.
+  cannot_be_written?: string;
 }
 
 export interface Inbox {
