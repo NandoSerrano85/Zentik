@@ -114,6 +114,10 @@ type Member struct {
 	SignedIn bool
 	// Version counts the changes to this member's access.
 	Version int
+	// LinkUntil is set while a person waits for a link to be opened, and
+	// cannot sign in until it is. It is when the link stops working, which may
+	// have passed. Only an owner is told.
+	LinkUntil *time.Time
 }
 
 // Opens reports whether this member's access stands and reaches a project.

@@ -4,6 +4,7 @@ package ports
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/NandoSerrano85/Zentik/tracker/internal/domain"
@@ -25,8 +26,12 @@ type Membership struct {
 type Store interface {
 	// Memberships lists the workspaces a signed-in subject belongs to.
 	Memberships(ctx context.Context, subject string) ([]Membership, error)
-	// CreateWorkspace stores a new workspace and its first member together.
-	CreateWorkspace(ctx context.Context, ws domain.Workspace, first domain.Member) (domain.Member, error)
+	// CreateWorkspace stores a new workspace and its first member together,
+	// with whatever also writes, if it is given.
+	CreateWorkspace(ctx context.Context, ws domain.Workspace, first domain.Member, also func(Tx, domain.Member) error) (domain.Member, error)
+	// WorkspaceNamed finds a workspace by its address, and who is in it, for
+	// whoever runs the server. Nobody's request reaches it.
+	WorkspaceNamed(ctx context.Context, slug string) (domain.Workspace, []domain.Member, error)
 	InWorkspace(ctx context.Context, workspaceID, subject string, fn func(Tx) error) error
 	// InWorkspaceApproved is InWorkspace for an agent's change that a person
 	// approved. approverID is that person's member id; the database checks
@@ -37,6 +42,43 @@ type Store interface {
 	// change who holds it and record a pull request, and refuses anything
 	// else it tries to write.
 	InWorkspaceFromGitHub(ctx context.Context, workspaceID string, fn func(Tx) error) error
+
+	// What follows is for somebody nobody knows yet. Each opens the one row
+	// it is given the hash or the id of.
+
+	// SignInKey is what challenges are marked with.
+	SignInKey(ctx context.Context) ([]byte, error)
+	// Passkey is the one with this id, or nil.
+	Passkey(ctx context.Context, credentialID []byte) (*domain.Passkey, error)
+	// StartSession stores a session and how often the passkey was used. It
+	// refuses a challenge that has started one before.
+	StartSession(ctx context.Context, k domain.Passkey, in domain.Session) error
+	// SessionOf is the account whose session this is, or "".
+	SessionOf(ctx context.Context, tokenHash []byte, now time.Time) (account string, err error)
+	EndSession(ctx context.Context, tokenHash []byte, now time.Time) error
+	// Link is the one with this hash and the place it is for, or nil when it
+	// no longer works.
+	Link(ctx context.Context, tokenHash []byte, now time.Time) (*domain.Link, Membership, error)
+	// OpenLink uses a link up, as the account of the passkey, which it stores
+	// when it is a new one, and starts a session. Of several at once, one
+	// succeeds.
+	OpenLink(ctx context.Context, l domain.Link, k domain.Passkey, isNew bool, in domain.Session) error
+}
+
+// Passkeys makes and checks passkeys for the one address people open Zentik
+// at. Its refusals are sentences a person can read.
+type Passkeys interface {
+	Origin() string
+	// CreateOptions and SignInOptions are for the browser to ask a device
+	// with: to make a passkey for an account, and to use one.
+	CreateOptions(challenge []byte, account, label string) (json.RawMessage, error)
+	SignInOptions(challenge []byte) (json.RawMessage, error)
+	// Made checks the answer to the first, and Shown the answer to the
+	// second. fresh is asked whether the challenge was given out here, and
+	// find for the passkey an answer names. Shown returns it with its count as
+	// it is now, and the challenge.
+	Made(answer []byte, account string, fresh func(challenge []byte) error) (domain.Passkey, error)
+	Shown(answer []byte, fresh func(challenge []byte) error, find func(credentialID []byte) (domain.Passkey, error)) (domain.Passkey, []byte, error)
 }
 
 // GateReport is what a workspace's history says about the two things the
@@ -136,6 +178,9 @@ type Tx interface {
 	// their access has ended. m.Version is one more than what was read, and
 	// nothing is stored when the member has changed since.
 	UpdateAccess(m domain.Member) error
+	// InsertLink stores a link. The member has the account it makes from then
+	// on, and history says who made it: the database does both.
+	InsertLink(l domain.Link) error
 	InsertAccessEvent(e domain.AccessEvent) error
 	// AccessEvents lists the changes to one member's access, newest first:
 	// at most limit of them, from before the one numbered before, or from the

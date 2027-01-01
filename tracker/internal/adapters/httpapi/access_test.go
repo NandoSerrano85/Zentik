@@ -24,6 +24,7 @@ var least = map[string]domain.Role{
 	"GET /v1/workspaces/{workspace}/people":                               domain.RoleOwner,
 	"POST /v1/workspaces/{workspace}/people":                              domain.RoleOwner,
 	"PATCH /v1/workspaces/{workspace}/people/{member}":                    domain.RoleOwner,
+	"POST /v1/workspaces/{workspace}/people/{member}/link":                domain.RoleOwner,
 	"GET /v1/workspaces/{workspace}/people/{member}/history":              domain.RoleOwner,
 	"POST /v1/workspaces/{workspace}/projects":                            domain.RoleOwner,
 	"GET /v1/workspaces/{workspace}/projects/{project}/issues":            domain.RoleViewer,

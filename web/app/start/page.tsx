@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 
 import { Front } from "@/components/Front";
 import { mayOwn } from "@/lib/access";
-import { sessionToken, tracker } from "@/lib/server";
+import { passkeySignIn, sessionToken, tracker } from "@/lib/server";
 import type { Boot } from "@/lib/types";
 
 import { SetUpForm } from "./form";
@@ -14,6 +14,8 @@ export default async function Start({ searchParams }: { searchParams: Promise<{ 
   if (!(await sessionToken())) redirect("/sign-in");
   const { workspace, problem } = await searchParams;
   const slug = workspace && /^[a-z0-9-]{3,40}$/.test(workspace) ? workspace : "";
+  // With passkeys a workspace is made by whoever runs the server.
+  if (!slug && passkeySignIn().mode !== "off") redirect("/");
   // Only an owner makes projects. Anybody else goes to what they can open.
   const boot = slug ? await tracker<Boot>(`/workspaces/${slug}`) : null;
   if (boot?.status === 404 || (boot?.data && !mayOwn(boot.data.me))) redirect("/");

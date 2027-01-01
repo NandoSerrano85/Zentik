@@ -32,6 +32,9 @@ type harness struct {
 	handler http.Handler
 	svc     *app.Service
 	store   *postgres.Store
+	// byLink is the same tracker where people sign in with passkeys, and so
+	// join by a link. Who is asking is still taken from the test.
+	byLink http.Handler
 	// mcpSecret is what the MCP server would present. Made afresh for each
 	// test, so no credential is written down anywhere.
 	mcpSecret string
@@ -52,6 +55,20 @@ func newHarness(t *testing.T) *harness { return harnessFor(t, true) }
 // newHarnessWithout is a tracker that was never given the MCP server's secret.
 func newHarnessWithout(t *testing.T) *harness { return harnessFor(t, false) }
 
+// newPasskeyHarness is a tracker where people sign in with passkeys, as a
+// deployment runs it. What it logs is kept, to be looked through.
+func newPasskeyHarness(t *testing.T) (*harness, *bytes.Buffer) {
+	h := harnessFor(t, true)
+	logged := new(bytes.Buffer)
+	p := atHome(t)
+	p.Refused = func(why string) { fmt.Fprintln(logged, "refused:", why) }
+	h.svc.WithPasskeys(p)
+	srv := &httpapi.Server{Service: h.svc, Verifier: h.svc, Log: slog.New(slog.NewTextHandler(logged, nil)), ParseJiraCSV: jiracsv.Parse, Ready: h.store.Ping,
+		MCPTokenHash: httpapi.HashMCPSecret(h.mcpSecret), GitHubSecret: h.githubSecret}
+	h.handler = srv.Handler()
+	return h, logged
+}
+
 func harnessFor(t *testing.T, withMCP bool) *harness {
 	t.Helper()
 	url := testdb.URL(t)
@@ -69,7 +86,8 @@ func harnessFor(t *testing.T, withMCP bool) *harness {
 		t.Fatal(err)
 	}
 	ahead := new(atomic.Int64)
-	svc := app.New(store, func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) })
+	clock := func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	svc := app.New(store, clock)
 	mcpSecret := unique("mcp") + unique("-secret") + unique("-pad")
 	srv := &httpapi.Server{Service: svc, Verifier: v, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), ParseJiraCSV: jiracsv.Parse, Ready: store.Ping}
 	githubSecret := []byte(unique("github") + unique("-secret") + unique("-pad"))
@@ -77,7 +95,9 @@ func harnessFor(t *testing.T, withMCP bool) *harness {
 		srv.MCPTokenHash = httpapi.HashMCPSecret(mcpSecret)
 		srv.GitHubSecret = githubSecret
 	}
-	return &harness{t: t, handler: srv.Handler(), svc: svc, store: store, mcpSecret: mcpSecret, githubSecret: githubSecret, ahead: ahead, colleague: map[string]string{}}
+	joining := *srv
+	joining.Service = app.New(store, clock).WithPasskeys(atHome(t))
+	return &harness{t: t, handler: srv.Handler(), byLink: joining.Handler(), svc: svc, store: store, mcpSecret: mcpSecret, githubSecret: githubSecret, ahead: ahead, colleague: map[string]string{}}
 }
 
 func unique(prefix string) string {
@@ -267,7 +287,7 @@ func (tm *team) add(in app.NewMember) domain.Member {
 	if err != nil {
 		tm.h.t.Fatal(err)
 	}
-	m, err := tm.h.svc.AddMember(ctx, actor, in)
+	m, _, err := tm.h.svc.AddMember(ctx, actor, in)
 	if err != nil {
 		tm.h.t.Fatal(err)
 	}

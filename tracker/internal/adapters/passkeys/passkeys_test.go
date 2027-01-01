@@ -1,0 +1,45 @@
+package passkeys
+
+import (
+	"strings"
+	"testing"
+)
+
+// The address decides where every passkey works, so one that a browser would
+// write differently is refused at start-up, not found out by the first
+// person who cannot sign in.
+func TestTheAddressIsReadStrictly(t *testing.T) {
+	for address, want := range map[string]string{
+		"https://zentik.example.com":      "https://zentik.example.com",
+		"https://zentik.example.com/":     "https://zentik.example.com",
+		"https://zentik.example.com:8443": "https://zentik.example.com:8443",
+		"http://localhost:3000":           "http://localhost:3000",
+		"https://localhost":               "https://localhost",
+	} {
+		p, err := New(address)
+		if err != nil || p.Origin() != want {
+			t.Errorf("%s: %v, want %s", address, err, want)
+		}
+	}
+	for address, says := range map[string]string{
+		"":                                    "web app's own address",
+		"zentik.example.com":                  "web app's own address",
+		"https://zentik.example.com/app":      "nothing after it",
+		"https://zentik.example.com?x=1":      "nothing after it",
+		"https://zentik.example.com?":         "nothing after it",
+		"https://zentik.example.com/#join":    "nothing after it",
+		"https://somebody@zentik.example.com": "nothing after it",
+		"https://Zentik.example.com":          "lower case",
+		"http://zentik.example.com":           "must be https",
+		"ftp://zentik.example.com":            "must be https",
+		"http://127.0.0.1:3000":               "must be a name",
+		"https://10.0.0.7":                    "must be a name",
+		"http://[::1]:3000":                   "must be a name",
+		"https://zentik.example.com:443":      "port a browser leaves out",
+		"http://localhost:80":                 "port a browser leaves out",
+	} {
+		if _, err := New(address); err == nil || !strings.Contains(err.Error(), says) || !strings.Contains(err.Error(), "ZENTIK_PUBLIC_URL") {
+			t.Errorf("%s: %v, want a refusal that names the setting and says %q", address, err, says)
+		}
+	}
+}

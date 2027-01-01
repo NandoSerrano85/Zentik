@@ -70,7 +70,12 @@ export function accessTold(e: AccessEvent, about: Person, t: Tellers): Told {
     const add: Line = { kind: "add", label, value: valueOf(c.field, c.new) };
     return c.old === null || c.old === undefined ? [add] : [{ kind: "del", label, value: valueOf(c.field, c.old) }, add];
   });
+  // An owner makes no link for themselves. One that says so was made by whoever
+  // runs the server, in the name of an owner who could not sign in.
+  if (e.kind === "link_made" && self) return { who: `Whoever runs this server made ${about.id === t.me ? "you" : about.name} a sign-in link`, lines, text: "" };
   const did = {
+    link_made: `made ${about.id === t.me ? "you" : about.name} a sign-in link`,
+    link_opened: `opened ${about.id === t.me ? "your" : "their"} sign-in link`,
     added: self ? "made the workspace" : `added ${about.id === t.me ? "you" : about.name}`,
     changed: `changed ${self && about.id !== t.me ? "their own" : whom} access`,
     ended: `ended ${self && about.id !== t.me ? "their own" : whom} access`,

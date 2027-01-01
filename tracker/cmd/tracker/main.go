@@ -23,6 +23,7 @@ import (
 	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/httpapi"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/identity"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/jiracsv"
+	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/passkeys"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/adapters/postgres"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/app"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/domain"
@@ -36,6 +37,11 @@ const usage = `Usage: tracker <command>
                migrate, then make sure the login serve connects with (zentik_login)
                exists, has the password given, and has no rights of its own.
   serve        Serve the API.
+  new-workspace
+               Make a workspace for somebody, and print the link they join by. They
+               are its owner. This is how the first person gets in (passkey).
+  owner-link   Print a new link for an owner who has lost their passkey and has no
+               other owner to ask. The old passkey stops working (passkey).
   add-member   Add a person or an agent to a workspace, with what they may do and open.
   set-access   Change what somebody may do and open, end their access or give it back.
   gate-report  Say what a workspace's history shows for the phase 3 gate: the issues
@@ -58,7 +64,11 @@ Settings come from the environment:
                                digits, 32 or more. serve then connects as zentik_login
                                with it, in ZENTIK_DATABASE_URL
   ZENTIK_LISTEN_ADDR           Where serve listens (default 127.0.0.1:8080)
-  ZENTIK_AUTH                  "oidc" or "dev" (serve)
+  ZENTIK_AUTH                  "passkey", "oidc" or "dev" (serve; the commands that make
+                               links read it too)
+  ZENTIK_PUBLIC_URL            The address people open Zentik at, as a browser shows it
+                               (passkey). Passkeys are tied to it: after a change of
+                               address everybody needs a new link
   ZENTIK_OIDC_ISSUER           The provider's issuer address (oidc)
   ZENTIK_OIDC_AUDIENCE         The audience tokens must carry (oidc)
   ZENTIK_OIDC_CLIENT_ID        The web app's client ID; only its tokens are taken (oidc)
@@ -95,6 +105,10 @@ func main() {
 		err = linkRepository(ctx, os.Args[2:])
 	case "webhook-secret":
 		err = webhookSecret(ctx, os.Args[2:])
+	case "new-workspace":
+		err = newWorkspace(ctx, os.Args[2:], os.Stdout)
+	case "owner-link":
+		err = ownerLink(ctx, os.Args[2:], os.Stdout)
 	case "add-member":
 		err = addMember(ctx, os.Args[2:])
 	case "set-access":
@@ -181,14 +195,46 @@ func openStore(ctx context.Context) (*postgres.Store, error) {
 	return postgres.Open(ctx, u)
 }
 
-func verifier(ctx context.Context) (ports.IdentityVerifier, error) {
+// newService is the tracker on a store, with passkeys when ZENTIK_AUTH says
+// so. refused is told why a passkey was not taken; it may be nil.
+func newService(store *postgres.Store, getenv func(string) string, refused func(string)) (*app.Service, error) {
+	svc := app.New(store, nil)
+	if getenv("ZENTIK_AUTH") != "passkey" {
+		return svc, nil
+	}
+	p, err := passkeys.New(getenv("ZENTIK_PUBLIC_URL"))
+	if err != nil {
+		return nil, err
+	}
+	p.Refused = refused
+	return svc.WithPasskeys(p), nil
+}
+
+// oneSignIn refuses settings for two ways to sign in at once: which of them
+// counts must not be a guess.
+func oneSignIn(auth string, environ []string) error {
+	if auth != "passkey" {
+		return nil
+	}
+	for _, kv := range environ {
+		name, value, _ := strings.Cut(kv, "=")
+		if value != "" && (strings.HasPrefix(name, "ZENTIK_OIDC_") || name == "ZENTIK_DEV_AUTH_SECRET") {
+			return fmt.Errorf("ZENTIK_AUTH=passkey and %s are both set. Choose one way to sign in, and take the other's settings away", name)
+		}
+	}
+	return nil
+}
+
+func verifier(ctx context.Context, svc *app.Service) (ports.IdentityVerifier, error) {
 	switch mode := os.Getenv("ZENTIK_AUTH"); mode {
+	case "passkey":
+		return svc, nil
 	case "oidc":
 		return identity.NewOIDC(ctx, os.Getenv("ZENTIK_OIDC_ISSUER"), os.Getenv("ZENTIK_OIDC_AUDIENCE"), os.Getenv("ZENTIK_OIDC_CLIENT_ID"))
 	case "dev":
 		return devVerifier(os.Getenv("ZENTIK_DEV_AUTH_SECRET"))
 	default:
-		return nil, errors.New(`set ZENTIK_AUTH to "oidc", or to "dev" on a development machine`)
+		return nil, errors.New(`set ZENTIK_AUTH to "passkey" or "oidc", or to "dev" on a development machine`)
 	}
 }
 
@@ -272,20 +318,28 @@ func serve(ctx context.Context) error {
 	if err := ownersSettings(os.Getenv("ZENTIK_AUTH"), os.Getenv); err != nil {
 		return err
 	}
-	v, err := verifier(ctx)
-	if err != nil {
+	if err := oneSignIn(os.Getenv("ZENTIK_AUTH"), os.Environ()); err != nil {
 		return err
 	}
-	// Why a provider's token was refused goes to the log, never to the
-	// caller: a fixed sentence, at most once a minute for each.
-	if o, ok := v.(*identity.OIDC); ok {
-		o.Refused = identity.OnceAMinute(func(why string) { log.Warn("a sign-in token was refused", "why", why) }, time.Now)
-	}
+	// Why a sign-in was refused goes to the log, never to the caller: a fixed
+	// sentence, at most once a minute for each.
+	why := identity.OnceAMinute(func(why string) { log.Warn("a sign-in was refused", "why", why) }, time.Now)
 	store, err := openStore(ctx)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
+	svc, err := newService(store, os.Getenv, why)
+	if err != nil {
+		return err
+	}
+	v, err := verifier(ctx, svc)
+	if err != nil {
+		return err
+	}
+	if o, ok := v.(*identity.OIDC); ok {
+		o.Refused = why
+	}
 
 	// Every connection already runs as the unprivileged role. Outside
 	// development, the login behind it must be unprivileged too.
@@ -316,7 +370,7 @@ func serve(ctx context.Context) error {
 		// Dev sign-in proves nothing about who is calling, so it is served
 		// to this machine only. There is no setting that lifts this.
 		if !loopback(addr) {
-			return fmt.Errorf(`ZENTIK_AUTH=dev serves this machine only, and ZENTIK_LISTEN_ADDR is %q. Listen on 127.0.0.1, or use ZENTIK_AUTH=oidc`, addr)
+			return fmt.Errorf(`ZENTIK_AUTH=dev serves this machine only, and ZENTIK_LISTEN_ADDR is %q. Listen on 127.0.0.1, or use ZENTIK_AUTH=passkey`, addr)
 		}
 		log.Warn("dev sign-in is on: anyone holding the shared secret can act as anyone. Never use it outside development.")
 	}
@@ -334,7 +388,7 @@ func serve(ctx context.Context) error {
 	if githubSecret == nil {
 		log.Info("ZENTIK_GITHUB_WEBHOOK_SECRET_FILE is not set: the address for GitHub refuses everyone")
 	}
-	api := &httpapi.Server{Service: app.New(store, nil), Verifier: v, Log: log, ParseJiraCSV: jiracsv.Parse, Ready: store.Ping, MCPTokenHash: mcpHash, GitHubSecret: githubSecret}
+	api := &httpapi.Server{Service: svc, Verifier: v, Log: log, ParseJiraCSV: jiracsv.Parse, Ready: store.Ping, MCPTokenHash: mcpHash, GitHubSecret: githubSecret}
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           api.Handler(),
@@ -362,7 +416,7 @@ func serve(ctx context.Context) error {
 func addMember(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("add-member", flag.ContinueOnError)
 	workspace := fs.String("workspace", "", "the workspace's address, such as checkout-team")
-	as := fs.String("as", "", "the sign-in subject of an owner of the workspace")
+	as := fs.String("as", "", asHelp)
 	name := fs.String("name", "", "the new member's name")
 	kind := fs.String("kind", "person", "person or agent")
 	subject := fs.String("subject", "", "the new member's sign-in subject (optional for a person)")
@@ -382,18 +436,108 @@ func addMember(ctx context.Context, args []string) error {
 		return err
 	}
 	defer store.Close()
-	svc := app.New(store, nil)
-	actor, err := svc.ActorNamed(ctx, *as, *workspace)
+	svc, err := newService(store, os.Getenv, nil)
+	if err != nil {
+		return err
+	}
+	actor, err := actingAs(ctx, svc, *as, *workspace)
 	if err != nil {
 		return err
 	}
 	in := app.NewMember{Kind: domain.MemberKind(*kind), Name: *name, Subject: *subject, Role: domain.Role(*role)}
 	in.AllProjects, in.Projects = projectList(*projects)
-	m, err := svc.AddMember(ctx, actor, in)
+	m, link, err := svc.AddMember(ctx, actor, in)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("added %s %s to %s: %s\n", m.Kind, m.Name, actor.Workspace.Slug, access(m))
+	if link != nil {
+		printLink(os.Stdout, m.Name, *link)
+	}
+	return nil
+}
+
+const asHelp = "an owner of the workspace: their sign-in subject, or with passkeys their name"
+
+// actingAs is the owner a command is given in the name of. Nobody can be
+// asked to type the identifier of a passkey, so there a name will do.
+func actingAs(ctx context.Context, svc *app.Service, as, workspace string) (app.Actor, error) {
+	actor, err := svc.ActorNamed(ctx, as, workspace)
+	if err != nil && svc.Passkeys() {
+		return svc.OwnerNamed(ctx, workspace, as)
+	}
+	return actor, err
+}
+
+func printLink(out io.Writer, name string, l app.NewLink) {
+	fmt.Fprintf(out, "Send this link to %s. It works once, until %s, and is shown only now:\n%s\n", name, l.ExpiresAt.UTC().Format("2 January 2006 15:04 UTC"), l.Address)
+}
+
+func passkeyService(ctx context.Context) (*app.Service, func(), error) {
+	if os.Getenv("ZENTIK_AUTH") != "passkey" {
+		return nil, nil, errors.New("this command is for signing in with passkeys: set ZENTIK_AUTH=passkey and ZENTIK_PUBLIC_URL, as they are for serve")
+	}
+	store, err := openStore(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	svc, err := newService(store, os.Getenv, nil)
+	if err != nil {
+		store.Close()
+		return nil, nil, err
+	}
+	return svc, store.Close, nil
+}
+
+// newWorkspace is how the first person gets in, and every workspace's first
+// person after them: registration is closed, so an operator makes it.
+func newWorkspace(ctx context.Context, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("new-workspace", flag.ContinueOnError)
+	name := fs.String("name", "", "the workspace's name, such as \"Checkout team\"")
+	owner := fs.String("owner", "", "the name of the person who will own it")
+	slug := fs.String("workspace", "", "its address, such as checkout-team (made from the name when left out)")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if *name == "" || *owner == "" {
+		return errors.New("give --name and --owner")
+	}
+	svc, done, err := passkeyService(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	m, link, err := svc.StartWorkspace(ctx, app.NewWorkspace{Name: *name, Slug: *slug, MemberName: *owner})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "made the workspace %s, owned by %s\n", m.Workspace.Slug, m.Member.Name)
+	printLink(out, m.Member.Name, link)
+	return nil
+}
+
+// ownerLink lets an owner back in when nobody in the workspace can. History
+// shows that the link was not another owner's doing.
+func ownerLink(ctx context.Context, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("owner-link", flag.ContinueOnError)
+	workspace := fs.String("workspace", "", "the workspace's address, such as checkout-team")
+	name := fs.String("owner", "", "the owner's name there")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if *workspace == "" || *name == "" {
+		return errors.New("give --workspace and --owner")
+	}
+	svc, done, err := passkeyService(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	m, link, err := svc.RestoreOwner(ctx, *workspace, *name)
+	if err != nil {
+		return err
+	}
+	printLink(out, m.Name, link)
 	return nil
 }
 
@@ -437,7 +581,7 @@ func access(m domain.Member) string {
 func setAccess(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("set-access", flag.ContinueOnError)
 	workspace := fs.String("workspace", "", "the workspace's address, such as checkout-team")
-	as := fs.String("as", "", "the sign-in subject of an owner of the workspace")
+	as := fs.String("as", "", asHelp)
 	name := fs.String("name", "", "the name of the person or agent to change")
 	role := fs.String("role", "", "for a person: viewer, member, approver or owner")
 	projects := fs.String("projects", "", projectsHelp)
@@ -470,8 +614,11 @@ func setAccess(ctx context.Context, args []string) error {
 		return err
 	}
 	defer store.Close()
-	svc := app.New(store, nil)
-	actor, err := svc.ActorNamed(ctx, *as, *workspace)
+	svc, err := newService(store, os.Getenv, nil)
+	if err != nil {
+		return err
+	}
+	actor, err := actingAs(ctx, svc, *as, *workspace)
 	if err != nil {
 		return err
 	}
@@ -537,7 +684,7 @@ func githubSecret(path string) ([]byte, error) {
 func linkRepository(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("link-repository", flag.ContinueOnError)
 	workspace := fs.String("workspace", "", "the workspace's address, such as checkout-team")
-	as := fs.String("as", "", "the sign-in subject of an owner of the workspace")
+	as := fs.String("as", "", asHelp)
 	project := fs.String("project", "", "the project's key, such as CHK")
 	repository := fs.String("repository", "", "the repository as owner/name; leave empty to unlink")
 	if err := parse(fs, args); err != nil {
@@ -551,8 +698,11 @@ func linkRepository(ctx context.Context, args []string) error {
 		return err
 	}
 	defer store.Close()
-	svc := app.New(store, nil)
-	actor, err := svc.ActorNamed(ctx, *as, *workspace)
+	svc, err := newService(store, os.Getenv, nil)
+	if err != nil {
+		return err
+	}
+	actor, err := actingAs(ctx, svc, *as, *workspace)
 	if err != nil {
 		return err
 	}
@@ -580,7 +730,7 @@ func linkRepository(ctx context.Context, args []string) error {
 func webhookSecret(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("webhook-secret", flag.ContinueOnError)
 	workspace := fs.String("workspace", "", "the workspace's address, such as checkout-team")
-	as := fs.String("as", "", "the sign-in subject of an owner of the workspace")
+	as := fs.String("as", "", asHelp)
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -599,7 +749,11 @@ func webhookSecret(ctx context.Context, args []string) error {
 		return err
 	}
 	defer store.Close()
-	actor, err := app.New(store, nil).ActorNamed(ctx, *as, *workspace)
+	svc, err := newService(store, os.Getenv, nil)
+	if err != nil {
+		return err
+	}
+	actor, err := actingAs(ctx, svc, *as, *workspace)
 	if err != nil {
 		return err
 	}
@@ -615,7 +769,7 @@ func webhookSecret(ctx context.Context, args []string) error {
 func gateReport(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("gate-report", flag.ContinueOnError)
 	workspace := fs.String("workspace", "", "the workspace's address, such as checkout-team")
-	as := fs.String("as", "", "the sign-in subject of an owner of the workspace")
+	as := fs.String("as", "", asHelp)
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -627,8 +781,11 @@ func gateReport(ctx context.Context, args []string) error {
 		return err
 	}
 	defer store.Close()
-	svc := app.New(store, nil)
-	actor, err := svc.ActorNamed(ctx, *as, *workspace)
+	svc, err := newService(store, os.Getenv, nil)
+	if err != nil {
+		return err
+	}
+	actor, err := actingAs(ctx, svc, *as, *workspace)
 	if err != nil {
 		return err
 	}

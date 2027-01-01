@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 
 import { nameOf, signOutAddress, signOutURL } from "@/lib/oidc";
-import { devSignIn, devSignInHere, endSession, providerFound, providerSignIn, sessionToken, signDevToken, startSession, tracker } from "@/lib/server";
+import { devSignIn, devSignInHere, endAtTracker, endSession, passkeySignIn, providerFound, providerSignIn, sessionToken, signDevToken, startSession, tracker } from "@/lib/server";
 
 export interface FormState {
   error: string;
@@ -33,7 +33,9 @@ export async function signIn(_: FormState, form: FormData): Promise<FormState> {
 // at this browser is asked who they are. A provider with no sign-out of its
 // own is not used for sign-in at all; see discover in lib/oidc.ts.
 export async function signOut(): Promise<void> {
+  const token = await sessionToken();
   const { idToken, out } = await endSession();
+  await endAtTracker(token ?? undefined);
   const p = providerSignIn();
   if (p.mode === "on") {
     // The address kept with the session, so that this does not depend on
@@ -75,6 +77,7 @@ export async function setUp(_: FormState, form: FormData): Promise<FormState> {
   if (!/^[A-Z][A-Z0-9]{1,9}$/.test(key)) {
     return { error: "Use 2 to 10 letters or digits for the key, starting with a letter, such as CHK.", field: "key" };
   }
+  if (!slug && passkeySignIn().mode !== "off") return { error: "Whoever runs this server makes its workspaces. Ask them for another.", field: "" };
   if (!slug) {
     const called = await nameFromProvider();
     if ("error" in called) return { error: called.error, field: "" };

@@ -5,7 +5,7 @@ import { signOut } from "@/app/actions";
 import { Front } from "@/components/Front";
 import { Landing } from "@/components/Landing";
 import { anyOf, mayOwn, owners } from "@/lib/access";
-import { sessionToken, tracker } from "@/lib/server";
+import { passkeySignIn, sessionToken, tracker } from "@/lib/server";
 import type { Boot } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -49,7 +49,10 @@ export default async function Home() {
       </Front>
     );
   }
-  if (me.data.workspaces.length === 0) redirect("/start");
+  if (me.data.workspaces.length === 0) {
+    if (passkeySignIn().mode !== "off") return <Landing />;
+    redirect("/start");
+  }
   // The first project they can open, in the first workspace that has one.
   const boots: Boot[] = [];
   for (const { workspace } of me.data.workspaces) {

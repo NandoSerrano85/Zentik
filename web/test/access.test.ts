@@ -97,3 +97,17 @@ test("nothing is said to need a viewer", () => {
   assert.deepEqual(splitWaiting(items, false, false), { mine: [], approvers: [items.find((w) => w.kind === "change")] });
   assert.deepEqual(splitWaiting(items, false, true).mine.map((w) => w.kind), ["question"]);
 });
+
+test("history says who made a sign-in link, and that it was opened", () => {
+  const cam = { id: "Cam", name: "Cam" } as Person;
+  const ana = { id: "Ana", name: "Ana" } as Person;
+  const tellers = { me: "Ana", members: new Map(team.map((m) => [m.id, m])) };
+  const who = (kind: AccessEvent["kind"], actor_id: string, about: Person) => accessTold({ number: 1, kind, actor_id, changes: [], at: "2027-01-01T10:00:00Z" }, about, tellers).who;
+  assert.equal(who("link_made", "Ana", cam), "You made Cam a sign-in link");
+  assert.equal(who("link_made", "Bo", ana), "Bo made you a sign-in link");
+  assert.equal(who("link_opened", "Cam", cam), "Cam opened their sign-in link");
+  assert.equal(who("link_opened", "Ana", ana), "You opened your sign-in link");
+  // An owner makes none for themselves: this one is the operator's.
+  assert.equal(who("link_made", "Cam", cam), "Whoever runs this server made Cam a sign-in link");
+  assert.equal(who("link_made", "Ana", ana), "Whoever runs this server made you a sign-in link");
+});

@@ -59,24 +59,34 @@ type NewMember struct {
 
 // AddMember adds a person or an agent to the workspace, for an owner. What
 // they may do and open is always said, never assumed.
-func (s *Service) AddMember(ctx context.Context, a Actor, in NewMember) (domain.Member, error) {
-	none := domain.Member{}
+//
+// Where people sign in with passkeys, a person is given a link, which comes
+// back with them.
+func (s *Service) AddMember(ctx context.Context, a Actor, in NewMember) (domain.Member, *NewLink, error) {
+	none, link := domain.Member{}, (*NewLink)(nil)
 	if err := a.MustOwn(); err != nil {
-		return none, err
+		return none, nil, err
 	}
+	byLink := s.Passkeys() && in.Kind == domain.Person
 	if in.Kind != domain.Person && in.Kind != domain.Agent {
-		return none, domain.Invalidf("kind", "Choose person or agent.")
+		return none, nil, domain.Invalidf("kind", "Choose person or agent.")
 	}
 	name, err := domain.CleanName("name", "the member", in.Name)
 	if err != nil {
-		return none, err
+		return none, nil, err
 	}
 	subject, err := domain.CleanSubject("sign_in", in.Subject)
 	if err != nil {
-		return none, err
+		return none, nil, err
 	}
 	if in.Kind == domain.Agent && subject == "" {
-		return none, domain.Invalidf("sign_in", "Give the agent's sign-in subject. The MCP server names the agent by it.")
+		return none, nil, domain.Invalidf("sign_in", "Give the agent's sign-in subject. The MCP server names the agent by it.")
+	}
+	if byLink && subject != "" {
+		return none, nil, domain.Invalidf("sign_in", "People join by a link here. Leave the sign-in identifier out.")
+	}
+	if byLink && in.Role == domain.RoleOwner {
+		return none, nil, domain.Invalidf("role", ownersJoinFirst)
 	}
 	m := domain.Member{WorkspaceID: a.Workspace.ID, Kind: in.Kind, Name: name, Subject: subject, Role: in.Role, AllProjects: in.AllProjects, Projects: in.Projects, AddedAt: s.now()}
 	err = s.own(ctx, a, func(tx ports.Tx) error {
@@ -86,10 +96,26 @@ func (s *Service) AddMember(ctx context.Context, a Actor, in NewMember) (domain.
 		if m, err = tx.InsertMember(m); err != nil {
 			return err
 		}
-		return tx.InsertAccessEvent(domain.AccessEvent{MemberID: m.ID, ActorID: a.Member.ID, Kind: domain.AccessAdded, Changes: m.AccessGiven(), At: m.AddedAt})
+		if err := tx.InsertAccessEvent(domain.AccessEvent{MemberID: m.ID, ActorID: a.Member.ID, Kind: domain.AccessAdded, Changes: m.AccessGiven(), At: m.AddedAt}); err != nil || !byLink {
+			return err
+		}
+		made, err := s.linkFor(tx, a.Member.ID, m.ID, newUUID())
+		if err != nil {
+			return err
+		}
+		link = &made
+		m, err = member(tx, m.ID)
+		return err
 	})
-	return m, err
+	if err != nil {
+		return none, nil, err
+	}
+	return m, link, nil
 }
+
+// ownersJoinFirst is why nobody is made an owner by a link: whoever got hold
+// of it would own the workspace.
+const ownersJoinFirst = "Somebody becomes an owner after they have joined, and not by the link itself. Choose another role for now."
 
 // settingAccess is own, for a change to one member's access. Nobody else is
 // changing it meanwhile, and if the member is an agent it is doing nothing.
@@ -177,18 +203,13 @@ type AccessChange struct {
 func (s *Service) ChangeAccess(ctx context.Context, a Actor, memberID string, version int, c AccessChange) (domain.Member, error) {
 	var m domain.Member
 	err := s.settingAccess(ctx, a, memberID, func(tx ports.Tx) error {
-		members, err := tx.Members()
+		was, err := member(tx, memberID)
 		if err != nil {
 			return err
 		}
-		k := slices.IndexFunc(members, func(x domain.Member) bool { return x.ID == memberID })
-		if k < 0 {
-			return domain.NotFoundf(nobody)
-		}
-		was := members[k]
 		m = was
 		if version != was.Version {
-			return &domain.Error{Kind: domain.Stale, Message: was.Name + "'s access changed since you opened it. Nothing was saved. Check it as it is now and try again."}
+			return changedSince(was)
 		}
 		now := s.now()
 		event := domain.AccessEvent{MemberID: m.ID, ActorID: a.Member.ID, Kind: domain.AccessChanged, At: now}
@@ -211,6 +232,8 @@ func (s *Service) ChangeAccess(ctx context.Context, a Actor, memberID string, ve
 				case err != nil:
 					return err
 				case subject == was.Subject:
+				case was.Kind == domain.Person && s.Passkeys():
+					return domain.Invalidf("sign_in", "People join by a link here. Make them a new one.")
 				case was.Kind == domain.Agent:
 					return domain.Invalidf("sign_in", "An agent keeps its sign-in. End its access and add the new one.")
 				case was.SignedIn:
@@ -228,6 +251,9 @@ func (s *Service) ChangeAccess(ctx context.Context, a Actor, memberID string, ve
 				m.Subject = subject
 			}
 			if c.Role != nil {
+				if *c.Role == domain.RoleOwner && was.Role != domain.RoleOwner && was.LinkUntil != nil {
+					return domain.Invalidf("role", ownersJoinFirst)
+				}
 				m.Role = *c.Role
 			}
 			if c.AllProjects != nil {

@@ -66,6 +66,7 @@ func Routes() []Route {
 		{Method: "GET", Pattern: ws + "/people", Scoped: true, scoped: (*Server).people},
 		{Method: "POST", Pattern: ws + "/people", Scoped: true, scoped: (*Server).addPerson},
 		{Method: "PATCH", Pattern: ws + "/people/{member}", Scoped: true, scoped: (*Server).changePerson},
+		{Method: "POST", Pattern: ws + "/people/{member}/link", Scoped: true, scoped: (*Server).makeLink},
 		{Method: "GET", Pattern: ws + "/people/{member}/history", Scoped: true, scoped: (*Server).accessHistory},
 		{Method: "POST", Pattern: ws + "/projects", Scoped: true, scoped: (*Server).createProject},
 		{Method: "GET", Pattern: ws + "/projects/{project}/issues", Scoped: true, scoped: (*Server).listIssues},
@@ -101,6 +102,9 @@ func (s *Server) Handler() http.Handler {
 	for _, rt := range AgentRoutes() {
 		mux.Handle(rt.Method+" "+rt.Pattern, s.wrapAgent(rt))
 	}
+	for _, rt := range SignInRoutes() {
+		mux.Handle(rt.Method+" "+rt.Pattern, s.wrapSignIn(rt))
+	}
 	mux.HandleFunc("POST "+GitHubPattern, s.fromGitHub)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, domain.NotFoundf("There is nothing at this address."))
@@ -121,36 +125,40 @@ func (w *statusWriter) WriteHeader(code int) {
 // wrap signs the caller in, resolves the workspace for scoped routes, and
 // turns whatever the handler returns into one reply.
 func (s *Server) wrap(rt Route) http.Handler {
+	return s.reply(rt.Method, rt.Pattern, func(w http.ResponseWriter, r *http.Request) error {
+		id, err := s.identify(r)
+		if err != nil {
+			return err
+		}
+		if !rt.Scoped {
+			return rt.open(s, w, r, id)
+		}
+		actor, err := s.Service.ActorIn(r.Context(), id, r.PathValue("workspace"))
+		if err != nil {
+			return err
+		}
+		return rt.scoped(s, w, r, actor)
+	})
+}
+
+// reply logs a request by its route, never by what it carried, and writes
+// the refusal when there is one.
+func (s *Server) reply(method, pattern string, handle func(http.ResponseWriter, *http.Request) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		sw.Header().Set("Cache-Control", "no-store")
 		defer func() {
 			if p := recover(); p != nil {
-				s.Log.Error("panic in handler", "route", rt.Pattern, "panic", p)
+				s.Log.Error("panic in handler", "route", pattern, "panic", p)
 				writeError(sw, errors.New("panic"))
 			}
-			s.Log.Info("request", "method", rt.Method, "route", rt.Pattern, "status", sw.status, "ms", time.Since(start).Milliseconds())
+			s.Log.Info("request", "method", method, "route", pattern, "status", sw.status, "ms", time.Since(start).Milliseconds())
 		}()
-
-		err := func() error {
-			id, err := s.identify(r)
-			if err != nil {
-				return err
-			}
-			if !rt.Scoped {
-				return rt.open(s, sw, r, id)
-			}
-			actor, err := s.Service.ActorIn(r.Context(), id, r.PathValue("workspace"))
-			if err != nil {
-				return err
-			}
-			return rt.scoped(s, sw, r, actor)
-		}()
-		if err != nil {
+		if err := handle(sw, r); err != nil {
 			var de *domain.Error
 			if !errors.As(err, &de) && !errors.Is(err, context.Canceled) {
-				s.Log.Error("request failed", "route", rt.Pattern, "error", err.Error())
+				s.Log.Error("request failed", "route", pattern, "error", err.Error())
 			}
 			writeError(sw, err)
 		}
@@ -158,16 +166,30 @@ func (s *Server) wrap(rt Route) http.Handler {
 }
 
 func (s *Server) identify(r *http.Request) (domain.Identity, error) {
-	refused := &domain.Error{Kind: domain.Unauthenticated, Message: "Sign in first."}
+	refused := domain.Unauthenticatedf("Sign in first.")
+	token := bearer(r)
+	if token == "" {
+		return domain.Identity{}, refused
+	}
+	id, err := s.Verifier.Verify(r.Context(), token)
+	if err == nil && id.Subject != "" {
+		return id, nil
+	}
+	// A session is looked up. When that cannot be done just now, nobody is
+	// told that they are signed out.
+	var de *domain.Error
+	if _, looked := s.Verifier.(*app.Service); looked && err != nil && !(errors.As(err, &de) && de.Kind == domain.Unauthenticated) {
+		return domain.Identity{}, err
+	}
+	return domain.Identity{}, refused
+}
+
+func bearer(r *http.Request) string {
 	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
-	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
-		return domain.Identity{}, refused
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return ""
 	}
-	id, err := s.Verifier.Verify(r.Context(), strings.TrimSpace(token))
-	if err != nil || id.Subject == "" {
-		return domain.Identity{}, refused
-	}
-	return id, nil
+	return strings.TrimSpace(token)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -225,7 +247,11 @@ func writeError(w http.ResponseWriter, err error) {
 // readJSON decodes one JSON object and refuses fields it does not know, so a
 // misspelt field is an error, not a silent no-op.
 func readJSON(w http.ResponseWriter, r *http.Request, into any) error {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody))
+	return readJSONUpTo(maxJSONBody, w, r, into)
+}
+
+func readJSONUpTo(most int64, w http.ResponseWriter, r *http.Request, into any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, most))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(into); err != nil {
 		var tooBig *http.MaxBytesError
