@@ -19,7 +19,7 @@ export interface Member {
 export interface AccessEvent {
   number: number; // counted from 1 for each person
   actor_id: string;
-  kind: "added" | "changed" | "ended" | "restored";
+  kind: "added" | "changed" | "ended" | "restored" | "link_made" | "link_opened";
   changes: Change[];
   at: string;
 }
@@ -35,7 +35,18 @@ export interface Person {
   all_projects: boolean;
   projects: string[]; // the ones they open, when it is not all
   ended_at: string | null;
+  // How they sign in; null when they cannot. With "link" they do once they
+  // have opened it, and not before.
+  signs_in: "passkey" | "link" | "provider" | null;
+  // When that link runs out. Null when none of theirs works.
+  link_until: string | null;
   version: number;
+}
+
+// A link that was just made. The address is given out this once.
+export interface NewLink {
+  address: string;
+  expires_at: string;
 }
 
 // Changes to one person's access, newest first, a page at a time.

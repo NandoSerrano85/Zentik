@@ -21,7 +21,7 @@ export default async function PeoplePage({ params, searchParams }: { params: Pro
   if (boot.status === 401) redirect("/sign-in");
   if (boot.status === 403) redirect("/sign-in?refused=agent");
   if (boot.status === 404) notFound();
-  const got = boot.data && mayOwn(boot.data.me) ? await tracker<{ people: Person[] }>(`/workspaces/${workspace}/people`) : null;
+  const got = boot.data && mayOwn(boot.data.me) ? await tracker<{ people: Person[]; by_link?: boolean }>(`/workspaces/${workspace}/people`) : null;
   if (!boot.data || (got && !got.data && got.status !== 403)) {
     return (
       <Front>
@@ -50,5 +50,5 @@ export default async function PeoplePage({ params, searchParams }: { params: Pro
   }
   const { from } = await searchParams;
   const back = boot.data.projects.find((p) => p.key === from) ?? boot.data.projects[0] ?? null;
-  return <PeopleDesk slug={workspace} me={boot.data.me.id} projects={boot.data.projects} back={back} people={got.data.people} />;
+  return <PeopleDesk slug={workspace} me={boot.data.me.id} projects={boot.data.projects} back={back} people={got.data.people} byLink={got.data.by_link === true} />;
 }

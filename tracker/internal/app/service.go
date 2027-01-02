@@ -15,8 +15,9 @@ import (
 )
 
 type Service struct {
-	store ports.Store
-	now   func() time.Time
+	store    ports.Store
+	now      func() time.Time
+	passkeys ports.Passkeys // nil where a sign-in provider says who people are
 }
 
 func New(store ports.Store, now func() time.Time) *Service {
@@ -43,13 +44,18 @@ func (s *Service) memberships(ctx context.Context, id domain.Identity) ([]ports.
 	if id.Subject == "" {
 		return nil, &domain.Error{Kind: domain.Unauthenticated, Message: "Sign in first."}
 	}
-	ms, err := s.store.Memberships(ctx, id.Subject)
+	ms, err := s.store.Memberships(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	people := slices.DeleteFunc(slices.Clone(ms), func(m ports.Membership) bool { return m.Member.Kind != domain.Person })
 	if len(people) == 0 && len(ms) > 0 {
 		return nil, domain.Forbiddenf(agentRefusal)
+	}
+	// A passkey is for the workspaces it opens. With none left, whoever holds
+	// it is signed out, on every page at once.
+	if len(people) == 0 && strings.HasPrefix(id.Subject, domain.PasskeyIssuer) {
+		return nil, domain.Unauthenticatedf(opensNothing)
 	}
 	return people, nil
 }
@@ -76,7 +82,7 @@ func (s *Service) ActorIn(ctx context.Context, id domain.Identity, slug string) 
 // ActorNamed is somebody an operator's command acts as. The operator typed
 // who that is and nobody signed in, so it is not recorded as their coming.
 func (s *Service) ActorNamed(ctx context.Context, subject, slug string) (Actor, error) {
-	m, err := s.membershipIn(ctx, domain.Identity{Subject: subject}, slug)
+	m, err := s.membershipIn(ctx, domain.Identity{Subject: subject, Session: domain.AnySession}, slug)
 	return Actor{Subject: subject, Workspace: m.Workspace, Member: m.Member}, err
 }
 
@@ -89,6 +95,13 @@ func (s *Service) membershipIn(ctx context.Context, id domain.Identity, slug str
 		if m.Workspace.Slug == slug {
 			return m, nil
 		}
+	}
+	// It may be theirs, and their session from before it was. That is said of
+	// nobody's membership but their own.
+	if newer, err := s.store.NewerThan(ctx, id, slug); err != nil {
+		return ports.Membership{}, err
+	} else if newer {
+		return ports.Membership{}, domain.Unauthenticatedf("Sign in again to open this workspace. Your access to it is newer than your sign-in.")
 	}
 	return ports.Membership{}, domain.NotFoundf(noWorkspace)
 }
@@ -234,6 +247,17 @@ func (s *Service) CreateWorkspace(ctx context.Context, id domain.Identity, in Ne
 	if _, err := s.memberships(ctx, id); err != nil {
 		return ports.Membership{}, err
 	}
+	// Nobody registers here: each workspace is made for its first owner by
+	// whoever runs the server, and everybody else joins by a link.
+	if s.Passkeys() {
+		return ports.Membership{}, domain.Forbiddenf("Whoever runs this server makes its workspaces. Ask them for another.")
+	}
+	return s.createWorkspace(ctx, id, in, true, nil)
+}
+
+// createWorkspace is that, for the caller, who is here, or for somebody who
+// is still to come. also runs in the same transaction, for the new owner.
+func (s *Service) createWorkspace(ctx context.Context, id domain.Identity, in NewWorkspace, here bool, also func(ports.Tx, domain.Member) error) (ports.Membership, error) {
 	name, err := domain.CleanName("name", "the workspace", in.Name)
 	if err != nil {
 		return ports.Membership{}, err
@@ -258,7 +282,7 @@ func (s *Service) CreateWorkspace(ctx context.Context, id domain.Identity, in Ne
 	}
 	ws := domain.Workspace{ID: newUUID(), Slug: slug, Name: name}
 	first, err := s.store.CreateWorkspace(ctx, ws, domain.Member{WorkspaceID: ws.ID, Kind: domain.Person, Name: memberName, Subject: id.Subject,
-		Role: domain.RoleOwner, AllProjects: true, SignedIn: true, AddedAt: s.now()})
+		Role: domain.RoleOwner, AllProjects: true, SignedIn: here, AddedAt: s.now()}, also)
 	if err != nil {
 		return ports.Membership{}, err
 	}

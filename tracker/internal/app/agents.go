@@ -26,7 +26,7 @@ func (s *Service) AgentBySubject(ctx context.Context, subject string) (AgentActo
 	if subject == "" {
 		return AgentActor{}, domain.NotFoundf(unknownAgent)
 	}
-	ms, err := s.store.Memberships(ctx, subject)
+	ms, err := s.store.Memberships(ctx, domain.Identity{Subject: subject})
 	if err != nil {
 		return AgentActor{}, err
 	}
@@ -411,7 +411,7 @@ func (s *Service) ApplyApproved(ctx context.Context, a AgentActor, approver doma
 	if approver.Subject == "" {
 		return IssueView{}, domain.Forbiddenf(noApprover)
 	}
-	ms, err := s.store.Memberships(ctx, approver.Subject)
+	ms, err := s.store.Memberships(ctx, approver)
 	if err != nil {
 		return IssueView{}, err
 	}

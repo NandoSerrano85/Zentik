@@ -138,7 +138,8 @@ ZENTIK_TRACKER_URL=http://127.0.0.1:8080 npm run dev
 | `ZENTIK_APPROVALS_URL` | Where the MCP server's approval service is (`ticket-mcp approvals`). It is sent people's sign-in tokens, so it must be `https`, or `http` on this machine; any other address is refused and nothing is sent. Unset: this site cannot show or decide what agents propose. Agents can still propose through the MCP server, so where a team has agents the list says that proposed changes cannot be shown, never "Nothing needs you" |
 | `ZENTIK_DEV_SIGNIN=1` | Turns on the development sign-in: a name, no proof. Needs `ZENTIK_DEV_AUTH_SECRET`, the same value the tracker has. Off whenever any setting whose name starts with `ZENTIK_OIDC_` is present |
 | `ZENTIK_INSECURE_COOKIE=1` | Lets the session cookie travel over plain HTTP, for a production build on localhost with the development sign-in. A fault beside a sign-in provider |
-| `ZENTIK_OIDC_ISSUER` | The sign-in provider, exactly as it names itself. Keycloak's is its address and `/realms/zentik`, with no slash at the end. The same value the tracker has |
+| `ZENTIK_AUTH=passkey` | People sign in with a passkey. The same value the tracker has. It needs `ZENTIK_PUBLIC_URL` and nothing else; beside any setting of another way in, sign-in is closed |
+| `ZENTIK_OIDC_ISSUER` | The sign-in provider, exactly as it names itself. The same value the tracker has |
 | `ZENTIK_OIDC_AUDIENCE` | The identifier of Zentik's API at the provider. The same value the tracker has. Never the client ID |
 | `ZENTIK_OIDC_CLIENT_ID` | This app's client ID at the provider. The same value the tracker has: it takes tokens issued to this application and no other |
 | `ZENTIK_OIDC_CLIENT_SECRET` | This app's client secret at the provider, 32 characters or more. It is sent to the provider's token address and nowhere else |
@@ -148,11 +149,54 @@ The development sign-in answers only requests that reached this app from
 the machine it runs on: the address is `localhost` or `127.0.0.1` and no
 proxy header names another caller. Anyone else is told to open it locally.
 
-With neither sign-in set up, the sign-in page says so.
+With no sign-in set up, the sign-in page says so.
+
+### Sign-in with a passkey
+
+This is how the deployment is meant to run. The tracker makes and checks
+everything; this app carries it between the tracker and the browser, and
+keeps the session away from scripts.
+[What holds it](../tracker/README.md#signing-in-with-a-passkey) is in the
+tracker's threat model.
+
+- `/sign-in` is one button. The browser's own window asks which passkey and
+  for a face, a fingerprint or a PIN.
+- `/join#…` is where a link leads. The secret part is after the `#`, which a
+  browser sends to no server, so it is in no log on the way. The page takes
+  it out of the address bar and the Back list at once, says whom and which
+  workspace it is for, and spends it only when a passkey has been made or
+  shown. The browser's own list of pages visited keeps the address as it was
+  opened, and may copy it to the person's other devices: no page can change
+  that. Until the link is used, whoever reads that list can use it.
+- `/sign-in/passkey/…` takes the four questions behind those pages.
+
+| Rule | Held by |
+| --- | --- |
+| The session goes into a cookie that scripts cannot read and is never in an answer | `e2e/passkey/signin.spec.mjs`, the first check |
+| Every cookie is `HttpOnly`, `Secure`, `SameSite=Lax` and named `__Host-…` | `test/signin.test.ts`; the first check |
+| The four questions answer this site's own pages only, judged against `ZENTIK_PUBLIC_URL`, and read 24 KB at most | `e2e/passkey/signin.spec.mjs`, "the four steps answer this site's own pages" |
+| Passkeys beside another way in, an unknown `ZENTIK_AUTH`, or an address no passkey can belong to: nobody signs in, and the log says why | `test/signin.test.ts`, "passkeys beside another way in" |
+| Signing out ends the session at the tracker, not only here. So does signing in again | `e2e/passkey/signin.spec.mjs`, the first check and "somebody who has a passkey here" |
+| A link, once read, is in neither the address bar nor the Back list | `e2e/passkey/signin.spec.mjs`, the first check |
+| A link that stops working while its page is open says so, and the keyboard is on what is said | `e2e/passkey/signin.spec.mjs`, "a link that dies while its page is open" |
+| Access that ended and was given back is for the next sign-in, and a link stopped with it is offered no more | `e2e/passkey/signin.spec.mjs`, "an owner adds somebody by a link" |
+| An owner reads how each person signs in, and who needs a link | `test/access.test.ts`, "an owner reads how each person signs in" |
+| A device that does not say who is there signs nobody in, and the link still works after | `e2e/passkey/signin.spec.mjs`, "a device that does not say" |
+| What a device or browser says went wrong is never shown; each is a fixed sentence | `test/passkey.test.ts` |
+| Joining and signing in work from the keyboard alone, have controls of 44 px and no WCAG 2.2 AA violation axe-core finds | `e2e/passkey/signin.spec.mjs`, "from the keyboard alone and on a phone" |
+
+What is known not to be covered: the checks use a device that Chromium plays
+itself (`WebAuthn.addVirtualAuthenticator`), which Firefox and WebKit do not
+have. Nobody has signed in here with a real phone, a security key or Safari.
+
+To try it on one machine, start the tracker and this app with
+`ZENTIK_AUTH=passkey ZENTIK_PUBLIC_URL=http://localhost:3000` and open
+`http://localhost:3000`, not `127.0.0.1`: a passkey belongs to a name.
 
 ### Sign-in through a provider
 
-The five settings above come together. With all five, the sign-in page is one
+For a team that has a sign-in provider of its own. The five `ZENTIK_OIDC_…`
+and `ZENTIK_PUBLIC_URL` settings above come together. With all five, the sign-in page is one
 button. With some and not others, with a name Zentik does not have, or with
 the development sign-in beside them, the page says that sign-in is set up
 wrongly and nobody can sign in. The reason goes to the server's log, not to
@@ -216,87 +260,22 @@ headers wrongly cannot cause a loop or a plain-http cookie. If
 `ZENTIK_PUBLIC_URL` is not the address people open, sign-in fails at the
 provider, which refuses the callback address, and nobody is signed in.
 
-**Setting up Keycloak.** Keycloak is the provider chosen: an open-source
-one, run beside Zentik. `deploy/keycloak/zentik-realm.json` sets it up, and
-`scripts/e2e-keycloak.sh` signs in through a real Keycloak (26.8) set up
-from that file, in a browser, from the first press of "Sign in" to being
-asked for a password again.
-
-1. A deployment builds `deploy/keycloak/Dockerfile`, which does steps 2
-   to 4 itself and refuses to start where the check refuses; see
-   [deploy/README.md](../deploy/README.md). By hand: give Keycloak these
-   four in its environment, with the same values this
-   app has: `ZENTIK_PUBLIC_URL`, `ZENTIK_OIDC_CLIENT_ID`,
-   `ZENTIK_OIDC_CLIENT_SECRET` and `ZENTIK_OIDC_AUDIENCE`. Keycloak writes
-   them into the realm as it reads the file.
-2. Run `deploy/keycloak/check-settings.sh` with those settings, and go on
-   only if it says nothing. Keycloak does not check them: with no client
-   secret set it imports the realm with the text
-   `${ZENTIK_OIDC_CLIENT_SECRET}` as the secret, which anyone can read in
-   the file, and starts without a word.
-3. Copy `deploy/keycloak/theme/zentik` into Keycloak's `themes` folder: the
-   realm file names it. Without it people still sign in, on pages in
-   Keycloak's own look, and Keycloak's log says that the theme is missing.
-4. Start Keycloak with `--import-realm` and the file in its `data/import`
-   folder. It imports the realm once. A realm that already exists is left
-   as it is, so one imported wrongly has to be deleted in the admin
-   console, not restarted, and a later change to the secret is made there.
-5. `ZENTIK_OIDC_ISSUER` is Keycloak's address, then `/realms/zentik`, with
-   no slash after it.
-6. Add people in Keycloak's admin console, under the realm `zentik`, each
-   with an email, a first name and a last name; whoever is added without them
-   is asked for them. Nobody can make their own account: the file turns
-   sign-ups off.
-
-What the file sets, why, and what holds each. "Checked" means it was
-broken once in the file and `scripts/e2e-keycloak.sh` failed.
-
-| In the file | Why | Held |
-| --- | --- | --- |
-| The web app's token lasts 43200 seconds, and Keycloak's own session ends 43200 seconds after the password was typed | Keycloak's default for a token is five minutes, and a session here lasts as long as its token. Keycloak ends every token with its session, so a second sign-in in the same session, which asks for no password, gets a token that ends when the first does. Other applications in the realm, the admin console's among them, keep the five minutes | Checked: the token's setting too short; the session's longer, shorter and left out. The token's setting made longer changes nothing while the session's stands |
-| An audience mapper naming `ZENTIK_OIDC_AUDIENCE` | Without it Keycloak's token is not for Zentik's API, and the tracker refuses it | Checked |
-| The callback and the sign-out address, and no others | Keycloak sends a person back only to these | Checked: seven other addresses are tried and refused |
-| PKCE with S256 required; no password grant, no implicit flow, no login for the application itself | The one way in is the one this app uses | Checked, each |
-| No refresh token, and no "offline" session | A session ends when its token does. With Keycloak's defaults a sign-in also gives a token that fetches new ones for 12 hours, and on request one that does so for 30 days and outlives sign-out. This app asks for neither; now Keycloak refuses to give them | Checked, each |
-| Only the name is in the token: no email, no roles | The token is in a cookie, and nothing reads more | Checked |
-| Sign-ups and password reset by email off; passwords of 12 characters or more | Who has an account is decided in the admin console | Checked, each |
-| https required for every request, unless `ZENTIK_KEYCLOAK_SSL=external` is given with an address on this machine | Keycloak's default lets plain http through from private addresses, which behind a proxy can be every request | The settings check is tested. That Keycloak then refuses plain http was tried on the deployment's image and is not so: told that its public address is https, it takes every request as https. Plain http is kept out by the proxy in front; see [deploy/README.md](../deploy/README.md) |
-| The login theme `zentik` | Keycloak's pages look and read as Zentik's do. It changes nothing about how anybody signs in | Checked: `test/keycloak-theme.test.ts` fails without the line, and the browser compares the pages with Zentik's |
-| Lockout after repeated wrong passwords: Keycloak's defaults, 30 wrong in a row, then up to 15 minutes | Slows guessing | Not checked |
-
-Two lines in the file say what is meant and change nothing if taken out,
-which was tried: `optionalClientScopes` is already empty once the default
-scopes are named, and `fullScopeAllowed` has nothing to allow while the
-token carries no roles.
-
-What the file leaves as Keycloak has it, and is known:
-
-- Keycloak's own applications in the realm stay as they are. Its command
-  line's (`admin-cli`) takes a person's password directly; the token it
-  gives is not for Zentik's API and the tracker refuses it.
-- A person can open Keycloak's account page and change their own name
-  there. Zentik asks for the name once, at their first workspace.
-- Keycloak keeps no record of sign-ins or of administrators' changes.
-  Turning that on stores each person's address with each sign-in, for as
-  long as it is set to; it is the owner's to decide.
-- Keycloak asks `config.liquibase.com` something each time it starts. It
-  is its database library's doing, not this file's.
-
-**Another provider.** The code names no provider, so any that follows the
-standard needs settings and no code. What it must do: publish an
+**Which provider.** The code names none, so any that follows the standard
+needs settings and no code. What it must do: publish an
 `end_session_endpoint`; give a signed (JWT) access token for Zentik's API
-that says in `azp` which application it was issued to; and let that
-token's life be set to 12 hours or less. Auth0 was the first choice and
-was never tried: its API takes an identifier as `ZENTIK_OIDC_AUDIENCE`, its
-default token life is 86400 seconds and must be lowered, its issuer ends in
-a slash, and whether it writes `azp` is not known here.
+that says in `azp` which application it was issued to; and let that token's
+life be set to 12 hours or less. It must refuse every callback address but
+`/sign-in/callback` and every sign-out address but `/sign-in`, both here.
+Who may have an account is decided there.
+
+Keycloak 26.8 was set up and checked against this code until 1 January 2027,
+when passkeys took its place; its set-up is in this repository's history,
+before `deploy/keycloak` was removed. Nothing tries a real provider now, and
+no other ever was.
 
 **The first sign-in on a new deployment.** Do this before anyone else is
-given the address. `scripts/e2e-keycloak.sh` and `scripts/e2e-deploy.sh`
-run these same steps against Keycloak on one machine; a deployment adds a
-real platform's proxy and certificates, which only it can show. Against
-another provider this is the only test there is. It can be tried on one
-machine first: the tracker and this app started as above,
+given the address: against a real provider this is the only test there is.
+It can be tried on one machine first: the tracker and this app started as above,
 `ZENTIK_PUBLIC_URL=http://localhost:3000`, and
 `http://localhost:3000/sign-in/callback` and `http://localhost:3000/sign-in`
 allowed at the provider as the callback and sign-out addresses. Use
@@ -305,7 +284,7 @@ from plain http, even on this machine, cannot hold the session.
 
 | Step | What should happen | If not |
 | --- | --- | --- |
-| Start the tracker | It starts | It names the setting that is wrong. "read the provider's configuration" means `ZENTIK_OIDC_ISSUER` is not the provider's address exactly as it writes it: Keycloak's has no slash at the end |
+| Start the tracker | It starts | It names the setting that is wrong. "read the provider's configuration" means `ZENTIK_OIDC_ISSUER` is not the provider's address exactly as it writes it |
 | Open `/sign-in` | One "Sign in" button | "Sign-in is set up wrongly": the reason is in this app's log, once |
 | Press it | The provider's own sign-in page | "not set up to work together": this app's log names what the provider's description of itself lacks, such as `end_session_endpoint`. An error page at the provider: the callback address is not allowed there |
 | Sign in there | The set-up page, with your sign-in identifier at its foot, or a workspace | "not set up to work together": this app's log says whether the token was opaque (no API with that identifier), too long, or lasts over 12 hours. "did not accept it": the **tracker's** log says why, in one line beginning "a sign-in token was refused": the audience or issuer, the lifetime, the clock, or `azp` |
@@ -316,18 +295,12 @@ from plain http, even on this machine, cannot hold the session.
 If "did not accept it" is shown and the tracker's log says the token "was
 not issued to the application named by ZENTIK_OIDC_CLIENT_ID", and the
 client ID is right, then the provider does not put `azp` in its token as
-this was built to expect. Keycloak does. Stop there: do not remove the
+this was built to expect. Stop there: do not remove the
 check to get past it.
 
 What is known not to be covered:
 
-- **Keycloak on a hosting platform.** `make e2e-keycloak` runs Keycloak in
-  its development mode over plain http. `scripts/e2e-deploy.sh` runs the
-  same checks against the image a deployment runs: production mode, a
-  PostgreSQL database, and a proxy in front that ends https. Both are on
-  one machine; a real platform's proxy and certificates are met for the
-  first time on the deployment. See [deploy/README.md](../deploy/README.md).
-- **Any provider but Keycloak.** Auth0 was never tried.
+- **Any real provider**, as said above.
 - **Signing out when the provider is down.** The browser is sent to the
   provider all the same and shows that the page could not be opened. The
   person is signed out here and not there, and can see that something went
@@ -367,7 +340,7 @@ instructions for agents in this repository are ones its owner wrote.
 `/` shows what Zentik is to someone who is not signed in, or whose session
 has ended. Someone signed in goes to their project, or to first run if they
 are in no team, where they also find the identifier an owner needs to add
-them. In a team with no project open to them they are told whom to ask. An
+them (with a provider; with passkeys everybody arrives by a link). In a team with no project open to them they are told whom to ask. An
 agent's login is shown the same page with a line that says why it is
 refused. `/sign-in` is the way in. `/register` says that
 accounts are opened by hand for now.
@@ -376,8 +349,8 @@ accounts are opened by hand for now.
   from the tracker. They set no cookie and hold no form, field or button.
 - `test/routes.test.ts` keeps the whole list of addresses the app answers. A
   new one fails there until it is added.
-- Nobody can register. A person is added in the sign-in provider by whoever
-  runs Zentik; [deploy/README.md](../deploy/README.md) says how.
+- Nobody can register. An owner adds people on the People page;
+  [deploy/README.md](../deploy/README.md) says how the first owner gets in.
 - The example on the front page is invented, drawn with the same change
   block the inbox uses, and labelled as an example.
 - CI runs the checks of these pages, and of the pane that leads to what
@@ -404,18 +377,17 @@ each a real MCP server process:
 make e2e
 ```
 
-`make e2e` then runs `scripts/e2e-oidc.sh`, which starts a stand-in sign-in
+`make e2e` then runs `scripts/e2e-passkey.sh`, which starts the tracker with
+`ZENTIK_AUTH=passkey` on a database login that owns nothing, and this app,
+and runs `e2e/passkey/signin.spec.mjs`. It makes its workspaces and first
+links with the operator's commands. `scripts/e2e-deploy.sh` runs the same
+file against the images a deployment runs, behind https.
+
+Then it runs `scripts/e2e-oidc.sh`, which starts a stand-in sign-in
 provider (`e2e/oidc/provider.mjs`), the tracker with `ZENTIK_AUTH=oidc` on a
 database login that owns nothing, and this app with no development sign-in,
 and runs `e2e/oidc/signin.spec.mjs`. It needs `psql`, and removes the
 database login it makes.
-
-`make e2e-keycloak` does the same against a real Keycloak, and runs
-`e2e/keycloak/signin.spec.mjs`. It needs Java 21. `scripts/keycloak.sh`
-fetches Keycloak once, 174 MB, and checks it against the digest it keeps;
-`KEYCLOAK_HOME` names one already unpacked instead. That folder is copied
-for each run and left as it was: Keycloak rewrites its own files as it
-starts. CI runs it on every pull request.
 
 - `e2e/keyboard.spec.mjs`: the pages before sign-in, stop by stop, with the
   way in as the first stop on sign-in; the page about accounts takes nothing

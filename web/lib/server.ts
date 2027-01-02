@@ -5,7 +5,7 @@ import { cookies, headers } from "next/headers";
 
 import { fromThisMachine, tokenSafeURL } from "./local.ts";
 import { discover, remembering, trackerTakes as takes, type Found, type Read, type Settings } from "./oidc.ts";
-import { SESSION_SECONDS, cookieOptions, devSignIn, idCookie, outCookie, providerSignIn as readProvider, sessionCookie } from "./signin.ts";
+import { SESSION_SECONDS, cookieOptions, devSignIn, idCookie, outCookie, passkeySignIn as readPasskeys, providerSignIn as readProvider, sessionCookie, type Passkeys } from "./signin.ts";
 import type { Inbox } from "./types.ts";
 
 export { PENDING_SECONDS, cookieOptions, devSignIn, idCookie, outCookie, pendingCookie, secureCookies, sessionCookie, signDevToken } from "./signin.ts";
@@ -24,6 +24,26 @@ export function providerSignIn(): Read {
   const p = readProvider();
   if (p.mode === "fault") logOnce(p.fault);
   return p;
+}
+
+export function passkeySignIn(): Passkeys {
+  const p = readPasskeys();
+  if (p.mode === "fault") logOnce(p.fault);
+  return p;
+}
+
+// Ends a passkey's session at the tracker, which keeps them. When it does not
+// answer, the session is gone from this browser all the same, nobody holds it
+// any more, and it runs out by itself.
+export async function endAtTracker(token: string | undefined): Promise<void> {
+  if (!token || passkeySignIn().mode !== "on") return;
+  try {
+    const res = await fetch(`${trackerURL()}/v1/sign-out`, { method: "POST", headers: { authorization: `Bearer ${token}` }, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(5000) });
+    if (res.status === 204) return;
+  } catch {
+    // Said below.
+  }
+  console.error("Zentik sign-in: a session could not be ended at the tracker when somebody signed out. It runs out by itself within 12 hours.");
 }
 
 let provider: { issuer: string; read: () => Promise<Found> } | null = null;

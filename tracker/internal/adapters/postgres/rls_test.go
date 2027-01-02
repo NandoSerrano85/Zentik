@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/NandoSerrano85/Zentik/tracker/internal/domain"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/ports"
 	"github.com/NandoSerrano85/Zentik/tracker/internal/testdb"
 )
@@ -49,6 +51,12 @@ type tenant struct {
 	plain, spare, agentSubject string
 	// owner is the sign-in of person, who owns the workspace.
 	owner string
+	// invited is a person whose link is still to be opened; the rest is what
+	// their own rows are found by.
+	invited              string
+	link, cred, session  []byte
+	usedLink             []byte
+	account, linkAccount string
 }
 
 // fill creates a workspace and puts at least one row in every table, the
@@ -117,6 +125,7 @@ func fill(t *testing.T, s *Store) tenant {
 		t.Fatal(err)
 	}
 	tn.agentSubject = "rls-agent:" + tn.ws
+	fillSignIn(t, s, &tn)
 	return tn
 }
 
@@ -211,6 +220,7 @@ func TestAnotherWorkspacesRowsCannotBeReadOrChanged(t *testing.T) {
 		"pull_requests":     {"workspace_id", `state = state`, `INSERT INTO pull_requests (workspace_id, issue_id, repository, number, state) VALUES ($1, $3, 'acme/checkout', 99, 'open')`},
 		"project_access":    {"workspace_id", `created_at = created_at`, `INSERT INTO project_access (workspace_id, member_id, project_id) VALUES ($1, $5, $2)`},
 		"member_events":     {"workspace_id", `kind = kind`, `INSERT INTO member_events (workspace_id, member_id, actor_id, kind) VALUES ($1, $5, $6, 'added')`},
+		"sign_in_links":     {"workspace_id", `used_at = used_at`, `INSERT INTO sign_in_links (token_hash, workspace_id, member_id, account_id, made_by, created_at, expires_at) VALUES (sha256('planted'), $1, $6, gen_random_uuid(), $6, now(), now() + interval '1 day')`},
 		"github_deliveries": {"workspace_id", `received_at = received_at`, `INSERT INTO github_deliveries (workspace_id, delivery_id) VALUES ($1, 'planted-delivery')`},
 	}
 	args := []any{theirs.ws, theirs.project, theirs.issue, theirs.other, theirs.agent, theirs.person}
@@ -255,6 +265,11 @@ func TestAnotherWorkspacesRowsCannotBeReadOrChanged(t *testing.T) {
 
 	for _, table := range tables(t, s) {
 		p, ok := probes[table]
+		// What belongs to nobody's workspace is opened by showing it, and has
+		// a test of its own.
+		if !ok && slices.Contains(shownNotOwned, table) {
+			continue
+		}
 		if !ok {
 			t.Errorf("%s: no cross-workspace probe. Add one to this test before adding a table.", table)
 			continue
@@ -298,7 +313,7 @@ func TestAnotherWorkspacesRowsCannotBeReadOrChanged(t *testing.T) {
 	})
 
 	t.Run("a subject sees its own memberships and nothing else", func(t *testing.T) {
-		ms, err := s.Memberships(ctx, "rls:"+mine.ws)
+		ms, err := s.Memberships(ctx, domain.Identity{Subject: "rls:" + mine.ws})
 		if err != nil || len(ms) != 1 || ms[0].Workspace.ID != mine.ws {
 			t.Errorf("got %+v, %v", ms, err)
 		}
@@ -579,19 +594,32 @@ func TestNothingRunsAroundTheServersRole(t *testing.T) {
 	// so the permissive ones have to name the workspace or the subject.
 	list("a permissive policy that does not name the workspace or the subject", `
 		SELECT p.polname || ' on ' || p.polrelid::regclass FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = 'public' AND p.polpermissive AND coalesce(pg_get_expr(p.polqual, p.polrelid), '') !~ 'app_workspace_id\(\)|app_subject\(\)'`)
+		WHERE n.nspname = 'public' AND p.polpermissive AND coalesce(pg_get_expr(p.polqual, p.polrelid), '') !~ 'app_workspace_id\(\)|app_subject\(\)'
+		AND p.polname || ' on ' || p.polrelid::regclass NOT IN ('shown on passkeys', 'shown on sessions', 'shown on sign_in_links', 'signing_in on sign_in_key', 'named on workspaces')`)
+	// Those five are for somebody nobody knows yet. Each opens the row that is
+	// shown or named to it, under its own source and no other.
+	list("a policy for somebody nobody knows that does not ask what is shown", `
+		SELECT p.polname || ' on ' || p.polrelid::regclass FROM pg_policy p
+		WHERE p.polpermissive AND p.polname IN ('shown', 'signing_in', 'named')
+		  AND pg_get_expr(p.polqual, p.polrelid) !~ CASE p.polrelid::regclass::text
+		    WHEN 'passkeys' THEN '^\(is_signing_in\(\) AND \(credential_id = app_shown\(.app\.credential.::text\)\)\)$'
+		    WHEN 'sessions' THEN '^\(is_signing_in\(\) AND \(\(token_hash = app_shown\(.app\.session.::text\)\) OR \(expires_at <= app_expiry_now\(\)\)\)\)$'
+		    WHEN 'sign_in_links' THEN '^\(\(app_via\(\) = .joining.::text\) AND \(token_hash = app_shown\(.app\.link.::text\)\)\)$'
+		    WHEN 'sign_in_key' THEN '^is_signing_in\(\)$'
+		    WHEN 'workspaces' THEN '^\(\(app_via\(\) = .access.::text\) AND \(slug = NULLIF\(current_setting\(.app\.slug.::text, true\), ..::text\)\)\)$'
+		    ELSE 'not one of the five' END`)
 	list("a policy that is not for every role", `
 		SELECT p.polname FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = 'public' AND p.polroles <> '{0}'`)
 	list("a table with more than its tenant policy that is permissive", `
 		SELECT p.polname || ' on ' || p.polrelid::regclass FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = 'public' AND p.polpermissive AND p.polname NOT IN ('tenant', 'own_memberships', 'own_workspaces')`)
+		WHERE n.nspname = 'public' AND p.polpermissive AND p.polname NOT IN ('tenant', 'own_memberships', 'own_workspaces', 'shown', 'signing_in', 'named')`)
 	// A function that sets app.via sees past the limits on projects while it
-	// runs. There are seven. Six give back a number, a yes, or the asker's
-	// own list, and one gives back nothing: it only refuses.
-	list("a function, not one of the seven, that sets something while it runs", `
+	// runs. There are nine. Eight give back a number, a yes, one of two words,
+	// or the asker's own list, and one gives back nothing: it only refuses.
+	list("a function, not one of the nine, that sets something while it runs", `
 		SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-		WHERE n.nspname = 'public' AND p.proconfig IS NOT NULL AND p.proname NOT IN ('listed_projects', 'is_here', 'somebody_is_in', 'an_owner_is_left', 'an_owner_remains', 'open_blockers_anywhere', 'issue_waits_on_anywhere')`)
+		WHERE n.nspname = 'public' AND p.proconfig IS NOT NULL AND p.proname NOT IN ('listed_projects', 'is_here', 'somebody_is_in', 'an_owner_is_left', 'an_owner_remains', 'open_blockers_anywhere', 'issue_waits_on_anywhere', 'waits_on_a_link', 'was_here_before')`)
 
 	var login, createRole, createDB, replication, makesTables, makesTemporary bool
 	err := s.pool.QueryRow(ctx, `SELECT rolcanlogin, rolcreaterole, rolcreatedb, rolreplication, has_schema_privilege(rolname, 'public', 'CREATE'), has_database_privilege(rolname, current_database(), 'TEMPORARY') FROM pg_roles WHERE rolname = $1`, AppRole).
@@ -999,7 +1027,7 @@ func TestTheDatabaseLimitsWhatADeliveryFromGitHubWrites(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if read(); title != "An issue" || status != "ready" || events != 1 || comments != 1 || members != 4 || projects != 1 {
+	if read(); title != "An issue" || status != "ready" || events != 1 || comments != 1 || members != 6 || projects != 1 {
 		t.Errorf("after the refusals: title %q, status %q, %d events, %d comments, %d members, %d projects", title, status, events, comments, members, projects)
 	}
 

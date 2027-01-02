@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { claimLeft, dayPhrase, initials, parseCriteria, priorityAction, pullRequestPhrase, rowState, statusAction, suggestKey, whenPhrase } from "../lib/format.ts";
+import { claimLeft, dayPhrase, initials, parseCriteria, priorityAction, pullRequestPhrase, rowState, statusAction, suggestKey, untilPhrase, whenPhrase } from "../lib/format.ts";
 
 test("marks: two letters for a person, letter and number for an agent", () => {
   assert.equal(initials("Ana R.", "person"), "AR");
@@ -87,4 +87,11 @@ test("a pull request says where it is and how it stands", () => {
   assert.equal(pullRequestPhrase({ repository: "acme/checkout", number: 12, state: "merged" }), "acme/checkout#12, merged");
   assert.equal(pullRequestPhrase({ repository: "acme/checkout", number: 12, state: "closed" }), "acme/checkout#12, closed without merging");
   assert.equal(pullRequestPhrase({ repository: "acme/checkout", number: 12 }), "acme/checkout#12");
+});
+
+test("when a link stops working", () => {
+  const now = new Date(2027, 0, 1, 22, 30); // a Friday
+  assert.equal(untilPhrase(new Date(2027, 0, 1, 23, 5), now), "today at 23:05");
+  assert.equal(untilPhrase(new Date(2027, 0, 2, 0, 5), now), "tomorrow at 00:05");
+  assert.equal(untilPhrase(new Date(2027, 0, 4, 9, 0), now), "Monday at 09:00");
 });

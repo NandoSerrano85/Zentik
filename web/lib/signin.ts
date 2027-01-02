@@ -4,22 +4,52 @@
 
 import { createHmac } from "node:crypto";
 
+import { tokenSafeURL } from "./local.ts";
 import { readSettings, type Read } from "./oidc.ts";
 
 export const PENDING_SECONDS = 10 * 60;
 export const SESSION_SECONDS = 12 * 60 * 60;
 
+export type Passkeys = { mode: "off" } | { mode: "on"; publicURL: string } | { mode: "fault"; fault: string };
+
+// Signing in with a passkey, which the tracker makes and checks itself. It
+// is asked for by name, and then it is the only way in: a setting for any
+// other beside it is a fault, and signs nobody in.
+export function passkeySignIn(): Passkeys {
+  const env = process.env;
+  const get = (name: string) => (env[name] ?? "").trim();
+  const auth = get("ZENTIK_AUTH");
+  // The tracker's two other ways, which need nothing said here.
+  if (!auth || auth === "oidc" || auth === "dev") return { mode: "off" };
+  const fault = (text: string): Passkeys => ({ mode: "fault", fault: text });
+  if (auth !== "passkey") return fault('ZENTIK_AUTH must be what the tracker has: "passkey", "oidc" or "dev".');
+  const other = Object.keys(env).filter((name) => get(name) && (name.startsWith("ZENTIK_OIDC_") || ["ZENTIK_DEV_SIGNIN", "ZENTIK_DEV_AUTH_SECRET", "ZENTIK_INSECURE_COOKIE"].includes(name)));
+  if (other.length > 0) return fault(`ZENTIK_AUTH=passkey and ${other.sort().join(", ")} are both set. Choose one way to sign in, and take the other's settings away.`);
+  // The tracker reads the same address, and is stricter about how it is
+  // written: a passkey works at that one and at no other.
+  const publicURL = tokenSafeURL(get("ZENTIK_PUBLIC_URL"));
+  if (!publicURL || new URL(publicURL).pathname !== "/") {
+    return fault("ZENTIK_PUBLIC_URL must be this app's own address with nothing after it: https, or http://localhost on this machine.");
+  }
+  // Read as a URL, a machine's number ends in a part of digits or in a bracket.
+  if (/(^|\.)\d+$|\]$/.test(new URL(publicURL).hostname)) return fault("ZENTIK_PUBLIC_URL must be a name: browsers make no passkeys for a number. On this machine, use http://localhost.");
+  if (get("ZENTIK_TRACKER_URL") && tokenSafeURL(get("ZENTIK_TRACKER_URL")) === null) {
+    return fault("ZENTIK_TRACKER_URL must be an https address, or http on this machine: it is sent people's sessions.");
+  }
+  return { mode: "on", publicURL: new URL(publicURL).origin };
+}
+
 // Sign-in through a provider: off, on, or set up wrongly. Wrongly is its
 // own answer, and signs nobody in.
 export function providerSignIn(): Read {
-  return readSettings(process.env);
+  return passkeySignIn().mode === "off" ? readSettings(process.env) : { mode: "off" };
 }
 
-// With a provider, every cookie is marked Secure, always. Browsers send
+// With a provider or with passkeys, every cookie is marked Secure, always. Browsers send
 // such a cookie over https, and over http only to this machine itself.
 // Without one it is as before: Secure in production unless told otherwise.
 export function secureCookies(): boolean {
-  if (providerSignIn().mode !== "off") return true;
+  if (passkeySignIn().mode !== "off" || providerSignIn().mode !== "off") return true;
   return process.env.NODE_ENV === "production" && process.env.ZENTIK_INSECURE_COOKIE !== "1";
 }
 
@@ -43,11 +73,12 @@ export const pendingCookie = () => named("zentik_signin");
 // Dev sign-in lets anyone be anyone. It is on only when asked for by name,
 // and the tracker must be started in the same mode with the same secret.
 //
-// It is off whenever any setting for a sign-in provider is present, even a
-// wrong one: a server meant for a provider never falls back to asking for
-// a name.
+// It is off whenever any setting for a sign-in provider or for passkeys is
+// present, even a wrong one: a server meant for either never falls back to
+// asking for a name.
 export function devSignIn(): boolean {
-  if (providerSignIn().mode !== "off") return false;
+  if (passkeySignIn().mode !== "off" || providerSignIn().mode !== "off") return false;
+  if (!["", "dev"].includes((process.env.ZENTIK_AUTH ?? "").trim())) return false;
   return process.env.ZENTIK_DEV_SIGNIN === "1" && (process.env.ZENTIK_DEV_AUTH_SECRET ?? "").length >= 32;
 }
 

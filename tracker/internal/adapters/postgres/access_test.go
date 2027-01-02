@@ -151,6 +151,10 @@ func TestAProjectIsHiddenFromWhoeverCannotOpenIt(t *testing.T) {
 		"members":           "names people, and history names them to everybody",
 		"member_events":     "read by owners alone, tried below",
 		"github_deliveries": "holds the ids of deliveries",
+		"sign_in_links":     "names a person, and is read by owners alone",
+		"passkeys":          "opened by whoever shows one; names an account and nothing it opens",
+		"sessions":          "opened by whoever shows one; names an account and nothing it opens",
+		"sign_in_key":       "one key, for the server itself",
 	}
 	// Something for project_access to hide.
 	if err := actingAs(s, tn.ws, tn.owner, func(tx pgx.Tx) error {
@@ -294,7 +298,7 @@ func TestEachRoleWritesWhatItMayAndNoMore(t *testing.T) {
 		"rename the workspace":       {`UPDATE workspaces SET name = 'Renamed' WHERE id = $1`, []any{tn.ws}, []string{"owner"}},
 		"add a person":               {`INSERT INTO members (workspace_id, kind, name, role) VALUES ($1, 'person', 'New', 'viewer')`, []any{tn.ws}, []string{"owner"}},
 		"add an owner":               {`INSERT INTO members (workspace_id, kind, name, subject, role, all_projects) VALUES ($1::uuid, 'person', 'New', current_setting('app.subject') || '-too', 'owner', true)`, []any{tn.ws}, []string{"owner"}},
-		"make everybody an owner":    {`UPDATE members SET role = 'owner', all_projects = true WHERE workspace_id = $1 AND kind = 'person'`, []any{tn.ws}, []string{"owner"}},
+		"make everybody an owner":    {`UPDATE members SET role = 'owner', all_projects = true WHERE workspace_id = $1 AND kind = 'person' AND NOT waits_on_a_link(id)`, []any{tn.ws}, []string{"owner"}},
 		"open every project":         {`UPDATE members SET all_projects = true WHERE workspace_id = $1 AND subject = current_setting('app.subject')`, []any{tn.ws}, []string{"owner"}},
 		"end somebody's access":      {`UPDATE members SET ended_at = now() WHERE id = $1`, []any{tn.plain}, []string{"owner"}},
 		"open a project to someone":  {`INSERT INTO project_access (workspace_id, member_id, project_id) VALUES ($1, $2, $3)`, []any{tn.ws, tn.spare, tn.project}, []string{"owner"}},
@@ -462,8 +466,8 @@ func TestOnlySomebodyInsideReadsWhoIsHere(t *testing.T) {
 		}
 	}
 	for who, subject := range map[string]string{"a viewer": tn.viewer, "an agent": tn.builder} {
-		if n := number(t, s, tn.ws, subject, others); n != 7 {
-			t.Errorf("%s read %d other members, want 7", who, n)
+		if n := number(t, s, tn.ws, subject, others); n != 9 {
+			t.Errorf("%s read %d other members, want 9", who, n)
 		}
 	}
 	// So it is with the workspace's own row, and nobody at all reads what
@@ -486,7 +490,7 @@ func TestEndedAccessOpensNothing(t *testing.T) {
 	ctx := context.Background()
 	tn := fillSplit(t, s)
 	for _, subject := range []string{tn.approver, tn.builder, "rls-plain:" + tn.ws} {
-		if ms, err := s.Memberships(ctx, subject); err != nil || len(ms) != 1 {
+		if ms, err := s.Memberships(ctx, domain.Identity{Subject: subject}); err != nil || len(ms) != 1 {
 			t.Fatalf("before: %d memberships, error %v", len(ms), err)
 		}
 		if err := actingAs(s, tn.ws, tn.owner, func(tx pgx.Tx) error {
@@ -495,7 +499,7 @@ func TestEndedAccessOpensNothing(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if ms, err := s.Memberships(ctx, subject); err != nil || len(ms) != 0 {
+		if ms, err := s.Memberships(ctx, domain.Identity{Subject: subject}); err != nil || len(ms) != 0 {
 			t.Errorf("%s still signs in: %d memberships, error %v", subject, len(ms), err)
 		}
 		// The same asked of the database alone, as signing in asks it, and

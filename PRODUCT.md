@@ -38,10 +38,14 @@ nothing to configure.
 ## Operating Context
 
 - Three core screens: a board, an issue page and an approval inbox.
-- Three pages before sign-in, added by the owner on 30 December 2026: a front
-  page that says what Zentik is, a sign-in page, and a page about accounts.
-- Nobody can register. People are added by hand by whoever runs Zentik. The
-  page about accounts says so and takes nothing in. Sign-up will open later
+- Four pages before sign-in. Three were added by the owner on 30 December 2026:
+  a front page that says what Zentik is, a sign-in page, and a page about
+  accounts. The fourth came with passkeys: the page a sign-in link opens.
+- Nobody can register. Whoever runs Zentik makes a workspace and sends its
+  owner a link; the owner adds people and sends each of them one. A link works
+  once. People sign in with a passkey on their own device, and there are no
+  passwords, by the owner's decision of 1 January 2027. The page about
+  accounts says that nobody can register and takes nothing in. Sign-up will open later
   through a paid subscription; neither sign-up nor billing is built or sketched.
 - Statuses are fixed: Backlog, Ready, In progress, In review, Done.
 - An agent holds one issue at a time on a 30-minute claim that renews as it works.

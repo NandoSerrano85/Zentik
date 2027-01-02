@@ -1,7 +1,7 @@
 # Checks and local runs. The database ones need PostgreSQL 16 or newer (CI runs 18):
 #   export ZENTIK_TEST_DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/zentik_test?sslmode=disable'
 
-.PHONY: test test-tracker test-web e2e e2e-keycloak dev
+.PHONY: test test-tracker test-web e2e dev
 
 test: test-tracker test-web
 
@@ -17,17 +17,12 @@ test-web:
 	cd web && npm run typecheck && npm test
 
 # Starts the tracker and the web app, then drives them with a real browser.
-# Then once more as a deployment runs: a sign-in provider (a stand-in), the
-# tracker with ZENTIK_AUTH=oidc, and no development sign-in.
+# Then twice more without the development sign-in: with passkeys, as the
+# deployment runs, and with a sign-in provider (a stand-in).
 e2e:
 	./scripts/e2e.sh
+	ZENTIK_E2E_SKIP_BUILD=1 ./scripts/e2e-passkey.sh
 	ZENTIK_E2E_SKIP_BUILD=1 ./scripts/e2e-oidc.sh
-
-# Sign-in against a real Keycloak, set up from deploy/keycloak. Needs Java
-# 21. Keycloak itself is fetched once (174 MB) unless KEYCLOAK_HOME names
-# the folder of one already unpacked.
-e2e-keycloak:
-	KEYCLOAK_HOME="$${KEYCLOAK_HOME:-$$(./scripts/keycloak.sh)}" ./scripts/e2e-keycloak.sh
 
 dev:
 	./scripts/dev.sh

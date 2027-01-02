@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ROLES, ROLE_LABEL, ROLE_SAYS, accessTold, anyOf, holdersFor, mayEdit, mayOwn, opensPhrase, owners, projectOf } from "../lib/access.ts";
+import { ROLES, ROLE_LABEL, ROLE_SAYS, accessTold, anyOf, holdersFor, mayEdit, mayOwn, opensPhrase, owners, projectOf, signInSaid } from "../lib/access.ts";
 import { holderPhrase, rowState } from "../lib/format.ts";
 import { rowOf } from "../lib/list.ts";
 import { splitWaiting, waitingItems } from "../lib/proposals.ts";
@@ -96,4 +96,38 @@ test("nothing is said to need a viewer", () => {
   assert.equal(items.length, 2);
   assert.deepEqual(splitWaiting(items, false, false), { mine: [], approvers: [items.find((w) => w.kind === "change")] });
   assert.deepEqual(splitWaiting(items, false, true).mine.map((w) => w.kind), ["question"]);
+});
+
+test("history says who made a sign-in link, and that it was opened", () => {
+  const cam = { id: "Cam", name: "Cam" } as Person;
+  const ana = { id: "Ana", name: "Ana" } as Person;
+  const tellers = { me: "Ana", members: new Map(team.map((m) => [m.id, m])) };
+  const who = (kind: AccessEvent["kind"], actor_id: string, about: Person) => accessTold({ number: 1, kind, actor_id, changes: [], at: "2027-01-01T10:00:00Z" }, about, tellers).who;
+  assert.equal(who("link_made", "Ana", cam), "You made Cam a sign-in link");
+  assert.equal(who("link_made", "Bo", ana), "Bo made you a sign-in link");
+  assert.equal(who("link_opened", "Cam", cam), "Cam opened their sign-in link");
+  assert.equal(who("link_opened", "Ana", ana), "You opened your sign-in link");
+  // An owner makes none for themselves: this one is the operator's.
+  assert.equal(who("link_made", "Cam", cam), "Whoever runs this server made Cam a sign-in link");
+  assert.equal(who("link_made", "Ana", ana), "Whoever runs this server made you a sign-in link");
+});
+
+// After a move from a provider nobody has a passkey yet, and the page is
+// where the owner sees whom to send a link.
+test("an owner reads how each person signs in, and who needs a link", () => {
+  const now = new Date("2027-01-01T10:00:00Z");
+  const said = (more: Partial<Person>, isMe = false, anotherOwner = true) => signInSaid({ ended_at: null, link_until: null, signs_in: null, ...more } as Person, isMe, anotherOwner, now);
+  const makeOne = /Make them a sign-in link\.$/;
+  assert.deepEqual(said({ signs_in: "passkey" }), { says: "With a passkey", help: "" });
+  assert.match(said({ signs_in: "passkey" }, true).help, /ends this passkey/);
+  assert.match(said({ signs_in: "passkey" }, true, false).help, /nobody else here can make you a new link/);
+  assert.equal(said({ signs_in: "provider" }).says, "None that works here");
+  assert.equal(said({}).says, "None, so they cannot sign in");
+  assert.match(said({ signs_in: "link", link_until: "2027-01-02T10:00:00Z" }).says, /^Waiting/);
+  assert.match(said({ signs_in: "link", link_until: "2027-01-01T09:00:00Z" }).says, /ran out/);
+  assert.match(said({ signs_in: "link" }).says, /was stopped/);
+  for (const needs of [{ signs_in: "provider" }, {}, { signs_in: "link" }, { signs_in: "link", link_until: "2027-01-01T09:00:00Z" }] as Partial<Person>[]) {
+    assert.match(said(needs).help, makeOne, JSON.stringify(needs));
+    assert.doesNotMatch(said({ ...needs, ended_at: "2027-01-01T09:30:00Z" }).help, makeOne, "access that ended is given back first");
+  }
 });

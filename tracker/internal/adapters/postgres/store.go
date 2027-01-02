@@ -109,31 +109,38 @@ func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 // scope names the workspace and subject for the rest of the transaction.
 // Row-level security reads them back.
 func (s *Store) scope(ctx context.Context, tx pgx.Tx, workspaceID, subject string) error {
+	_, err := tx.Exec(ctx, scopeSQL, s.scopeArgs(workspaceID, subject)...)
+	return err
+}
+
+// Everything the database's rules read is always set here, and all but the
+// first two to nothing, so that nothing a pooled connection carried is read.
+// Whatever names a source, or shows a link or a passkey, does it after.
+const scopeSQL = `SELECT set_config('app.workspace_id', $1, true), set_config('app.subject', $2, true),
+	set_config('lock_timeout', $3, true), set_config('statement_timeout', $4, true), set_config('app.via', '', true), set_config('app.now', '', true),
+	set_config('app.link', '', true), set_config('app.credential', '', true), set_config('app.session', '', true), set_config('app.slug', '', true)`
+
+func (s *Store) scopeArgs(workspaceID, subject string) []any {
 	ms := func(d, otherwise time.Duration) string {
 		if d <= 0 {
 			d = otherwise
 		}
 		return strconv.FormatInt(max(d.Milliseconds(), 1), 10)
 	}
-	// app.via is always set, to nothing: only InWorkspaceFromGitHub names a
-	// source, and nothing a pooled connection carried is read.
-	_, err := tx.Exec(ctx, `SELECT set_config('app.workspace_id', $1, true), set_config('app.subject', $2, true),
-		set_config('lock_timeout', $3, true), set_config('statement_timeout', $4, true), set_config('app.via', '', true), set_config('app.now', '', true)`,
-		workspaceID, subject, ms(s.LockWait, defaultLockWait), ms(s.StatementTime, defaultStatementTime))
-	return err
+	return []any{workspaceID, subject, ms(s.LockWait, defaultLockWait), ms(s.StatementTime, defaultStatementTime)}
 }
 
-func (s *Store) Memberships(ctx context.Context, subject string) ([]ports.Membership, error) {
+func (s *Store) Memberships(ctx context.Context, id domain.Identity) ([]ports.Membership, error) {
 	var out []ports.Membership
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := s.scope(ctx, tx, "", subject); err != nil {
+		if err := s.scope(ctx, tx, "", id.Subject); err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, `
 			SELECT w.id, w.slug, w.name, m.id, m.kind, m.name, coalesce(m.role, ''), m.all_projects, m.signed_in_at IS NOT NULL
 			FROM members m JOIN workspaces w ON w.id = m.workspace_id
-			WHERE m.subject = $1 AND m.ended_at IS NULL
-			ORDER BY w.created_at, w.slug`, subject)
+			WHERE m.subject = $1 AND m.ended_at IS NULL AND (m.subject NOT LIKE 'passkey:%' OR m.signs_in_from < $2)
+			ORDER BY w.created_at, w.slug`, id.Subject, id.Session)
 		if err != nil {
 			return err
 		}
@@ -143,7 +150,7 @@ func (s *Store) Memberships(ctx context.Context, subject string) ([]ports.Member
 			if err := rows.Scan(&m.Workspace.ID, &m.Workspace.Slug, &m.Workspace.Name, &m.Member.ID, &m.Member.Kind, &m.Member.Name, &m.Member.Role, &m.Member.AllProjects, &m.Member.SignedIn); err != nil {
 				return err
 			}
-			m.Member.WorkspaceID, m.Member.Subject = m.Workspace.ID, subject
+			m.Member.WorkspaceID, m.Member.Subject = m.Workspace.ID, id.Subject
 			out = append(out, m)
 		}
 		return rows.Err()
@@ -151,7 +158,21 @@ func (s *Store) Memberships(ctx context.Context, subject string) ([]ports.Member
 	return out, err
 }
 
-func (s *Store) CreateWorkspace(ctx context.Context, ws domain.Workspace, first domain.Member) (domain.Member, error) {
+func (s *Store) NewerThan(ctx context.Context, id domain.Identity, slug string) (bool, error) {
+	var newer bool
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := s.scope(ctx, tx, "", id.Subject); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM members m JOIN workspaces w ON w.id = m.workspace_id
+			               WHERE w.slug = $1 AND m.subject = $2 AND m.ended_at IS NULL AND m.subject LIKE 'passkey:%' AND m.signs_in_from >= $3)`,
+			slug, id.Subject, id.Session).Scan(&newer)
+	})
+	return newer, err
+}
+
+func (s *Store) CreateWorkspace(ctx context.Context, ws domain.Workspace, first domain.Member, also func(ports.Tx, domain.Member) error) (domain.Member, error) {
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := s.scope(ctx, tx, ws.ID, first.Subject); err != nil {
 			return err
@@ -167,7 +188,10 @@ func (s *Store) CreateWorkspace(ctx context.Context, ws domain.Workspace, first 
 		if first, err = t.InsertMember(first); err != nil {
 			return err
 		}
-		return t.InsertAccessEvent(domain.AccessEvent{MemberID: first.ID, ActorID: first.ID, Kind: domain.AccessAdded, Changes: first.AccessGiven(), At: first.AddedAt})
+		if err := t.InsertAccessEvent(domain.AccessEvent{MemberID: first.ID, ActorID: first.ID, Kind: domain.AccessAdded, Changes: first.AccessGiven(), At: first.AddedAt}); err != nil || also == nil {
+			return err
+		}
+		return translate(also(t, first))
 	})
 	return first, err
 }
@@ -253,8 +277,11 @@ func (t *txStore) Members() ([]domain.Member, error) {
 	rows, err := t.tx.Query(t.ctx, `
 		SELECT m.id, m.kind, m.name, coalesce(m.subject, ''), coalesce(m.role, ''), m.all_projects, m.ended_at, m.created_at, m.version, m.signed_in_at IS NOT NULL,
 		       coalesce((SELECT array_agg(p.key ORDER BY p.key) FROM project_access a JOIN projects p ON p.id = a.project_id
-		                 WHERE a.workspace_id = $1 AND a.member_id = m.id), '{}')
-		FROM members m WHERE m.workspace_id = $1 ORDER BY m.kind DESC, lower(m.name)`, t.ws)
+		                 WHERE a.workspace_id = $1 AND a.member_id = m.id), '{}'),
+		       CASE WHEN m.subject IS NULL THEN '' WHEN m.subject NOT LIKE 'passkey:%' THEN 'provider' WHEN l.number IS NOT NULL THEN 'link' ELSE 'passkey' END,
+		       CASE WHEN m.ended_at IS NULL AND l.number >= m.signs_in_from THEN l.expires_at END
+		FROM members m LEFT JOIN sign_in_links l ON l.workspace_id = $1 AND l.member_id = m.id AND l.used_at IS NULL AND m.subject = 'passkey:' || l.account_id
+		WHERE m.workspace_id = $1 ORDER BY m.kind DESC, lower(m.name)`, t.ws)
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +289,7 @@ func (t *txStore) Members() ([]domain.Member, error) {
 	out := []domain.Member{}
 	for rows.Next() {
 		m := domain.Member{WorkspaceID: t.ws}
-		if err := rows.Scan(&m.ID, &m.Kind, &m.Name, &m.Subject, &m.Role, &m.AllProjects, &m.EndedAt, &m.AddedAt, &m.Version, &m.SignedIn, &m.Projects); err != nil {
+		if err := rows.Scan(&m.ID, &m.Kind, &m.Name, &m.Subject, &m.Role, &m.AllProjects, &m.EndedAt, &m.AddedAt, &m.Version, &m.SignedIn, &m.Projects, &m.SignsIn, &m.LinkUntil); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -316,6 +343,11 @@ func (t *txStore) setProjects(m domain.Member) error {
 		INSERT INTO project_access (workspace_id, member_id, project_id)
 		SELECT $1, $2, id FROM projects WHERE workspace_id = $1 AND key = ANY ($3) ON CONFLICT DO NOTHING`, t.ws, m.ID, keys)
 	return err
+}
+
+func (t *txStore) LockWorkspace() error {
+	_, err := t.tx.Exec(t.ctx, `SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE`, t.ws)
+	return translate(err)
 }
 
 func (t *txStore) LockMember(id string) error {

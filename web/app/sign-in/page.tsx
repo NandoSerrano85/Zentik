@@ -1,8 +1,9 @@
 import { AboutZentik, AgentLogin, Front } from "@/components/Front";
 import { PROBLEMS, type Problem } from "@/lib/oidc";
-import { devSignIn, devSignInHere, providerSignIn } from "@/lib/server";
+import { devSignIn, devSignInHere, passkeySignIn, providerSignIn } from "@/lib/server";
 
 import { SignInForm } from "./form";
+import { PasskeyForm } from "./passkey";
 
 export const dynamic = "force-dynamic";
 
@@ -34,6 +35,7 @@ export async function generateMetadata({ searchParams }: { searchParams: Search 
 export default async function SignIn({ searchParams }: { searchParams: Search }) {
   const { refused, problem } = await searchParams;
   const provider = providerSignIn();
+  const passkeys = passkeySignIn();
   const why = whyOf(problem);
   return (
     <Front home={false} side={<AboutZentik />}>
@@ -44,7 +46,9 @@ export default async function SignIn({ searchParams }: { searchParams: Search })
           {why}
         </p>
       )}
-      {provider.mode === "on" ? (
+      {passkeys.mode === "on" ? (
+        <PasskeyForm />
+      ) : provider.mode === "on" ? (
         <form method="post" action="/sign-in/start">
           <p className="sub">Zentik uses your team&apos;s sign-in provider. You sign in there and come straight back.</p>
           <div className="actions">
@@ -53,7 +57,7 @@ export default async function SignIn({ searchParams }: { searchParams: Search })
             </button>
           </div>
         </form>
-      ) : provider.mode === "fault" ? (
+      ) : provider.mode === "fault" || passkeys.mode === "fault" ? (
         <p className="sub">
           Sign-in is set up wrongly on this server, so nobody can sign in. Tell whoever runs it; the reason is in the server&apos;s log.
         </p>
@@ -66,8 +70,8 @@ export default async function SignIn({ searchParams }: { searchParams: Search })
         </p>
       ) : (
         <p className="sub">
-          Sign-in is not set up on this server. Give it a sign-in provider, or run Zentik on your own machine with the development
-          sign-in. The README describes both.
+          Sign-in is not set up on this server. Set it up with passkeys or with a sign-in provider, or run Zentik on your own machine
+          with the development sign-in. The README describes each.
         </p>
       )}
       <nav className="more" aria-label="Other pages">

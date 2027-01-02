@@ -257,10 +257,16 @@ type fieldsJSON map[string]json.RawMessage
 func (s *Server) agentApply(w http.ResponseWriter, r *http.Request, a app.AgentActor) error {
 	approver := domain.Identity{}
 	if scheme, token, ok := strings.Cut(r.Header.Get(ApproverHeader), " "); ok && strings.EqualFold(scheme, "Bearer") && token != "" {
-		// A token that fails leaves the approver empty, and the change is
-		// refused for having none.
-		if id, err := s.Verifier.Verify(r.Context(), strings.TrimSpace(token)); err == nil {
+		// A token that is refused leaves the approver empty, and the change is
+		// refused for having none. When it could not be looked up just now,
+		// that is what is said, and not that nobody approved.
+		id, err := s.Verifier.Verify(r.Context(), strings.TrimSpace(token))
+		var de *domain.Error
+		switch {
+		case err == nil:
 			approver = id
+		case !errors.As(err, &de) || de.Kind != domain.Unauthenticated:
+			return err
 		}
 	}
 	var in struct {

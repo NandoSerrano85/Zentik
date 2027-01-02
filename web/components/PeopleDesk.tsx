@@ -3,10 +3,10 @@
 import { usePathname } from "next/navigation";
 import { type FormEvent, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { ROLES, ROLE_LABEL, ROLE_SAYS, accessTold, opensPhrase, roleOf } from "@/lib/access";
+import { ROLES, ROLE_LABEL, ROLE_SAYS, accessTold, opensPhrase, roleOf, signInSaid } from "@/lib/access";
 import { ApiError, api, messageOf } from "@/lib/client";
-import { plural, whenPhrase } from "@/lib/format";
-import type { AccessPage, Person, Project, Role } from "@/lib/types";
+import { plural, untilPhrase, whenPhrase } from "@/lib/format";
+import type { AccessPage, NewLink, Person, Project, Role } from "@/lib/types";
 
 import type { Tellers } from "@/lib/history";
 
@@ -18,12 +18,13 @@ interface Props {
   projects: Project[]; // an owner opens every one
   back: Project | null; // the project they came from
   people: Person[];
+  byLink: boolean; // people join by a link and sign in with a passkey
 }
 
 // Who is here and what each may do and open: a list, and the open person
 // beside it, on the same two sheets as a project. Nobody is ever removed:
 // access ends, and what they wrote keeps their name.
-export function PeopleDesk({ slug, me, projects, back, people: first }: Props) {
+export function PeopleDesk({ slug, me, projects, back, people: first, byLink }: Props) {
   const base = `/w/${slug}/people`;
   const apiPeople = `/workspaces/${encodeURIComponent(slug)}/people`;
   const pathname = usePathname();
@@ -33,6 +34,9 @@ export function PeopleDesk({ slug, me, projects, back, people: first }: Props) {
   const [result, setResult] = useState({ who: "", words: "" });
   // Somebody being added, kept when another row is looked at meanwhile.
   const [adding, setAdding] = useState(NOBODY_YET);
+  // The link made last, and whose it is. It is given out once, and is gone
+  // when this page is left.
+  const [link, setLink] = useState<(NewLink & { who: string }) | null>(null);
   const now = useNow();
   const go = useGo();
   const tellers = useMemo(() => ({ me, members: new Map(people.map((p) => [p.id, p])) }), [me, people]);
@@ -65,7 +69,8 @@ export function PeopleDesk({ slug, me, projects, back, people: first }: Props) {
   // somebody is out while they are still in.
   const save = async (method: "POST" | "PATCH", path: string, body: unknown, words: (p: Person) => string): Promise<{ saved: Person } | { failed: string; field: string }> => {
     try {
-      const saved = await api<Person>(method, path, body);
+      const { link: made, ...saved } = await api<Person & { link?: NewLink }>(method, path, body);
+      if (made) setLink({ ...made, who: saved.id });
       // Shown from the answer itself, so that it stands also when reading
       // everybody again fails.
       setPeople((was) => (was.some((p) => p.id === saved.id) ? was.map((p) => (p.id === saved.id ? saved : p)) : [...was, saved]));
@@ -154,9 +159,10 @@ export function PeopleDesk({ slug, me, projects, back, people: first }: Props) {
           {tail === "new" ? (
             <AddSomebody
               projects={projects}
+              byLink={byLink}
               draft={adding}
               onDraft={setAdding}
-              onAdd={(body) => save("POST", apiPeople, body, (p) => `${p.name} was added.`)}
+              onAdd={(body) => save("POST", apiPeople, body, (p) => (byLink ? `${p.name} was added. Send them the link below.` : `${p.name} was added.`))}
               onAdded={(p) => {
                 setAdding(NOBODY_YET);
                 go(`${base}/${p.id}`, "#pane-head");
@@ -171,9 +177,14 @@ export function PeopleDesk({ slug, me, projects, back, people: first }: Props) {
               key={open.id}
               person={open}
               isMe={open.id === me}
+              byLink={byLink}
+              link={link?.who === open.id ? link : null}
+              anotherOwner={people.some((p) => p.id !== open.id && p.role === "owner" && !p.ended_at && p.signed_in && p.signs_in === "passkey")}
+              now={now}
               projects={projects}
               said={said}
               onChange={(body, words) => save("PATCH", `${apiPeople}/${open.id}`, { version: open.version, ...body }, () => words)}
+              onLink={(words) => save("POST", `${apiPeople}/${open.id}/link`, { version: open.version }, () => words)}
               history={<AccessHistory key={open.version} api={`${apiPeople}/${open.id}/history`} about={open} tellers={tellers} now={now} />}
             />
           ) : tail ? (
@@ -324,7 +335,7 @@ function missing(a: Access, isAgent: boolean): { field: string; failed: string }
 
 // A role, and which projects. The same fields for adding somebody and for
 // changing them.
-function AccessFields(p: { value: Access; onChange: (a: Access) => void; projects: Project[]; isAgent: boolean; err: { field: string; failed: string } | null }) {
+function AccessFields(p: { value: Access; onChange: (a: Access) => void; projects: Project[]; isAgent: boolean; toJoin: boolean; err: { field: string; failed: string } | null }) {
   const a = p.value;
   const says = (field: string) =>
     p.err?.field === field ? (
@@ -339,7 +350,7 @@ function AccessFields(p: { value: Access; onChange: (a: Access) => void; project
       {!p.isAgent && (
         <fieldset className="field set" id="role-set" tabIndex={-1} {...at("role")}>
           <legend className="legend">Role</legend>
-          {ROLES.map((r) => (
+          {ROLES.filter((r) => !p.toJoin || r !== "owner").map((r) => (
             <label key={r} className="choice">
               <input type="radio" name="role" value={r} checked={a.role === r} onChange={() => p.onChange({ ...a, role: r })} />
               <span>
@@ -348,6 +359,7 @@ function AccessFields(p: { value: Access; onChange: (a: Access) => void; project
               </span>
             </label>
           ))}
+          {p.toJoin && <p className="help">They can be made an owner once they have a passkey here.</p>}
           {says("role")}
         </fieldset>
       )}
@@ -434,7 +446,7 @@ interface Draft {
 }
 const NOBODY_YET: Draft = { name: "", signIn: "", access: { role: "", all: null, keys: [] } };
 
-function AddSomebody(p: { projects: Project[]; draft: Draft; onDraft: (d: Draft) => void; onAdd: (body: unknown) => Promise<Result>; onAdded: (who: Person) => void; onBack: () => void }) {
+function AddSomebody(p: { projects: Project[]; byLink: boolean; draft: Draft; onDraft: (d: Draft) => void; onAdd: (body: unknown) => Promise<Result>; onAdded: (who: Person) => void; onBack: () => void }) {
   const { name, signIn, access } = p.draft;
   const [err, setErr] = useState<{ field: string; failed: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -449,7 +461,7 @@ function AddSomebody(p: { projects: Project[]; draft: Draft; onDraft: (d: Draft)
     if (busy) return;
     const lacks = !name.trim()
       ? { field: "name", failed: "Give their name, as the team knows them." }
-      : !signIn.trim()
+      : !p.byLink && !signIn.trim()
         ? { field: "sign_in", failed: "Give their sign-in identifier." }
         : missing(access, false);
     if (lacks) {
@@ -458,7 +470,7 @@ function AddSomebody(p: { projects: Project[]; draft: Draft; onDraft: (d: Draft)
     }
     setBusy(true);
     setErr(null);
-    const got = await p.onAdd({ name: name.trim(), sign_in: signIn.trim(), role: access.role, ...projectsOf(access) });
+    const got = await p.onAdd({ name: name.trim(), ...(p.byLink ? {} : { sign_in: signIn.trim() }), role: access.role, ...projectsOf(access) });
     setBusy(false);
     if ("saved" in got) return p.onAdded(got.saved);
     setErr(got);
@@ -468,18 +480,24 @@ function AddSomebody(p: { projects: Project[]; draft: Draft; onDraft: (d: Draft)
       <h2 id="pane-head" className="head" tabIndex={-1}>
         Add somebody
       </h2>
-      <p className="sub">They need a login with your sign-in provider first. This says what they can do here once they have one.</p>
+      <p className="sub">
+        {p.byLink
+          ? "You get a link to send them. They open it, make a passkey on their own device, and are in."
+          : "They need a login with your sign-in provider first. This says what they can do here once they have one."}
+      </p>
       <TextField id="a-name" field="name" label="Name" value={name} onChange={(v) => change({ name: v })} err={err} />
-      <TextField
-        id="a-sign"
-        field="sign_in"
-        label="Sign-in identifier"
-        help="Ask them to sign in to Zentik. It shows them this, to send to you."
-        value={signIn}
-        onChange={(v) => change({ signIn: v })}
-        err={err}
-      />
-      <AccessFields value={access} onChange={(a) => change({ access: a })} projects={p.projects} isAgent={false} err={err} />
+      {!p.byLink && (
+        <TextField
+          id="a-sign"
+          field="sign_in"
+          label="Sign-in identifier"
+          help="Ask them to sign in to Zentik. It shows them this, to send to you."
+          value={signIn}
+          onChange={(v) => change({ signIn: v })}
+          err={err}
+        />
+      )}
+      <AccessFields value={access} onChange={(a) => change({ access: a })} projects={p.projects} isAgent={false} toJoin={p.byLink} err={err} />
       {err && !FIELDS.includes(err.field) && (
         <p className="err" role="alert" style={{ marginTop: 14 }}>
           <StopIcon />
@@ -498,16 +516,79 @@ function AddSomebody(p: { projects: Project[]; draft: Draft; onDraft: (d: Draft)
   );
 }
 
-function OnePerson(p: { person: Person; isMe: boolean; projects: Project[]; said: string; onChange: (body: object, words: string) => Promise<Result>; history: React.ReactNode }) {
+// How a person signs in, where people do so with a passkey.
+function PasskeySaid({ who, isMe, anotherOwner, now }: { who: Person; isMe: boolean; anotherOwner: boolean; now: Date | null }) {
+  const { says, help } = signInSaid(who, isMe, anotherOwner, now);
+  return (
+    <>
+      {says}
+      {help && <span className="help">{help}</span>}
+    </>
+  );
+}
+
+// A link just made, to copy. It is the only time that it is shown.
+function LinkToSend({ link, name, now }: { link: NewLink; name: string; now: Date | null }) {
+  const [told, setTold] = useState("");
+  const box = useRef<HTMLInputElement>(null);
+  const copy = async () => {
+    setTold("");
+    try {
+      await navigator.clipboard.writeText(link.address);
+      setTold("Copied.");
+    } catch {
+      box.current?.focus();
+      box.current?.select();
+      setTold("It could not be copied for you. It is selected: copy it from there.");
+    }
+  };
+  return (
+    <section aria-labelledby="link-head">
+      <h3 id="link-head" className="sect">
+        Send {name} this link
+      </h3>
+      <div className="field">
+        <label htmlFor="link">Sign-in link</label>
+        <span id="link-help" className="help">
+          It works once{now ? `, until ${untilPhrase(new Date(link.expires_at), now)}` : ""}. Whoever opens it signs in as {name}, so send it to them alone. It is shown only now: when you
+          leave this page it is gone.
+        </span>
+        <input id="link" ref={box} className="input key" readOnly value={link.address} aria-describedby="link-help" onFocus={(e) => e.target.select()} />
+      </div>
+      <div className="actions">
+        <button type="button" className="go" onClick={() => void copy()}>
+          Copy the link
+        </button>
+        <span role="status">{told}</span>
+      </div>
+    </section>
+  );
+}
+
+function OnePerson(p: {
+  person: Person;
+  isMe: boolean;
+  byLink: boolean;
+  link: NewLink | null;
+  anotherOwner: boolean; // somebody else who could make them a link
+  now: Date | null;
+  projects: Project[];
+  said: string;
+  onChange: (body: object, words: string) => Promise<Result>;
+  onLink: (words: string) => Promise<Result>;
+  history: React.ReactNode;
+}) {
   const who = p.person;
   const isAgent = who.kind === "agent";
-  const [mode, setMode] = useState<"" | "change" | "end">("");
+  const [mode, setMode] = useState<"" | "change" | "end" | "link">("");
   const [access, setAccess] = useState<Access>(() => accessOf(who));
   const [signIn, setSignIn] = useState(who.sign_in ?? "");
   const [err, setErr] = useState<{ field: string; failed: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const refocus = useRef("");
-  const mayPutRight = !isAgent && !who.signed_in;
+  const byLink = p.byLink && !isAgent;
+  const waits = byLink && who.signs_in === "link"; // for their link to be opened
+  const mayPutRight = !isAgent && !who.signed_in && !p.byLink;
 
   // Somebody else changed them while the form was open. It follows, so that
   // what is sent next is a choice made about what is there now.
@@ -523,28 +604,29 @@ function OnePerson(p: { person: Person; isMe: boolean; projects: Project[]; said
   // A form that opens takes the keyboard. After it closes the keyboard is on
   // the result, or where it came from.
   useEffect(() => {
-    if (mode) return document.getElementById(mode === "end" ? "end-head" : isAgent ? "projects-set" : "role-set")?.focus();
+    if (mode) return document.getElementById(mode !== "change" ? `${mode}-head` : isAgent ? "projects-set" : "role-set")?.focus();
     if (!refocus.current) return;
     document.getElementById(refocus.current)?.focus();
     refocus.current = "";
   }, [mode, p.said, isAgent]);
 
-  const start = (next: "change" | "end") => {
+  const start = (next: "change" | "end" | "link") => {
     setErr(null);
     setAccess(accessOf(who));
     setSignIn(who.sign_in ?? "");
     setMode(next);
   };
   const cancel = () => {
-    refocus.current = mode === "end" ? "do-end" : "do-change";
+    refocus.current = `do-${mode}`;
     setErr(null);
     setMode("");
   };
-  const send = async (body: object, words: string) => {
+  const send = (body: object, words: string) => settle(() => p.onChange(body, words));
+  const settle = async (ask: () => Promise<Result>) => {
     if (busy) return;
     setBusy(true);
     setErr(null);
-    const got = await p.onChange(body, words);
+    const got = await ask();
     setBusy(false);
     if ("saved" in got) {
       refocus.current = "result";
@@ -606,7 +688,13 @@ function OnePerson(p: { person: Person; isMe: boolean; projects: Project[]; said
           <span className="g" aria-hidden="true" />
           <span className="lb">Sign-in</span>
           <span className="val wide">
-            {who.sign_in ? <span className="key">{who.sign_in}</span> : "None, so they cannot sign in"}
+            {byLink ? (
+              <PasskeySaid who={who} isMe={p.isMe} anotherOwner={p.anotherOwner} now={p.now} />
+            ) : who.sign_in ? (
+              <span className="key">{who.sign_in}</span>
+            ) : (
+              "None, so they cannot sign in"
+            )}
             {who.sign_in && mayPutRight && <span className="help">They have not opened this workspace yet.</span>}
           </span>
         </div>
@@ -618,10 +706,12 @@ function OnePerson(p: { person: Person; isMe: boolean; projects: Project[]; said
         </p>
       )}
 
+      {p.link && waits && who.link_until && !mode && <LinkToSend link={p.link} name={who.name} now={p.now} />}
+
       {who.ended_at ? (
         <>
           <div className="actions">
-            <button type="button" className="alt" aria-disabled={busy} onClick={() => void send({ ended: false }, `${who.name} has access again.`)}>
+            <button type="button" className="alt" aria-disabled={busy} onClick={() => void send({ ended: false }, `${who.name} has access again.${!byLink ? "" : waits ? " The link they had stays stopped, so make them a new one." : who.signs_in === "passkey" ? " They sign in again with their passkey." : ""}`)}>
               Give access back
             </button>
           </div>
@@ -630,7 +720,7 @@ function OnePerson(p: { person: Person; isMe: boolean; projects: Project[]; said
         </>
       ) : mode === "change" ? (
         <form onSubmit={submit} noValidate data-begun={begun(access.role !== (who.role ?? "") || !sameProjects(access, who) || (mayPutRight && signIn !== (who.sign_in ?? "")))}>
-          <AccessFields value={access} onChange={(a) => (setAccess(a), setErr(null))} projects={p.projects} isAgent={isAgent} err={err} />
+          <AccessFields value={access} onChange={(a) => (setAccess(a), setErr(null))} projects={p.projects} isAgent={isAgent} toJoin={byLink && who.signs_in !== "passkey" && who.role !== "owner"} err={err} />
           {mayPutRight && (
             <TextField
               id="a-sign"
@@ -671,11 +761,39 @@ function OnePerson(p: { person: Person; isMe: boolean; projects: Project[]; said
             </button>
           </div>
         </section>
+      ) : mode === "link" ? (
+        <section aria-labelledby="link-head">
+          <h3 id="link-head" className="sect" tabIndex={-1}>
+            Make {who.name} a new link?
+          </h3>
+          <p className="prose">
+            {waits
+              ? "A link they have stops working as you make this one."
+              : who.signs_in !== "passkey"
+                ? "They open it, make a passkey on their own device, and are in."
+                : "For when they have lost the device their passkey is on. That passkey stops opening this workspace as you make the link, and they are signed out of it until they open the link."}{" "}
+            What they can do and open stays as it is.
+          </p>
+          {general}
+          <div className="actions">
+            <button type="button" className="go" aria-disabled={busy} onClick={() => void settle(() => p.onLink(`A new link for ${who.name} is ready. Send it to them.`))}>
+              {busy ? "Making it" : "Make a new link"}
+            </button>
+            <button type="button" className="lnk" onClick={cancel}>
+              Go back
+            </button>
+          </div>
+        </section>
       ) : (
         <div className="actions">
           <button type="button" id="do-change" className="alt" onClick={() => start("change")}>
             {isAgent ? "Change its projects" : mayPutRight ? "Change role, projects or sign-in" : "Change role or projects"}
           </button>
+          {byLink && !p.isMe && (
+            <button type="button" id="do-link" className="alt" onClick={() => start("link")}>
+              New sign-in link
+            </button>
+          )}
           <button type="button" id="do-end" className="lnk" onClick={() => start("end")}>
             End access
           </button>

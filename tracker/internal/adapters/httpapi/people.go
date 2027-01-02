@@ -4,6 +4,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/NandoSerrano85/Zentik/tracker/internal/app"
@@ -32,7 +33,33 @@ type personJSON struct {
 	// SignedIn says they have opened the workspace. Until then SignIn can be
 	// put right.
 	SignedIn bool `json:"signed_in"`
-	Version  int  `json:"version"`
+	// SignsIn is how they sign in: "passkey"; "link", once they have opened
+	// it and not before; "provider"; or null when they cannot.
+	SignsIn *string `json:"signs_in"`
+	// LinkUntil is when the link they have still to open stops working. When
+	// it has passed, or is null for somebody who signs in by a link, they need
+	// a new one.
+	LinkUntil *time.Time `json:"link_until"`
+	Version   int        `json:"version"`
+}
+
+// linkJSON is a link just made. It is sent this once: only its hash is kept.
+type linkJSON struct {
+	Address   string    `json:"address"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+type personAndLink struct {
+	personJSON
+	Link *linkJSON `json:"link,omitempty"`
+}
+
+func withLink(m domain.Member, l *app.NewLink) personAndLink {
+	out := personAndLink{personJSON: person(m)}
+	if l != nil {
+		out.Link = &linkJSON{Address: l.Address, ExpiresAt: l.ExpiresAt}
+	}
+	return out
 }
 
 func person(m domain.Member) personJSON {
@@ -40,7 +67,13 @@ func person(m domain.Member) personJSON {
 	if projects == nil {
 		projects = []string{}
 	}
-	return personJSON{memberJSON: member(m), SignIn: ptr(m.Subject), AllProjects: m.AllProjects, Projects: projects, EndedAt: m.EndedAt, SignedIn: m.SignedIn, Version: m.Version}
+	// The account of a passkey is the same in every workspace it opens, so
+	// naming it would tell an owner here that somebody is also elsewhere.
+	signIn := m.Subject
+	if strings.HasPrefix(signIn, domain.PasskeyIssuer) {
+		signIn = ""
+	}
+	return personJSON{memberJSON: member(m), SignIn: ptr(signIn), AllProjects: m.AllProjects, Projects: projects, EndedAt: m.EndedAt, SignedIn: m.SignedIn, SignsIn: ptr(string(m.SignsIn)), LinkUntil: m.LinkUntil, Version: m.Version}
 }
 
 func (s *Server) people(w http.ResponseWriter, r *http.Request, a app.Actor) error {
@@ -52,7 +85,7 @@ func (s *Server) people(w http.ResponseWriter, r *http.Request, a app.Actor) err
 	for _, m := range list {
 		out = append(out, person(m))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"people": out})
+	writeJSON(w, http.StatusOK, map[string]any{"people": out, "by_link": s.Service.Passkeys()})
 	return nil
 }
 
@@ -90,15 +123,34 @@ func (s *Server) addPerson(w http.ResponseWriter, r *http.Request, a app.Actor) 
 	if err := readJSON(w, r, &in); err != nil {
 		return err
 	}
-	if in.SignIn == "" {
+	if in.SignIn == "" && !s.Service.Passkeys() {
 		return domain.Invalidf("sign_in", "Give the identifier the sign-in provider has for them. Without it they cannot sign in.")
 	}
-	m, err := s.Service.AddMember(r.Context(), a, app.NewMember{Kind: domain.Person, Name: in.Name, Subject: in.SignIn,
+	m, link, err := s.Service.AddMember(r.Context(), a, app.NewMember{Kind: domain.Person, Name: in.Name, Subject: in.SignIn,
 		Role: domain.Role(in.Role), AllProjects: in.AllProjects, Projects: in.Projects})
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusCreated, person(m))
+	writeJSON(w, http.StatusCreated, withLink(m, link))
+	return nil
+}
+
+// makeLink gives a person a new link, where people sign in with passkeys.
+func (s *Server) makeLink(w http.ResponseWriter, r *http.Request, a app.Actor) error {
+	var in struct {
+		Version *int `json:"version"`
+	}
+	if err := readJSON(w, r, &in); err != nil {
+		return err
+	}
+	if in.Version == nil {
+		return domain.Invalidf("version", "Send the version of the access you are changing, so a change made since is not overwritten.")
+	}
+	m, link, err := s.Service.MakeLink(r.Context(), a, r.PathValue("member"), *in.Version)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusCreated, withLink(m, &link))
 	return nil
 }
 

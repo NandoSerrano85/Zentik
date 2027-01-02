@@ -19,6 +19,8 @@ type request struct {
 	path string
 	body any
 	csv  string
+	// byLink sends it where people sign in with passkeys.
+	byLink bool
 }
 
 // calls gives one valid request for every workspace route. The tests below
@@ -29,6 +31,7 @@ var calls = map[string]request{
 	"GET /v1/workspaces/{workspace}/people":                               {path: "{ws}/people"},
 	"POST /v1/workspaces/{workspace}/people":                              {path: "{ws}/people", body: map[string]any{"name": "Planted", "sign_in": "planted", "role": "owner", "all_projects": true}},
 	"PATCH /v1/workspaces/{workspace}/people/{member}":                    {path: "{ws}/people/{member}", body: map[string]any{"version": 1, "ended": true}},
+	"POST /v1/workspaces/{workspace}/people/{member}/link":                {path: "{ws}/people/{member}/link", body: map[string]any{"version": 1}, byLink: true},
 	"GET /v1/workspaces/{workspace}/people/{member}/history":              {path: "{ws}/people/{member}/history"},
 	"POST /v1/workspaces/{workspace}/projects":                            {path: "{ws}/projects", body: map[string]any{"key": "NEW", "name": "Planted"}},
 	"GET /v1/workspaces/{workspace}/projects/{project}/issues":            {path: "{ws}/projects/CHK/issues"},
@@ -51,6 +54,11 @@ func (c *client) call(method string, rq request, slug string) reply {
 		member = "00000000-0000-4000-8000-000000000000"
 	}
 	path = strings.ReplaceAll(path, "{member}", member)
+	if rq.byLink {
+		h := *c.h
+		h.handler = h.byLink
+		c = &client{h: &h, subject: c.subject, token: c.token, headers: c.headers}
+	}
 	if rq.csv != "" {
 		return c.send(method, path, "text/csv", strings.NewReader(rq.csv))
 	}

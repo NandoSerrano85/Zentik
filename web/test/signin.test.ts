@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { afterEach, test } from "node:test";
 
-import { cookieOptions, devSignIn, idCookie, outCookie, pendingCookie, providerSignIn, secureCookies, sessionCookie, signDevToken } from "../lib/signin.ts";
+import { cookieOptions, devSignIn, idCookie, outCookie, passkeySignIn, pendingCookie, providerSignIn, secureCookies, sessionCookie, signDevToken } from "../lib/signin.ts";
 
 // Made up at run time; nothing here is a real secret.
 const secret = (salt: string) => createHash("sha256").update(`${salt}-${process.pid}-${Date.now()}`).digest("hex");
@@ -14,7 +14,7 @@ const PROVIDER = {
   ZENTIK_PUBLIC_URL: "https://zentik.example.com",
 };
 const DEV = { ZENTIK_DEV_SIGNIN: "1", ZENTIK_DEV_AUTH_SECRET: secret("dev") };
-const NAMES = [...Object.keys(PROVIDER), ...Object.keys(DEV), "ZENTIK_OIDC_ISSUR", "ZENTIK_INSECURE_COOKIE", "NODE_ENV"];
+const NAMES = [...Object.keys(PROVIDER), ...Object.keys(DEV), "ZENTIK_OIDC_ISSUR", "ZENTIK_INSECURE_COOKIE", "NODE_ENV", "ZENTIK_AUTH", "ZENTIK_TRACKER_URL"];
 
 const kept = Object.fromEntries(NAMES.map((n) => [n, process.env[n]]));
 function env(values: Record<string, string>) {
@@ -88,4 +88,56 @@ test("without a provider, cookies are as before", () => {
   env({ ...DEV, NODE_ENV: "development" });
   assert.equal(secureCookies(), false);
   assert.equal(sessionCookie(), "zentik_session");
+});
+
+const PASSKEYS = { ZENTIK_AUTH: "passkey", ZENTIK_PUBLIC_URL: "https://zentik.example.com" };
+
+test("passkeys are on when asked for by name, and then they are the only way in", () => {
+  env(PASSKEYS);
+  assert.deepEqual(passkeySignIn(), { mode: "on", publicURL: "https://zentik.example.com" });
+  assert.equal(providerSignIn().mode, "off");
+  assert.equal(devSignIn(), false);
+  assert.equal(secureCookies(), true);
+  assert.ok(names().every((n) => n.startsWith("__Host-")));
+  env({ ...PASSKEYS, ZENTIK_PUBLIC_URL: "http://localhost:3000/" });
+  assert.deepEqual(passkeySignIn(), { mode: "on", publicURL: "http://localhost:3000" });
+  env({});
+  assert.equal(passkeySignIn().mode, "off");
+});
+
+test("the tracker's own word for the two other ways changes nothing about them, except that one is not the other", () => {
+  env({ ...DEV, ZENTIK_AUTH: "dev" });
+  assert.equal(devSignIn(), true);
+  env({ ...PROVIDER, ZENTIK_AUTH: "oidc" });
+  assert.equal(providerSignIn().mode, "on");
+  env({ ...DEV, ZENTIK_AUTH: "oidc" });
+  assert.equal(devSignIn(), false);
+  assert.equal(passkeySignIn().mode, "off");
+});
+
+test("passkeys beside another way in, or set up wrongly, sign nobody in", () => {
+  const cases: [Record<string, string>, RegExp][] = [
+    [{ ...PASSKEYS, ...PROVIDER }, /ZENTIK_OIDC_AUDIENCE, .*are both set/],
+    [{ ...PASSKEYS, ZENTIK_OIDC_ISSUR: "x" }, /ZENTIK_OIDC_ISSUR/],
+    [{ ...PASSKEYS, ...DEV }, /ZENTIK_DEV_AUTH_SECRET, ZENTIK_DEV_SIGNIN/],
+    [{ ...PASSKEYS, ZENTIK_INSECURE_COOKIE: "1" }, /ZENTIK_INSECURE_COOKIE/],
+    [{ ...PASSKEYS, ZENTIK_AUTH: "passkeys" }, /must be what the tracker has/],
+    [{ ZENTIK_AUTH: "passkey" }, /ZENTIK_PUBLIC_URL/],
+    [{ ...PASSKEYS, ZENTIK_PUBLIC_URL: "http://zentik.example.com" }, /ZENTIK_PUBLIC_URL/],
+    [{ ...PASSKEYS, ZENTIK_PUBLIC_URL: "https://zentik.example.com/app" }, /ZENTIK_PUBLIC_URL/],
+    [{ ...PASSKEYS, ZENTIK_PUBLIC_URL: "http://127.0.0.1:3000" }, /must be a name/],
+    [{ ...PASSKEYS, ZENTIK_PUBLIC_URL: "http://[::1]:3000" }, /must be a name/],
+    [{ ...PASSKEYS, ZENTIK_PUBLIC_URL: "https://10.0.0.7" }, /must be a name/],
+    [{ ...PASSKEYS, ZENTIK_TRACKER_URL: "http://tracker.example.com" }, /ZENTIK_TRACKER_URL/],
+  ];
+  for (const [values, says] of cases) {
+    env(values);
+    const p = passkeySignIn();
+    assert.equal(p.mode, "fault", JSON.stringify(Object.keys(values)));
+    assert.match(p.mode === "fault" ? p.fault : "", says);
+    // No other way in opens instead, and cookies stay as strict.
+    assert.equal(devSignIn(), false);
+    assert.notEqual(providerSignIn().mode, "on");
+    assert.equal(secureCookies(), true);
+  }
 });

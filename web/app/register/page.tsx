@@ -11,7 +11,7 @@ export default function Register() {
     <Front side={<AboutZentik />}>
       <h1 className="head">Accounts are opened by hand for now</h1>
       <p className="sub">
-        Zentik is not open for sign-up yet. Each person is added by the people who run it, so there is nothing to fill in here.
+        Zentik is not open for sign-up yet. An owner of your workspace adds you, so there is nothing to fill in here.
       </p>
       <p className="sub">Sign-up will open later, with a paid subscription.</p>
       <p className="sub">If an account has already been opened for you, sign in.</p>

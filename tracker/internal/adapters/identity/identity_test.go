@@ -5,13 +5,17 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/NandoSerrano85/Zentik/tracker/internal/domain"
 )
 
 // provider is a stand-in OpenID Connect provider: a discovery document and
@@ -279,5 +283,59 @@ func TestOIDCFailsAtStartWhenTheIssuerIsWrong(t *testing.T) {
 func TestDevNeedsALongSecret(t *testing.T) {
 	if _, err := NewDev("short"); err == nil {
 		t.Error("a short secret was accepted")
+	}
+}
+
+// A provider that does not hand over its keys says nothing about a token. So
+// it is no refusal: nobody is told that they are signed out, and no approver
+// that nobody approved.
+func TestOIDCKeysThatCannotBeReadAreNoRefusal(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var down atomic.Bool
+	down.Store(true)
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"issuer": srv.URL, "jwks_uri": srv.URL + "/keys", "authorization_endpoint": srv.URL, "token_endpoint": srv.URL})
+	})
+	mux.HandleFunc("/keys", func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "k1", Algorithm: "RS256", Use: "sig"}}})
+	})
+	v, err := NewOIDC(t.Context(), srv.URL, "zentik", "the-web-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var why string
+	v.Refused = func(reason string) { why = reason }
+	claims := jwt.MapClaims{"iss": srv.URL, "aud": "zentik", "sub": "ana", "azp": "the-web-app", "iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix()}
+	good := sign(t, key, jwt.SigningMethodRS256, claims)
+	var de *domain.Error
+	if _, err := v.Verify(t.Context(), good); !errors.As(err, &de) || de.Kind != domain.Busy || why != WhyNoKeys {
+		t.Errorf("with no keys: %v, and the log says %q", err, why)
+	}
+	// What can be refused without a key still is.
+	for name, token := range map[string]string{"no token at all": "zentik", "signed by nobody": sign(t, key, jwt.SigningMethodNone, claims)} {
+		if _, err := v.Verify(t.Context(), token); err != ErrRefused {
+			t.Errorf("%s, with no keys: %v", name, err)
+		}
+	}
+	down.Store(false)
+	if id, err := v.Verify(t.Context(), good); err != nil || id.Subject != srv.URL+"|ana" {
+		t.Errorf("with the keys back: %+v, %v", id, err)
+	}
+	other, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Verify(t.Context(), sign(t, other, jwt.SigningMethodRS256, claims)); err != ErrRefused {
+		t.Errorf("signed with another key: %v", err)
 	}
 }

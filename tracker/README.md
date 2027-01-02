@@ -12,13 +12,14 @@ move issues.
 Hexagonal. Dependencies point inward only.
 
 ```
-cmd/tracker/                 the program: migrate, serve, add-member, set-access, seed-sample
+cmd/tracker/                 the program: migrate, serve, new-workspace, owner-link, add-member, set-access, seed-sample
 internal/domain/             issues, statuses, changes and their rules. No I/O
 internal/app/                what a signed-in person can do. One transaction each
 internal/ports/              what the application needs: a store, a token verifier
 internal/adapters/httpapi/   the HTTP API
 internal/adapters/postgres/  the store, and the migrations it embeds
 internal/adapters/jiracsv/   reads a Jira CSV export
+internal/adapters/passkeys/  checks what a passkey's device answers
 internal/adapters/identity/  checks sign-in tokens: OpenID Connect, or a shared secret for development
 ```
 
@@ -33,10 +34,27 @@ go run ./cmd/tracker migrate
 ```
 
 ```bash
-ZENTIK_AUTH=oidc ZENTIK_OIDC_ISSUER=https://id.example.com/realms/zentik ZENTIK_OIDC_AUDIENCE=https://zentik.example.com/api ZENTIK_OIDC_CLIENT_ID=zentik-web go run ./cmd/tracker serve
+ZENTIK_AUTH=passkey ZENTIK_PUBLIC_URL=https://zentik.example.com go run ./cmd/tracker serve
 ```
 
-`go run ./cmd/tracker help` lists every command and setting.
+```bash
+ZENTIK_AUTH=passkey ZENTIK_PUBLIC_URL=https://zentik.example.com go run ./cmd/tracker new-workspace --name "Checkout team" --owner "Dana Reyes"
+```
+
+The second command prints the link Dana joins by. `go run ./cmd/tracker help`
+lists every command and setting.
+
+`ZENTIK_AUTH` says how people sign in, and there is one way at a time:
+`passkey`, `oidc` for a sign-in provider, or `dev` on a developer's machine.
+With `passkey`, any setting of the other two stops the tracker from starting
+(`TestOnlyOneWayToSignInIsSet`). "Signing in with a passkey", below, says what
+it holds and where.
+
+### Through a sign-in provider
+
+```bash
+ZENTIK_AUTH=oidc ZENTIK_OIDC_ISSUER=https://id.example.com ZENTIK_OIDC_AUDIENCE=https://zentik.example.com/api ZENTIK_OIDC_CLIENT_ID=zentik-web go run ./cmd/tracker serve
+```
 
 With `ZENTIK_AUTH=oidc` the tracker takes a token only if the provider named
 by `ZENTIK_OIDC_ISSUER` signed it, it has not expired, its audience
@@ -45,15 +63,15 @@ by `ZENTIK_OIDC_CLIENT_ID`. All three settings are needed: with one missing
 the tracker does not start. The issuer is checked against the provider when
 the tracker starts, so a wrong value stops it there.
 
-- **The issuer is written exactly as the provider writes it.** Keycloak's
-  is its address and `/realms/zentik`, with no slash at the end; some
-  providers' end in one. Written any other way, the tracker does not start.
+- **The issuer is written exactly as the provider writes it.** Some
+  providers' end in a slash and some do not. Written any other way, the
+  tracker does not start.
 - **The audience is the identifier of the API**, the name Zentik's API was
   given at the provider, such as `https://zentik.example.com/api`. It is not
   the web app's client ID. The ID token a sign-in also produces names the
   web app, so the tracker refuses it.
 - **A person's sign-in subject is the issuer, a bar, and the provider's own
-  identifier for them**: `https://id.example.com/realms/zentik|d158cfef-938c-…`.
+  identifier for them**: `https://id.example.com|d158cfef-938c-…`.
   That whole text is what the People page and `add-member --subject` take.
   Somebody with a login and no workspace is shown theirs on Zentik's first
   screen, to send to an owner; the last part is also beside each person in
@@ -62,9 +80,8 @@ the tracker starts, so a wrong value stops it there.
 - **A token may live 12 hours at most**, from when it was issued to when it
   expires. A token cannot be taken back, so a copy of one works until it
   expires; this is how long that can be. The provider must be set to give
-  tokens of 43200 seconds or less, or the tracker refuses every token;
-  `deploy/keycloak/zentik-realm.json` sets Keycloak so. The life is counted from the
-  date the token gives, so that date must have come: a token dated more
+  tokens of 43200 seconds or less, or the tracker refuses every token. The
+  life is counted from the date the token gives, so that date must have come: a token dated more
   than five minutes ahead of this server's clock is refused, and so is one
   that expires before it was issued. The five minutes are for a provider
   whose clock runs a little ahead. Every route checks tokens through the
@@ -91,11 +108,9 @@ the tracker starts, so a wrong value stops it there.
 `TestOIDCTakesATokenShapedLikeAuth0s`,
 `TestOIDCAcceptsAGoodTokenAndRefusesTheRest` and
 `TestOIDCFailsAtStartWhenTheIssuerIsWrong` hold the first five, and the
-sentence for each refusal, with tokens made for the tests.
-`scripts/e2e-keycloak.sh` adds what a real Keycloak's tokens show, which is
-less: a person's token is taken, one that a second application at the same
-Keycloak obtained for the same API is refused, and with the realm set to
-give 24-hour tokens nobody can sign in.
+sentence for each refusal, with tokens made for the tests. No real provider
+is tried any more: until 1 January 2027 a real Keycloak was, and its tokens
+were taken as these are.
 
 `migrate` connects as the role that owns the schema and creates a second
 role, `zentik_app`, with no login and the least it needs. `serve` switches
@@ -258,6 +273,87 @@ What an agent read is the reason to limit it. Text hidden in an issue can
 have an agent repeat, in a comment on its own issue, what it can read
 elsewhere, so give an agent the projects its work needs and no more.
 
+## Signing in with a passkey
+
+With `ZENTIK_AUTH=passkey` the tracker keeps the accounts itself. There are
+no passwords, and nothing else to run.
+
+**How it goes.** An owner adds somebody on the People page and gets a link,
+once. They send it to that person. Whoever opens it makes a passkey on their
+device, which ties it to this site's address, and they are in. From then on
+they press "Sign in" and their device asks for a face, a fingerprint or its
+PIN. If the device is lost, an owner makes them a new link. The first owner
+of a workspace, and an owner with no other owner to ask, get theirs from
+whoever runs the tracker (`new-workspace`, `owner-link`).
+
+**What is kept.** For each account its passkey's public key, which opens
+nothing by itself. For each link and each session the SHA-256 of 32 random
+bytes, so a copy of the database signs nobody in. An account is one passkey
+and has no name; `members` says what it opens, by the subject
+`passkey:<account>`.
+
+| Rule | Where it is held | Proof |
+| --- | --- | --- |
+| The only way to an account is a link, made by an owner for one person, or by an operator for an owner. A passkey nobody gave a link for cannot be stored | The database, by triggers: a passkey is for the account the link being shown makes | `TestTheDatabaseHoldsTheRulesOfSigningIn`, `TestALinkWorksOnce` |
+| A link works once, for 72 hours, until a newer one is made or the person's access ends. Giving the access back does not bring the link back, and which of two links is the newer is not a clock's to say. Two who open it at one moment: one is in | The database, under a lock on the link; the program says why | `TestALinkWorksOnce`, `TestANewLinkEndsWhatCameBefore`, `TestALinkOpenedWhileItIsReplaced`, `TestALinkOfSomebodyWhoseAccessEndedMakesNothing`, `TestTheNewerLinkIsTheOneMadeLater` |
+| Making a link ends the old passkey's access to that workspace, every session of it there and every older link, at once | The database moves the member to an account that does not exist yet, in the same write | `TestANewLinkEndsWhatCameBefore`, `TestALinkIsInHistoryAndReplacesWhatWasThere` |
+| What a link replaced stays replaced: a passkey that was used in a workspace before opens no link there, and its owner is told to make a new one | The database; the program says why | `TestAPasskeyThatWasHereOpensNoLink`, `TestANewLinkIsNotOpenedByWhatItReplaced`, `TestSomebodyAddedAgainMakesANewPasskey` |
+| A link is about one place in one workspace. Whoever makes links in one has no say over, and learns nothing of, the same person's place in another. The People page names no account. An owner who looks at a link they made, before it is opened, can read the id of the account it will make, which opens nothing. Nor does a member's `version` tell: opening a link counts one up, whichever passkey opened it | The database; the program leaves `sign_in` empty for a passkey | `TestALinkIsAboutOneWorkspace`, `TestOpeningALinkIsANewVersion` |
+| Opening a link gives the place it is for and no more: not a role, a name or a project, nor a line in anybody else's history | The database, by `each_source_writes_only_its_own` and the trigger on `members` | `TestOpeningALinkGivesNothingElse`, `TestTheDatabaseHoldsTheRulesOfSigningIn` |
+| No link makes a new owner. Where people use passkeys, nobody is made an owner before they have one here: not a person waiting for a link, nor one whose sign-in is still a provider's | The program and the database | `TestNobodyBecomesAnOwnerByALink`, `TestWhoComesInByALinkIsNoOwnerYet`, `TestAnOwnerIsToldHowEachSignsIn` |
+| An owner makes no link for themselves, which would sign them out before they had opened it | The program alone. The database takes one in an owner's own name, because that is what `owner-link` makes | `TestNobodyBecomesAnOwnerByALink` |
+| A workspace keeps an owner who can sign in, also when two make each other a link at once, or one makes a link while the other ends their access. One who waits for a link is not counted, nor is one whose sign-in is a provider's where people use passkeys | The database, under a lock on the workspace; the program takes the lock first and tells the second owner why | `TestTwoOwnersCannotLockEachOtherOut`, `TestTwoOwnersActingOnEachOther`, `TestAnOwnerWhoWaitsForALinkIsNotLeft`, `TestAnOwnerWhoSignsInAnotherWayIsNotLeft` |
+| Who made a link, and when it was opened, are in the history of access and cannot be left out | The database writes both lines itself | `TestALinkIsInHistoryAndReplacesWhatWasThere` |
+| A device's answer counts only whole: made for this site's exact address, by the passkey it names, after the device saw who was there, to a question this tracker asked for this purpose in the last five minutes (ten for a link's, which is read before anybody presses), and once | The program, with [go-webauthn](https://github.com/go-webauthn/webauthn); once, by the database | `TestADevicesAnswerIsTakenOnlyWhole`: 15 spoiled answers, each tried to sign in and to join, and 12 more that are another's, for another question, late or repeated |
+| A passkey that was copied is noticed, on devices that count: a count that does not go up signs nobody in | The program and the database | `TestACopiedPasskeyIsNoticed`, `TestAPasskeysCountOnlyGoesUp` |
+| A session lasts 12 hours. Signing out ends it. A new link, and ended access, end it for that workspace at once and for good: access that is given back is for the next sign-in | The database numbers links and sessions as they come, and moves the number a member is counted from, which no statement can set; the program asks for it on every request | `TestEndingAccessSignsOut`, `TestANewLinkIsNotOpenedByWhatItReplaced`, `TestASessionEndsInOneWorkspaceAlone`, `TestNobodySaysWhereSignInsCountFrom`, `TestASessionEndsForGood` |
+| When a session cannot be looked up just now, or a provider's keys cannot be read, nobody is told that they are signed out, and no approver that nobody approved | The program | `TestAnUnansweredLookupIsNoRefusal`, `TestOIDCKeysThatCannotBeReadAreNoRefusal` |
+| Somebody whose access is newer than their session is told to sign in again, and nobody else learns that the workspace is there | The program | `TestASessionEndsInOneWorkspaceAlone` |
+| A passkey, a session, a link and the tracker's key are read only by whoever shows the one they name. A query that forgets to say which finds nothing | The database, by row-level security forced on all four tables | `TestARowOpensOnlyToWhoeverShowsIt` |
+| The server's role removes nothing but a session whose time has passed, and can change only the columns that change. It stores no link that is used already and no session that has ended | The database's grants | `TestWhatTheServersRoleMayDoToSignIn`, `TestSessionsWhoseTimeHasPassedGo` |
+| A stranger's request leaves no row, and is read to 24 KB, 16 KB of it a device's answer | The program: a question carries the tracker's own mark and its time, so none is kept | `TestWhatAStrangerSendsIsLimited` |
+| Nobody makes a workspace for themselves, and with a provider none of this answers | The program | `TestFromTheFirstLinkToSigningInAgain`, `TestWithAProviderThereAreNoPasskeys` |
+
+Each rule was broken once in the code to see its test fail.
+
+**Why there is no limit on tries.** Nothing here can be guessed: a link, a
+session and a question's mark are 32 random bytes or made from them, and a
+passkey is a signature. What a stranger can do is make the tracker work, as
+on any public address. A limit by caller belongs at the proxy in front.
+
+**An agent cannot sign in with one.** A link is made for people only, and an
+agent that reads issue text has no route that makes, shows or opens one.
+
+What this does not do:
+
+- It does not stop whoever makes a link from opening it themselves and acting
+  as that person. History says who made it and when it was opened, and the
+  person it was for finds that theirs does not work. An owner can already
+  give anybody any role; what this adds is another's name.
+- It does not say whose passkey was copied, nor stop the copy for good. The log
+  says that there may be two of one; an owner who learns whose makes that
+  person a new link. Passkeys that devices copy by themselves do not count.
+- It does not end a provider's token. With `ZENTIK_AUTH=oidc`, access that is
+  ended is refused at once, and a token from before works again if the access
+  is given back while the token lasts, which is 12 hours at most.
+- It does not know whether a link reached the right person. Whoever opens it
+  first has the place. It is sent by whatever means the owner trusts.
+- It does not prove which device a passkey is on: any maker is taken, and
+  most passkeys are copied between a person's devices by Apple, Google or a
+  password manager. Who gets into that account there has the passkey.
+- It does not survive a change of address. Passkeys belong to
+  `ZENTIK_PUBLIC_URL`; if that changes, everybody needs a new link.
+- It does not take a workspace from passkeys to a provider. The other way there
+  is `owner-link`, and the owner makes links for the rest. This way nobody's
+  sign-in can be changed, because somebody who has signed in keeps theirs, and
+  the commands find no owner to act as. So choose a provider before people
+  have joined, or keep passkeys.
+- It has no command to change the key that questions are marked with. That key
+  signs nobody in: who has it, from a stolen backup, still needs a passkey to
+  answer, and each answer still works once.
+- It does not sign programs in. An agent is held to the MCP server's secret,
+  as below.
+
 ## The API
 
 All bodies are JSON. Errors are `{"error": {"code", "field", "message"}}`,
@@ -266,11 +362,17 @@ and the message is written to be shown to a person.
 | Route | What it does |
 | --- | --- |
 | `GET /healthz` | Says the service is up |
-| `GET /v1/me` | Who you are, what the sign-in provider calls you (`sign_in`), and the workspaces you are in |
-| `POST /v1/workspaces` | Creates a workspace with you as its owner |
+| `POST /v1/sign-in/options` | What a browser needs to ask a device for a passkey. No sign-in. These five answer with `ZENTIK_AUTH=passkey` only |
+| `POST /v1/sign-in` | Takes the device's answer and begins a session. No sign-in |
+| `POST /v1/links/look` | Whom a link is for and where, and what a browser needs to make a passkey. The link is not spent. No sign-in, but the link |
+| `POST /v1/links/open` | Takes the device's answer, spends the link and begins a session. No sign-in, but the link |
+| `POST /v1/sign-out` | Ends the session it is sent with |
+| `GET /v1/me` | Who you are, your sign-in identifier (`sign_in`), and the workspaces you are in |
+| `POST /v1/workspaces` | Creates a workspace with you as its owner. Refused with passkeys: whoever runs the tracker makes them |
 | `GET /v1/workspaces/{workspace}` | Its members, and the projects you can open |
 | `POST /v1/workspaces/{workspace}/projects` | Creates a project. Owners |
-| `GET /v1/workspaces/{workspace}/people` | Everybody, with role, projects, sign-in and whether they have used it (`signed_in`). Owners |
+| `GET /v1/workspaces/{workspace}/people` | Everybody, with role, projects, how they sign in (`signs_in`: `passkey`, `link`, `provider` or null), whether they have (`signed_in`), and until when a link waits for them (`link_until`). Owners |
+| `POST /v1/workspaces/{workspace}/people/{member}/link` | Makes somebody a new link and answers with it, once. Needs the `version` you read. Passkeys only. Owners |
 | `GET /v1/workspaces/{workspace}/people/{member}/history` | Changes to one person's access, newest first, 50 at a time; `before` takes the last number of the page before. Owners |
 | `POST /v1/workspaces/{workspace}/people` | Adds a person, with a role and projects. An agent is added by a command. Owners |
 | `PATCH /v1/workspaces/{workspace}/people/{member}` | Changes a role or projects, puts right a `sign_in` nobody has used yet, or ends access (`ended`) and gives it back. Needs the `version` you read. Owners |
@@ -342,7 +444,8 @@ tracker add-member --workspace checkout-team --as <your subject> --kind agent --
 `--projects` takes the keys of the projects the agent can open, or `all`;
 without it nothing is added. `tracker set-access` changes them later, ends
 its access (`--end`) or gives it back (`--restore`), as an owner can on the
-People page. `--as` must be an owner's subject.
+People page. `--as` is an owner's subject, or with passkeys their name in
+the workspace.
 
 The secret must be 32 characters or more, and only its SHA-256 is given to
 the tracker. Without `ZENTIK_MCP_TOKEN_SHA256` the routes for agents refuse
@@ -350,8 +453,8 @@ everyone; a value that is not 64 hex digits stops the server. Whoever holds
 the secret can act as any agent in any workspace, so keep it where only the
 MCP server reads it. It cannot write a risky change: that needs a person.
 
-Two limits of this arrangement, which stand until a sign-in provider is
-chosen:
+Two limits of this arrangement, which stand until agents have logins of their
+own:
 
 - An approver's sign-in token passes through the web app and the MCP server
   each time they decide something, and it is good for this whole API, not

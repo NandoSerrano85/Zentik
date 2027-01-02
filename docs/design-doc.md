@@ -124,7 +124,10 @@ Added by the owner on 30 December 2026. A person has one role in a workspace.
 - **A sign-in identifier typed wrong** can be put right by an owner until that person first opens the workspace. After that it is theirs for good.
 - **The database holds these rules.** A query that forgets them reads nothing it should not, and a write that forgets them is refused.
 
-The sign-in itself is made at the sign-in provider. Inviting somebody by email, groups of people and roles made to order are left out.
+- **Signing in** is with a passkey, and Zentik keeps the accounts itself. An owner who adds somebody gets a link to send them: it works once, for 72 hours, and a new one replaces it. A new link is also what helps somebody who has lost their device, and it ends their old passkey and every session in that workspace at once, for good. Whoever runs Zentik makes a workspace and its first owner's link. A team that has its own sign-in provider can use that instead.
+- **A link never makes an owner** of somebody who was not one, and nobody makes a link for themselves.
+
+Inviting somebody by email, groups of people, roles made to order, a second passkey for one account and a page of one's own passkeys are left out. Zentik sends no email: an owner sends the link themselves.
 
 ## MCP server: port to Go
 
@@ -192,6 +195,10 @@ Agents have one way in, and it goes through the MCP server.
 | `comments` | Text, author, person or agent | Author required |
 | `events` | Every change: who, what, old and new value | Rows can be added, never edited |
 | `pull_requests` | Repository, number, state, checks | One row per pull request |
+| `passkeys` | One account each: its passkey's public key and how often it was used | Made only by an open link; read only by whoever shows it |
+| `sign_in_links` | Who a link is for, who made it, until when, and when it was opened | Only the hash is kept; works once; nothing is removed |
+| `sessions` | Whose session it is, from when and until when | Only the hash is kept; 12 hours at most; ends once; removed when its time has passed |
+| `sign_in_key` | What the tracker marks its questions to a device with | One row, made by the migration; nobody can set it |
 
 ## Build phases
 
@@ -236,7 +243,7 @@ Four phases. None starts until the gate before it passes; inside a phase, the la
 | Decision | Recommendation | Why it matters |
 | --- | --- | --- |
 | Can agents merge their own pull requests? | No, until phase 3 passes | Merging moves an issue to Done, so an agent that can merge can finish work nobody reviewed |
-| Sign-in provider | **Chosen: Keycloak, run by us beside Zentik** (29 December 2026, in place of Auth0, chosen the day before and never tried). An OpenID Connect provider that supports logins for programs | People and agents both need accounts, and the MCP server expects an outside provider |
+| How people sign in | **Chosen: passkeys, made and checked by Zentik itself** (1 January 2027, in place of Keycloak, which ran beside it for three days and never had a person in it). An OpenID Connect provider stays as a setting for a team that has one | One server and one database less to run, and ending somebody's access signs them out at once. Agents' own logins over the network are still to be chosen: the MCP server expects an outside provider for them |
 | Where the code lives | One new repository for the tracker; the MCP server stays in its own | The MCP server is public and useful without the tracker |
 | Typeface and logo | Typeface chosen (Fira Sans, see DESIGN.md); logo before phase 4 | The name is Zentik. Phases 1 to 3 can use the name as plain text |
 | How long a claim lasts | 30 minutes | Too short interrupts long test runs; too long leaves crashed work stuck |

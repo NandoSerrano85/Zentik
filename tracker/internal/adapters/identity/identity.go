@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,7 +19,7 @@ import (
 
 // ErrRefused is returned for every token that fails a check. Callers get no
 // detail, so a caller probing with bad tokens learns nothing from the reply.
-var ErrRefused = errors.New("the token was refused")
+var ErrRefused = domain.Unauthenticatedf("Sign in first.")
 
 const (
 	DevIssuer   = "zentik-dev"
@@ -96,6 +97,7 @@ type OIDC struct {
 // on the day the first person cannot sign in.
 const (
 	WhyProvider = "its signature, issuer or audience is not what this server expects: compare ZENTIK_OIDC_ISSUER and ZENTIK_OIDC_AUDIENCE with the provider"
+	WhyNoKeys   = "the provider's keys could not be read, so nothing could be checked: see whether the provider answers"
 	WhyExpired  = "it has expired, or does not say when it expires"
 	WhyNobody   = "it names nobody: it has no subject"
 	WhyLife     = "it lives longer than 12 hours, or does not say when it was issued: set the API's token lifetime at the provider to 43200 seconds or less"
@@ -170,6 +172,15 @@ func (o *OIDC) Verify(ctx context.Context, token string) (domain.Identity, error
 		var expired *oidc.TokenExpiredError
 		if errors.As(err, &expired) {
 			return refuse(WhyExpired)
+		}
+		// Without the provider's keys a good token and a bad one look the
+		// same, so nobody is refused for it. The library hands the reason on
+		// as text alone. Everything else it says begins otherwise.
+		if strings.HasPrefix(err.Error(), "failed to verify signature: fetching keys") {
+			if o.Refused != nil {
+				o.Refused(WhyNoKeys)
+			}
+			return domain.Identity{}, domain.Busyf("Your sign-in cannot be checked just now. Nothing was changed. Try again in a moment.")
 		}
 		return refuse(WhyProvider)
 	}

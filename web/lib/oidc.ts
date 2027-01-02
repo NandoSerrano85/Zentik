@@ -469,7 +469,7 @@ export function signOutURL(s: Settings, endSession: string, idToken: string | un
 // Whether a request to begin a sign-in came from this app's own page. A
 // browser says where a request came from; the answer is compared with this
 // app's own address, and with nothing a proxy in between might write.
-export function ownPage(header: (name: string) => string | null, s: Settings): boolean {
+export function ownPage(header: (name: string) => string | null, s: Pick<Settings, "publicURL">): boolean {
   const site = header("sec-fetch-site");
   if (site) return site === "same-origin";
   const origin = header("origin");

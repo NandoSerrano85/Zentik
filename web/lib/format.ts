@@ -107,6 +107,14 @@ export interface RowState {
   tone: "plain" | "quiet" | "blocked";
 }
 
+// When something within the week will stop: "today at 14:05", "tomorrow at
+// 14:05" or "Monday at 14:05".
+export function untilPhrase(at: Date, now: Date): string {
+  const days = Math.round((startOfDay(at) - startOfDay(now)) / 86_400_000);
+  const time = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+  return `${days <= 0 ? "today" : days === 1 ? "tomorrow" : DAYS[at.getDay()]} at ${time}`;
+}
+
 // The last column of a list row: the one thing worth knowing about the
 // issue right now. Blocked wins over everything else.
 export function rowState(
