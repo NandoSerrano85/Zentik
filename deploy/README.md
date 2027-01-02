@@ -3,8 +3,7 @@
 What a deployment runs, and how it is proved before anything is hosted.
 It runs on Railway since 29 December 2026: "On Railway" below says how it
 is set up there and what was seen, and "Not proved" what is still open.
-**What runs there today is the version before this one**, with Keycloak for
-sign-in. "Moving Railway to passkeys" says how it gets from there to here.
+People sign in there with passkeys since 2 January 2027.
 
 ## What runs
 
@@ -121,7 +120,8 @@ own on every pull request.
 
 One project, `zentik`, one environment. Three services are built from this
 repository by the Dockerfile named; the database is Railway's own PostgreSQL
-18. Until the move below, two more run there: `keycloak` and `keycloak-db`.
+18. Two more are left from before the move below and used by nothing:
+`keycloak` and `keycloak-db`.
 
 **None of this set-up is in the repository yet.** Each line of the table
 below is a setting held in Railway and nowhere else. Nothing here checks
@@ -189,7 +189,8 @@ How the settings of "Settings" above are given there:
 
 ### Moving Railway to passkeys
 
-Not done yet. Nobody has an account there, so nobody is signed out by it.
+Done on 2 January 2027, but for step 4. Nobody had an account there, so
+nobody was signed out by it. What was seen is at the end of the next part.
 
 1. Pin `prepare` to the new commit and wait for it: it applies migration
    0005.
@@ -252,6 +253,23 @@ workspaces. The same day the web app's address became
 stopped answering. Keycloak's realm still holds the old address, so nobody
 can complete a sign-in there until the move above. Nobody had an account.
 
+On 2 January 2027 the three were moved to passkeys, in the order above.
+Prepare applied migration 0005 and the tracker started on it. The `ZENTIK_OIDC_…`
+settings were emptied and not taken off, which both programs read as not
+set. One of them, the client secret on `web`, kept its value until it was
+emptied a second time: for two hours the web app said that it was set up
+wrongly and offered no sign-in, as it must with settings for two ways. So
+look at `web`'s log after such a change, and not at `/healthz` alone, which
+answered all the while.
+
+Then, from outside: every page before sign-in opened at desk and phone width
+with no error and no cookie; a device with no passkey, a link that was made
+up, a request from another site's page and one of 90 KB were each refused,
+and so was every request to the tracker with no session or a made-up one; the
+questions name `zentik-app.up.railway.app`, where the passkeys belong.
+The same day the owner made the first workspace over `railway ssh`, opened the
+link with a device of their own, and was in.
+
 ## After the first start
 
 1. Make the first workspace and its owner's link, with the command in the
@@ -274,11 +292,11 @@ can complete a sign-in there until the move above. Nobody had an account.
 
 ## Not proved, and known limits
 
-- **A whole sign-in on the deployment, and a real device anywhere.** The path
-  is proved on these images by `scripts/e2e-deploy.sh`, with a device that
-  Chromium plays itself. Do step 1 and 2 above with a phone and a computer
-  before anyone else is given a link.
-- **`railway ssh`** was not tried from here.
+- **Which devices work.** One person has joined on the deployment, with one
+  device. Every other check uses a device that Chromium plays itself, also
+  that of these images, `scripts/e2e-deploy.sh`. Signing out and in again,
+  a second person's link and a second kind of device are still to be tried
+  there.
 - **Plain http is kept out by the platform's proxy**, not by the tracker or
   the web app. A browser makes no passkey over plain http, and the session
   cookie is never sent over it.

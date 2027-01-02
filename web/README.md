@@ -187,7 +187,8 @@ tracker's threat model.
 
 What is known not to be covered: the checks use a device that Chromium plays
 itself (`WebAuthn.addVirtualAuthenticator`), which Firefox and WebKit do not
-have. Nobody has signed in here with a real phone, a security key or Safari.
+have. One person has joined with a device of their own, on the deployment;
+which devices and browsers work has not been gone through.
 
 To try it on one machine, start the tracker and this app with
 `ZENTIK_AUTH=passkey ZENTIK_PUBLIC_URL=http://localhost:3000` and open

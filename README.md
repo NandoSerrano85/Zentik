@@ -224,7 +224,8 @@ in [the design doc](docs/design-doc.md#data-the-tracker-stores).
   deployment runs, behind https
   ([how](web/README.md#sign-in-with-a-passkey),
   [what holds it](tracker/README.md#signing-in-with-a-passkey)).
-  **The deployment still runs the version before, on Keycloak.**
+  The deployment runs it since 2 January 2027, and its first owner joined
+  there by a link.
 - [x] Sign-in through an OpenID Connect provider, as a setting in place of
   passkeys, for a team that has one. Proved in a real browser against a
   stand-in provider. See
