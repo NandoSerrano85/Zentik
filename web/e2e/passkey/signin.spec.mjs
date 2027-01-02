@@ -166,7 +166,7 @@ test("an owner adds somebody by a link, and gives them a new one when the device
   // No identifier to type, and no owner by a link.
   assert.equal(await page.getByLabel("Sign-in identifier").count(), 0);
   assert.equal(await page.getByRole("radio", { name: /^Owner/ }).count(), 0);
-  await page.getByText("They can be made an owner once they have joined.").waitFor();
+  await page.getByText("They can be made an owner once they have a passkey here.").waitFor();
   assert.deepEqual(await violations(page), []);
   await page.getByLabel("Name").fill("Ben Ito");
   await page.getByRole("radio", { name: /^Member/ }).check();

@@ -46,7 +46,8 @@ person joins: after a change nobody's passkey works, and everybody needs a
 new link.
 
 With a sign-in provider of your own in place of passkeys, see
-[web/README.md](../web/README.md#sign-in-through-a-provider).
+[web/README.md](../web/README.md#sign-in-through-a-provider). Choose before
+people join: a workspace goes from a provider to passkeys, and not back.
 
 The tracker's image listens on port 8080 and the web app's on 3000, both
 plain http: the platform's proxy ends https.

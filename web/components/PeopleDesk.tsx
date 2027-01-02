@@ -359,7 +359,7 @@ function AccessFields(p: { value: Access; onChange: (a: Access) => void; project
               </span>
             </label>
           ))}
-          {p.toJoin && <p className="help">They can be made an owner once they have joined.</p>}
+          {p.toJoin && <p className="help">They can be made an owner once they have a passkey here.</p>}
           {says("role")}
         </fieldset>
       )}
@@ -720,7 +720,7 @@ function OnePerson(p: {
         </>
       ) : mode === "change" ? (
         <form onSubmit={submit} noValidate data-begun={begun(access.role !== (who.role ?? "") || !sameProjects(access, who) || (mayPutRight && signIn !== (who.sign_in ?? "")))}>
-          <AccessFields value={access} onChange={(a) => (setAccess(a), setErr(null))} projects={p.projects} isAgent={isAgent} toJoin={waits && who.role !== "owner"} err={err} />
+          <AccessFields value={access} onChange={(a) => (setAccess(a), setErr(null))} projects={p.projects} isAgent={isAgent} toJoin={byLink && who.signs_in !== "passkey" && who.role !== "owner"} err={err} />
           {mayPutRight && (
             <TextField
               id="a-sign"

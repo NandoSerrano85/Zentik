@@ -272,6 +272,10 @@ func (s *Service) ChangeAccess(ctx context.Context, a Actor, memberID string, ve
 				if *c.Role == domain.RoleOwner && was.Role != domain.RoleOwner && was.SignsIn == domain.ByLink {
 					return domain.Invalidf("role", ownersJoinFirst)
 				}
+				// Their way in is a link to come, as if one were waiting.
+				if *c.Role == domain.RoleOwner && was.Role != domain.RoleOwner && was.Kind == domain.Person && s.Passkeys() && was.SignsIn != domain.ByPasskey {
+					return domain.Invalidf("role", "%s has no passkey here yet. Make them a sign-in link, and make them an owner after they have joined by it.", was.Name)
+				}
 				m.Role = *c.Role
 			}
 			if c.AllProjects != nil {

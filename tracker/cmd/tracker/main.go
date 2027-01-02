@@ -197,12 +197,16 @@ func openStore(ctx context.Context) (*postgres.Store, error) {
 
 // newService is the tracker on a store, with passkeys when ZENTIK_AUTH says
 // so. refused is told why a passkey was not taken; it may be nil.
-func newService(store *postgres.Store, getenv func(string) string, refused func(string)) (*app.Service, error) {
+// Every command asks here, so none runs with settings that serve refuses.
+func newService(store *postgres.Store, refused func(string)) (*app.Service, error) {
+	if err := oneSignIn(os.Getenv("ZENTIK_AUTH"), os.Environ()); err != nil {
+		return nil, err
+	}
 	svc := app.New(store, nil)
-	if getenv("ZENTIK_AUTH") != "passkey" {
+	if os.Getenv("ZENTIK_AUTH") != "passkey" {
 		return svc, nil
 	}
-	p, err := passkeys.New(getenv("ZENTIK_PUBLIC_URL"))
+	p, err := passkeys.New(os.Getenv("ZENTIK_PUBLIC_URL"))
 	if err != nil {
 		return nil, err
 	}
@@ -318,9 +322,6 @@ func serve(ctx context.Context) error {
 	if err := ownersSettings(os.Getenv("ZENTIK_AUTH"), os.Getenv); err != nil {
 		return err
 	}
-	if err := oneSignIn(os.Getenv("ZENTIK_AUTH"), os.Environ()); err != nil {
-		return err
-	}
 	// Why a sign-in was refused goes to the log, never to the caller: a fixed
 	// sentence, at most once a minute for each.
 	why := identity.OnceAMinute(func(why string) { log.Warn("a sign-in was refused", "why", why) }, time.Now)
@@ -329,7 +330,7 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	defer store.Close()
-	svc, err := newService(store, os.Getenv, why)
+	svc, err := newService(store, why)
 	if err != nil {
 		return err
 	}
@@ -436,7 +437,7 @@ func addMember(ctx context.Context, args []string) error {
 		return err
 	}
 	defer store.Close()
-	svc, err := newService(store, os.Getenv, nil)
+	svc, err := newService(store, nil)
 	if err != nil {
 		return err
 	}
@@ -481,7 +482,7 @@ func passkeyService(ctx context.Context) (*app.Service, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	svc, err := newService(store, os.Getenv, nil)
+	svc, err := newService(store, nil)
 	if err != nil {
 		store.Close()
 		return nil, nil, err
@@ -614,7 +615,7 @@ func setAccess(ctx context.Context, args []string) error {
 		return err
 	}
 	defer store.Close()
-	svc, err := newService(store, os.Getenv, nil)
+	svc, err := newService(store, nil)
 	if err != nil {
 		return err
 	}
@@ -698,7 +699,7 @@ func linkRepository(ctx context.Context, args []string) error {
 		return err
 	}
 	defer store.Close()
-	svc, err := newService(store, os.Getenv, nil)
+	svc, err := newService(store, nil)
 	if err != nil {
 		return err
 	}
@@ -749,7 +750,7 @@ func webhookSecret(ctx context.Context, args []string) error {
 		return err
 	}
 	defer store.Close()
-	svc, err := newService(store, os.Getenv, nil)
+	svc, err := newService(store, nil)
 	if err != nil {
 		return err
 	}
@@ -781,7 +782,7 @@ func gateReport(ctx context.Context, args []string) error {
 		return err
 	}
 	defer store.Close()
-	svc, err := newService(store, os.Getenv, nil)
+	svc, err := newService(store, nil)
 	if err != nil {
 		return err
 	}

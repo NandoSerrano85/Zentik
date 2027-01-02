@@ -158,6 +158,20 @@ func (s *Store) Memberships(ctx context.Context, id domain.Identity) ([]ports.Me
 	return out, err
 }
 
+func (s *Store) NewerThan(ctx context.Context, id domain.Identity, slug string) (bool, error) {
+	var newer bool
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := s.scope(ctx, tx, "", id.Subject); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM members m JOIN workspaces w ON w.id = m.workspace_id
+			               WHERE w.slug = $1 AND m.subject = $2 AND m.ended_at IS NULL AND m.subject LIKE 'passkey:%' AND m.signs_in_from >= $3)`,
+			slug, id.Subject, id.Session).Scan(&newer)
+	})
+	return newer, err
+}
+
 func (s *Store) CreateWorkspace(ctx context.Context, ws domain.Workspace, first domain.Member, also func(ports.Tx, domain.Member) error) (domain.Member, error) {
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := s.scope(ctx, tx, ws.ID, first.Subject); err != nil {

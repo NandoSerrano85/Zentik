@@ -96,6 +96,13 @@ func (s *Service) membershipIn(ctx context.Context, id domain.Identity, slug str
 			return m, nil
 		}
 	}
+	// It may be theirs, and their session from before it was. That is said of
+	// nobody's membership but their own.
+	if newer, err := s.store.NewerThan(ctx, id, slug); err != nil {
+		return ports.Membership{}, err
+	} else if newer {
+		return ports.Membership{}, domain.Unauthenticatedf("Sign in again to open this workspace. Your access to it is newer than your sign-in.")
+	}
 	return ports.Membership{}, domain.NotFoundf(noWorkspace)
 }
 

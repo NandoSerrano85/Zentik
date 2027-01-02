@@ -433,6 +433,62 @@ func TestAnOwnerWhoSignsInAnotherWayIsNotLeft(t *testing.T) {
 	}
 }
 
+// Where people use passkeys, somebody with a provider's sign-in comes in by a
+// link, which goes to whoever gets hold of it. So they are made no owner
+// before, nor added as one. Where people use a provider, they are.
+func TestWhoComesInByALinkIsNoOwnerYet(t *testing.T) {
+	s := open(t)
+	a := fill(t, s)
+	passkey := domain.PasskeyIssuer + a.account
+	if _, err := s.try(t, showing{workspaceID: a.ws, subject: a.owner}, `UPDATE members SET role = 'owner' WHERE subject = $1`, passkey); err != nil {
+		t.Fatal(err)
+	}
+	for what, c := range map[string]struct {
+		sql string
+		arg string
+	}{
+		"made one":     {`UPDATE members SET role = 'owner' WHERE id = $1::uuid`, a.plain},
+		"added as one": {`INSERT INTO members (workspace_id, kind, name, subject, role, all_projects) VALUES (app_workspace_id(), 'person', 'New', $1, 'owner', true)`, "https://id.example.com|" + uuid(t, s)},
+	} {
+		if _, err := s.try(t, showing{workspaceID: a.ws, subject: passkey}, c.sql, c.arg); code(err) != insufficientPrivilege {
+			t.Errorf("%s, by an owner with a passkey: %v", what, err)
+		}
+		if n, err := s.try(t, showing{workspaceID: a.ws, subject: a.owner}, c.sql, c.arg); err != nil || n != 1 {
+			t.Errorf("%s, by an owner with a provider's sign-in: %d, %v", what, n, err)
+		}
+	}
+}
+
+// A link that is opened while a newer one is being made opens nothing, and
+// nobody is told that it did.
+func TestALinkOpenedWhileItIsReplaced(t *testing.T) {
+	s := open(t)
+	a, b := fill(t, s), fill(t, s)
+	ctx := t.Context()
+	for name, known := range map[string]bool{"a new passkey": false, "one they had": true} {
+		l, _, err := s.Link(ctx, makeLink(t, s, a, a.invited, time.Now()), time.Now())
+		if err != nil || l == nil {
+			t.Fatalf("the link: %+v, %v", l, err)
+		}
+		now := time.Now()
+		k := domain.Passkey{CredentialID: bytesOf(t, 32), Account: l.Account, PublicKey: []byte{1}}
+		if known {
+			k = domain.Passkey{CredentialID: b.cred, Account: b.account}
+		}
+		err = meet(t, s, a.ws, a.owner, func(tx *txStore) error {
+			return tx.InsertLink(domain.Link{TokenHash: bytesOf(t, 32), MemberID: a.invited, Account: uuid(t, s), MadeBy: a.person, At: now, ExpiresAt: now.Add(time.Hour)})
+		}, func() error {
+			return s.OpenLink(ctx, *l, k, !known, domain.Session{TokenHash: bytesOf(t, 32), Account: k.Account, Challenge: bytesOf(t, 56), At: now, ExpiresAt: now.Add(time.Hour)})
+		}, func(*txStore) error { return nil })
+		if err == nil || !strings.Contains(err.Error(), linkUsed) {
+			t.Errorf("%s: %v, want a refusal that says %q", name, err, linkUsed)
+		}
+	}
+	if n := number(t, s, a.ws, a.owner, `SELECT count(*)::int FROM member_events WHERE kind = 'link_opened' AND member_id = '`+a.invited+`'`); n != 0 {
+		t.Errorf("history says %d times that it was opened", n)
+	}
+}
+
 // Somebody who opens a link gets the place it is for and no more: not in the
 // same breath either, when the link has just been opened and they are in.
 func TestOpeningALinkGivesNothingElse(t *testing.T) {

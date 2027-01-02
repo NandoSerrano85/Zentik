@@ -48,6 +48,12 @@ func TestTheCommandsThatMakeLinks(t *testing.T) {
 		t.Errorf("with a wrong address: %v", err)
 	}
 	t.Setenv("ZENTIK_PUBLIC_URL", "https://zentik.example.com")
+	// What serve refuses to start with, no command runs with.
+	t.Setenv("ZENTIK_OIDC_ISSUER", "https://id.example.com")
+	if err := newWorkspace(ctx, []string{"--name", "Commands", "--owner", "Olive Owner"}, &out); err == nil || !strings.Contains(err.Error(), "ZENTIK_OIDC_ISSUER are both set") {
+		t.Errorf("with two ways to sign in: %v", err)
+	}
+	t.Setenv("ZENTIK_OIDC_ISSUER", "")
 	link := regexp.MustCompile(`(?m)^https://zentik\.example\.com/join#[A-Za-z0-9_-]{43}$`)
 	links := map[string]bool{}
 	printed := func(err error) {

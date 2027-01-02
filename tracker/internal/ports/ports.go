@@ -30,6 +30,9 @@ type Store interface {
 	// where their sign-ins are counted from later than this session is not
 	// among them.
 	Memberships(ctx context.Context, id domain.Identity) ([]Membership, error)
+	// NewerThan says whether somebody's access to the workspace with this
+	// address stands but is counted from later than their session.
+	NewerThan(ctx context.Context, id domain.Identity, slug string) (bool, error)
 	// CreateWorkspace stores a new workspace and its first member together,
 	// with whatever also writes, if it is given.
 	CreateWorkspace(ctx context.Context, ws domain.Workspace, first domain.Member, also func(Tx, domain.Member) error) (domain.Member, error)

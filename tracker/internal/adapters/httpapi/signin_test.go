@@ -417,7 +417,7 @@ func TestEndingAccessSignsOut(t *testing.T) {
 	ben := h.join(bens, d)
 	ben.must(http.StatusOK, "GET", "/v1/workspaces/"+slug, nil)
 	path := "/v1/workspaces/" + slug + "/people/" + str(got["id"])
-	m := olive.must(http.StatusOK, "PATCH", path, map[string]any{"version": 2, "ended": true})
+	m := olive.must(http.StatusOK, "PATCH", path, map[string]any{"version": versionOf(t, olive, slug, got["id"]), "ended": true})
 	ben.signedOut(t, "after access ended")
 	if r := ben.do("POST", "/v1/workspaces", map[string]any{"name": "Mine now"}); r.status != http.StatusUnauthorized {
 		t.Errorf("somebody with no access made a workspace: %d %s", r.status, r.body)
@@ -451,8 +451,18 @@ func TestASessionEndsInOneWorkspaceAlone(t *testing.T) {
 	version := versionOf(t, mallory, theirs, got["id"])
 	for _, ended := range []bool{true, false} {
 		version = mallory.must(http.StatusOK, "PATCH", path, map[string]any{"version": version, "ended": ended})["version"]
-		if r := both.do("GET", "/v1/workspaces/"+theirs, nil); r.status != http.StatusNotFound {
-			t.Errorf("ended %v: %d %s", ended, r.status, r.body)
+		// Ended, it is like any workspace that is not theirs. Given back,
+		// they are told what to do.
+		want, says := http.StatusNotFound, "no workspace at this address"
+		if !ended {
+			want, says = http.StatusUnauthorized, "Sign in again to open this workspace"
+		}
+		if r := both.do("GET", "/v1/workspaces/"+theirs, nil); r.status != want || !strings.Contains(string(r.body), says) {
+			t.Errorf("ended %v: %d %s; want %d saying %q", ended, r.status, r.body, want, says)
+		}
+		_, link := h.started("Somebody Else")
+		if r := h.join(link, device(t)).do("GET", "/v1/workspaces/"+theirs, nil); r.status != http.StatusNotFound {
+			t.Errorf("a stranger, ended %v: %d %s", ended, r.status, r.body)
 		}
 		both.must(http.StatusOK, "GET", "/v1/workspaces/"+mine, nil)
 	}
@@ -534,6 +544,10 @@ func TestAnOwnerIsToldHowEachSignsIn(t *testing.T) {
 		}
 		delete(want, str(m["name"]))
 		if m["name"] == "Pat Provider" || m["name"] == "Nell Nothing" { // and a link is how they come in
+			// Which goes to whoever gets hold of it, so it is not to an owner.
+			if r := olive.do("PATCH", "/v1/workspaces/"+slug+"/people/"+str(m["id"]), map[string]any{"version": m["version"], "role": "owner", "all_projects": true}); r.status != 422 || !strings.Contains(string(r.body), "no passkey here yet") {
+				t.Errorf("%s made an owner before they have a passkey: %d %s", m["name"], r.status, r.body)
+			}
 			made := olive.must(http.StatusCreated, "POST", "/v1/workspaces/"+slug+"/people/"+str(m["id"])+"/link", map[string]any{"version": m["version"]})
 			h.join(linkIn(t, made["link"].(map[string]any)["address"]), device(t)).must(http.StatusOK, "GET", "/v1/workspaces/"+slug, nil)
 		}
@@ -690,6 +704,31 @@ func TestALinkIsAboutOneWorkspace(t *testing.T) {
 	h.look(again) // and the link was not spent on it
 }
 
+// Opening a link is a new version of its member, whichever passkey opened it.
+// Otherwise an owner could tell from the number that somebody had a passkey
+// already, for another workspace; and a page from before they joined would
+// take away the passkey they have just made.
+func TestOpeningALinkIsANewVersion(t *testing.T) {
+	h, _ := newPasskeyHarness(t)
+	slug, link := h.started("Olive Owner")
+	olive := h.join(link, device(t))
+	_, link = h.started("Ana")
+	known := device(t)
+	h.join(link, known)
+	fresh, toFresh := invite(t, olive, slug, "Made a new one", domain.RoleMember)
+	had, toHad := invite(t, olive, slug, "Had one", domain.RoleMember)
+	h.join(toFresh, device(t))
+	h.session(h.openWith(toHad, nil, known.Show(h.look(toHad)["show"])))
+	if a, b := versionOf(t, olive, slug, fresh["id"]), versionOf(t, olive, slug, had["id"]); a != b || a == fresh["version"] {
+		t.Errorf("version %v with a new passkey and %v with an old one, from %v; want the same, and newer", a, b, fresh["version"])
+	}
+	for _, m := range []map[string]any{fresh, had} {
+		if r := olive.do("POST", "/v1/workspaces/"+slug+"/people/"+str(m["id"])+"/link", map[string]any{"version": m["version"]}); r.status != http.StatusConflict || r.errorCode() != "stale" {
+			t.Errorf("%s: a new link from a page from before they joined: %d %s", m["name"], r.status, r.body)
+		}
+	}
+}
+
 // Whoever gets hold of a link gets what it was made for, so none is made for
 // an owner to come, and nobody is made an owner while one is unopened.
 func TestNobodyBecomesAnOwnerByALink(t *testing.T) {
@@ -711,7 +750,7 @@ func TestNobodyBecomesAnOwnerByALink(t *testing.T) {
 	refused("another sign-in, typed", olive.do("PATCH", path, map[string]any{"version": got["version"], "sign_in": "https://id.example.com|1"}), 422, "sign_in", "new one")
 	co := h.join(link, device(t))
 	co.must(http.StatusOK, "GET", "/v1/workspaces/"+slug, nil)
-	m := olive.must(http.StatusOK, "PATCH", path, map[string]any{"version": got["version"], "role": "owner", "all_projects": true})
+	m := olive.must(http.StatusOK, "PATCH", path, map[string]any{"version": versionOf(t, olive, slug, got["id"]), "role": "owner", "all_projects": true})
 
 	// An owner makes one for another owner, and not for themselves.
 	var me string

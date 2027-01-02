@@ -116,7 +116,7 @@ $$ SELECT EXISTS (SELECT 1 FROM sign_in_links l JOIN members m ON m.id = l.membe
 CREATE FUNCTION was_here_before(account uuid) RETURNS text LANGUAGE sql STABLE SET app.via = 'access' AS
 $$ SELECT CASE WHEN EXISTS (SELECT 1 FROM members m WHERE m.workspace_id = app_workspace_id() AND m.subject = 'passkey:' || account AND m.ended_at IS NULL) THEN 'somebody'
                WHEN EXISTS (SELECT 1 FROM sign_in_links l WHERE l.workspace_id = app_workspace_id() AND l.token_hash <> app_shown('app.link')
-                            AND account IN (l.account_id, l.opened_as)) THEN 'nobody' END $$;
+                            AND l.opened_as = account) THEN 'nobody' END $$;
 
 -- Row-level security. None of these tables is read by asking for it: each
 -- row opens to whoever shows what it names, and a query that forgets to say
@@ -230,7 +230,9 @@ CREATE TRIGGER a_link_works_once BEFORE INSERT OR UPDATE ON sign_in_links
 
 -- What follows from a link is done here, so that it cannot be left out: the
 -- member has the account the link makes, or the one it was opened as, and
--- history says who made the link and when it was opened.
+-- history says who made the link and when it was opened. Each is a new version
+-- of the member, whichever passkey opened the link: a page from before reads
+-- them again, and nobody can tell from it that somebody had a passkey already.
 CREATE FUNCTION a_link_moves_its_member() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
@@ -242,7 +244,11 @@ BEGIN
     INSERT INTO member_events (workspace_id, member_id, actor_id, kind, created_at)
       VALUES (NEW.workspace_id, NEW.member_id, NEW.member_id, 'link_opened', NEW.used_at);
     UPDATE members SET subject = 'passkey:' || NEW.opened_as, version = version + 1
-      WHERE workspace_id = NEW.workspace_id AND id = NEW.member_id AND subject <> 'passkey:' || NEW.opened_as;
+      WHERE workspace_id = NEW.workspace_id AND id = NEW.member_id AND subject = 'passkey:' || NEW.account_id;
+    IF NOT FOUND THEN -- a newer link was made while this one was being opened
+      RAISE EXCEPTION 'this link was replaced'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
   END IF;
   RETURN NULL;
 END $$;
@@ -302,17 +308,20 @@ CREATE TRIGGER sign_ins_start_over BEFORE INSERT OR UPDATE ON members
   FOR EACH ROW EXECUTE FUNCTION sign_ins_start_over();
 
 -- Whoever gets hold of a link gets what it was made for. So nobody is made
--- an owner while a link for them is still to be opened.
+-- an owner while a link for them is still to be opened, nor, where people use
+-- passkeys, while their sign-in is a provider's: they need a link to come in.
 CREATE FUNCTION an_owner_has_joined() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF waits_on_a_link(OLD.id) THEN
+  IF (CASE WHEN TG_OP = 'INSERT' THEN app_subject() LIKE 'passkey:%' AND NEW.subject IS DISTINCT FROM app_subject()
+           WHEN OLD.role IS NOT DISTINCT FROM 'owner' THEN false
+           ELSE waits_on_a_link(OLD.id) OR (app_subject() LIKE 'passkey:%' AND coalesce(OLD.subject, '') NOT LIKE 'passkey:%') END) THEN
     RAISE EXCEPTION 'only somebody who has opened their link can be made an owner'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
   RETURN NEW;
 END $$;
-CREATE TRIGGER an_owner_has_joined BEFORE UPDATE ON members
-  FOR EACH ROW WHEN (NEW.role = 'owner' AND OLD.role IS DISTINCT FROM 'owner') EXECUTE FUNCTION an_owner_has_joined();
+CREATE TRIGGER an_owner_has_joined BEFORE INSERT OR UPDATE ON members
+  FOR EACH ROW WHEN (NEW.role = 'owner') EXECUTE FUNCTION an_owner_has_joined();
 
 -- An owner who waits for a link cannot sign in, and so does not count as the
 -- one who is left. Nor does one who signs in another way than whoever is
